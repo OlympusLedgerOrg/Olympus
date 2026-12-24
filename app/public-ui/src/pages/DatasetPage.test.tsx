@@ -6,12 +6,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../lib/api", () => ({
   getDataset: vi.fn(),
   verifyDataset: vi.fn(),
+  ApiError: class ApiError extends Error {
+    status: number;
+    constructor(status: number, detail: string) {
+      super(`HTTP ${status}: ${detail}`);
+      this.status = status;
+    }
+  },
 }));
 vi.mock("../lib/audio", () => ({
   playGlitchSound: vi.fn(),
 }));
 
-import { getDataset, verifyDataset } from "../lib/api";
+import { ApiError, getDataset, verifyDataset } from "../lib/api";
 import DatasetPage from "./DatasetPage";
 
 const mockedGetDataset = vi.mocked(getDataset);
@@ -68,20 +75,20 @@ afterEach(() => {
 });
 
 describe("<DatasetPage>", () => {
-  it("shows the LOADING_DATASET splash while queries are in flight", () => {
+  it("shows a loading message while queries are in flight", () => {
     mockedGetDataset.mockReturnValue(new Promise(() => {}));
     mockedVerifyDataset.mockReturnValue(new Promise(() => {}));
     renderAt("/dataset/ds-1");
-    expect(screen.getByText(/LOADING_DATASET/i)).toBeInTheDocument();
+    expect(screen.getByText(/Loading dataset/)).toBeInTheDocument();
   });
 
-  it("shows DATASET_NOT_FOUND when getDataset rejects", async () => {
+  it("says the dataset could not be loaded when getDataset rejects", async () => {
     mockedGetDataset.mockRejectedValue(new Error("404: dataset missing"));
     mockedVerifyDataset.mockResolvedValue(VERIFIED_RESULT);
     renderAt("/dataset/ds-1");
-    expect(await screen.findByText(/DATASET_NOT_FOUND/i)).toBeInTheDocument();
+    expect(await screen.findByText(/could not be loaded/)).toBeInTheDocument();
     expect(screen.getByText(/404: dataset missing/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /BACK_TO_VERIFY/i })).toHaveAttribute("href", "/");
+    expect(screen.getByRole("link", { name: /Back to verify/ })).toHaveAttribute("href", "/");
   });
 
   it("renders the dataset detail view on success", async () => {
@@ -89,23 +96,25 @@ describe("<DatasetPage>", () => {
     mockedVerifyDataset.mockResolvedValue(VERIFIED_RESULT);
     renderAt("/dataset/ds-1");
     expect(await screen.findByRole("heading", { name: /TEST-DATASET/i })).toBeInTheDocument();
-    expect(screen.getByText(/V1.0.0/)).toBeInTheDocument();
+    expect(screen.getByText(/Version 1.0.0/)).toBeInTheDocument();
     expect(screen.getByText("commit-abc")).toBeInTheDocument();
     expect(mockedGetDataset).toHaveBeenCalledWith("ds-1");
     expect(mockedVerifyDataset).toHaveBeenCalledWith("ds-1");
   });
 
-  it("renders 'verified' verdict when verifyDataset reports verified=true", async () => {
+  it("shows a passing dataset as unanchored, because the answer names no checkpoint", async () => {
     mockedGetDataset.mockResolvedValue(FULL_DATASET);
     mockedVerifyDataset.mockResolvedValue(VERIFIED_RESULT);
     renderAt("/dataset/ds-1");
     await screen.findByRole("heading", { name: /TEST-DATASET/i });
+    expect(screen.queryByText("VALID")).not.toBeInTheDocument();
+    expect(screen.getByText("UNANCHORED").parentElement).toHaveTextContent("no checkpoint named");
     // Multiple "Yes" rows when commit_id_valid / signature_valid / chain_valid
     // / rfc3161_valid all pass — assert at least one is present.
     expect(screen.getAllByText("Yes").length).toBeGreaterThan(0);
   });
 
-  it("renders 'failed' verdict + 'No' rows for failing checks", async () => {
+  it("shows INVALID and 'No' rows for failing checks", async () => {
     mockedGetDataset.mockResolvedValue(FULL_DATASET);
     mockedVerifyDataset.mockResolvedValue({
       ...VERIFIED_RESULT,
@@ -115,7 +124,33 @@ describe("<DatasetPage>", () => {
     });
     renderAt("/dataset/ds-1");
     await screen.findByRole("heading", { name: /TEST-DATASET/i });
+    expect(screen.getByText("INVALID").parentElement).toHaveTextContent("failed the node's checks");
     // Multiple "No" rows when checks fail
     expect(screen.getAllByText("No").length).toBeGreaterThan(0);
+  });
+
+  it("says datasets are not in this build when the server has no such route", async () => {
+    mockedGetDataset.mockRejectedValue(new ApiError(501, "not_implemented"));
+    mockedVerifyDataset.mockRejectedValue(new ApiError(501, "not_implemented"));
+    renderAt("/dataset/ds-1");
+    expect(await screen.findByText("Datasets are not in this build")).toBeInTheDocument();
+    expect(screen.queryByText(/could not be loaded/)).not.toBeInTheDocument();
+  });
+
+  it("says not checked, rather than not found or invalid, when the check gives no answer", async () => {
+    mockedGetDataset.mockResolvedValue(FULL_DATASET);
+    mockedVerifyDataset.mockRejectedValue(new Error("502"));
+    renderAt("/dataset/ds-1");
+    expect((await screen.findByText("NOT CHECKED")).parentElement).toHaveTextContent(
+      "the node gave no answer",
+    );
+  });
+
+  it("links only to a web source, never to another scheme", async () => {
+    mockedVerifyDataset.mockResolvedValue(VERIFIED_RESULT);
+    mockedGetDataset.mockResolvedValue({ ...FULL_DATASET, source_uri: "javascript:alert(1)" });
+    renderAt("/dataset/ds-1");
+    const source = await screen.findByText("javascript:alert(1)");
+    expect(source.closest("a")).toBeNull();
   });
 });

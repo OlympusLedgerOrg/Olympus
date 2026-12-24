@@ -301,16 +301,6 @@ body {
     transform: translateY(100vh);
   }
 }
-@keyframes verdict-in {
-  0% {
-    opacity: 0.3;
-    transform: scaleX(0.97);
-  }
-  100% {
-    opacity: 1;
-    transform: scaleX(1);
-  }
-}
 @keyframes marquee {
   0% {
     transform: translateX(0);
@@ -523,10 +513,6 @@ body {
   color: var(--danger);
   font-size: 0.68rem;
   line-height: 1.45;
-}
-
-.verdict-card {
-  animation: verdict-in 0.2s ease;
 }
 
 details summary {

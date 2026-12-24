@@ -1,10 +1,11 @@
-import { useParams, Link } from "react-router-dom";
+import { useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { getDataset, verifyDataset } from "../lib/api";
-import { playGlitchSound } from "../lib/audio";
+import { ApiError, getDataset, verifyDataset } from "../lib/api";
+import BackLink from "../components/BackLink";
 import VerdictCard from "../components/VerdictCard";
-import HashDisplay from "../components/HashDisplay";
-import type { Verdict, VerdictDetail } from "../lib/types";
+import CopyButton from "../components/CopyButton";
+import type { VerdictDetail } from "../lib/types";
+import { describeDataset, shortRoot } from "../lib/verdictCopy";
 
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
@@ -30,63 +31,32 @@ export default function DatasetPage() {
 
   if (detailQuery.isLoading || verifyQuery.isLoading) {
     return (
-      <div style={{ textAlign: "center", padding: "5rem 0" }}>
-        <p
-          style={{
-            color: "rgba(0,255,65,0.5)",
-            fontSize: "0.8rem",
-            animation: "flicker 1.5s infinite",
-          }}
-        >
-          LOADING_DATASET…
-        </p>
+      <div className="home page-message" role="status">
+        <p>Loading dataset…</p>
       </div>
     );
   }
 
   if (detailQuery.error || !detailQuery.data) {
+    // 501 is the server's answer for a route this build does not contain.
+    const absent = detailQuery.error instanceof ApiError && detailQuery.error.status === 501;
     return (
-      <div style={{ textAlign: "center", padding: "5rem 0" }}>
-        <h1
-          style={{
-            fontSize: "1.5rem",
-            marginBottom: "0.75rem",
-            color: "#ff0055",
-            textShadow: "0 0 8px #ff0055",
-          }}
-        >
-          DATASET_NOT_FOUND
-        </h1>
-        <p
-          style={{
-            fontSize: "0.78rem",
-            color: "rgba(0,255,65,0.4)",
-            marginBottom: "1.5rem",
-          }}
-        >
-          {detailQuery.error instanceof Error
-            ? detailQuery.error.message
-            : "Could not load dataset."}
+      <div className="home page-message">
+        <h1>{absent ? "Datasets are not in this build" : "This dataset could not be loaded"}</h1>
+        <p>
+          {absent
+            ? "This node has no dataset service, so there is nothing to look up here."
+            : detailQuery.error instanceof Error
+              ? detailQuery.error.message
+              : "The node returned no dataset."}
         </p>
-        <Link
-          to="/"
-          style={{
-            fontSize: "0.7rem",
-            color: "#ff0055",
-            textDecoration: "none",
-            letterSpacing: "0.06em",
-          }}
-        >
-          ← BACK_TO_VERIFY
-        </Link>
+        <BackLink />
       </div>
     );
   }
 
   const ds = detailQuery.data;
   const vr = verifyQuery.data;
-
-  const verdict: Verdict = vr?.verified ? "verified" : vr ? "failed" : "unknown";
 
   const verifyDetails: VerdictDetail[] = [];
   if (vr) {
@@ -151,261 +121,83 @@ export default function DatasetPage() {
     : null;
 
   return (
-    <div>
-      <Link
-        to="/"
-        style={{
-          fontSize: "0.68rem",
-          color: "rgba(0,255,65,0.4)",
-          textDecoration: "none",
-          display: "inline-block",
-          marginBottom: "1.75rem",
-          letterSpacing: "0.06em",
-        }}
-        onMouseEnter={() => playGlitchSound("blip")}
-      >
-        ← BACK_TO_VERIFY
-      </Link>
+    <div className="home">
+      <BackLink />
 
-      <div style={{ marginBottom: "2rem" }}>
-        <h1
-          style={{
-            fontSize: "clamp(1.2rem, 3.5vw, 1.8rem)",
-            margin: "0 0 0.4rem",
-            textShadow: "0 0 10px #00FF41",
-            letterSpacing: "0.05em",
-          }}
-        >
-          {ds.dataset_name.toUpperCase()}
-        </h1>
-        <p
-          style={{
-            fontSize: "0.68rem",
-            color: "rgba(0,255,65,0.4)",
-            margin: "0 0 1.25rem",
-            letterSpacing: "0.06em",
-          }}
-        >
-          V{ds.dataset_version} // {ds.license_spdx}
+      <header className="page-head">
+        <h1>{ds.dataset_name}</h1>
+        <p>
+          Version {ds.dataset_version} · {ds.license_spdx}
         </p>
-      </div>
+      </header>
 
-      {/* Metadata Grid */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
-          gap: "0.75rem",
-          marginBottom: "1.5rem",
-        }}
-      >
-        <div className="ods-card" style={{ padding: "0.85rem 1rem" }}>
-          <p
-            style={{
-              fontSize: "0.55rem",
-              color: "rgba(0,255,65,0.35)",
-              margin: "0 0 0.4rem",
-              letterSpacing: "0.1em",
-            }}
-          >
-            DATASET_ID
-          </p>
-          <HashDisplay hash={ds.dataset_id} label="DATASET_ID" />
+      <VerdictCard copy={describeDataset(vr ?? null)} details={verifyDetails} />
+
+      <dl className="verdict-rows page-block">
+        <div>
+          <dt>Dataset ID</dt>
+          <dd>
+            {ds.dataset_id}
+            <CopyButton text={ds.dataset_id} />
+          </dd>
         </div>
-        <div className="ods-card" style={{ padding: "0.85rem 1rem" }}>
-          <p
-            style={{
-              fontSize: "0.55rem",
-              color: "rgba(0,255,65,0.35)",
-              margin: "0 0 0.4rem",
-              letterSpacing: "0.1em",
-            }}
-          >
-            COMMIT_ID
-          </p>
-          <p
-            style={{
-              fontFamily: "var(--font-terminal)",
-              fontSize: "0.68rem",
-              color: "rgba(0,255,65,0.8)",
-              wordBreak: "break-all",
-              margin: 0,
-            }}
-          >
+        <div>
+          <dt>Commit ID</dt>
+          <dd>
             {ds.commit_id}
-          </p>
+            <CopyButton text={ds.commit_id} />
+          </dd>
         </div>
-        <div className="ods-card" style={{ padding: "0.85rem 1rem" }}>
-          <p
-            style={{
-              fontSize: "0.55rem",
-              color: "rgba(0,255,65,0.35)",
-              margin: "0 0 0.4rem",
-              letterSpacing: "0.1em",
-            }}
-          >
-            SOURCE_URI
-          </p>
-          <a
-            href={ds.source_uri}
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{
-              fontSize: "0.68rem",
-              color: "#ff0055",
-              textDecoration: "none",
-              wordBreak: "break-all",
-            }}
-          >
-            {ds.source_uri}
-          </a>
+        <div>
+          <dt>Source</dt>
+          <dd>
+            {/^https?:\/\//i.test(ds.source_uri) ? (
+              <a href={ds.source_uri} target="_blank" rel="noopener noreferrer">
+                {ds.source_uri}
+              </a>
+            ) : (
+              ds.source_uri
+            )}
+          </dd>
         </div>
-        <div className="ods-card" style={{ padding: "0.85rem 1rem" }}>
-          <p
-            style={{
-              fontSize: "0.55rem",
-              color: "rgba(0,255,65,0.35)",
-              margin: "0 0 0.4rem",
-              letterSpacing: "0.1em",
-            }}
-          >
-            COMMITTED
-          </p>
-          <p
-            style={{
-              fontSize: "0.68rem",
-              color: "rgba(0,255,65,0.7)",
-              margin: 0,
-            }}
-          >
-            {new Date(ds.epoch).toLocaleString()}
-          </p>
+        <div>
+          <dt>Committed</dt>
+          <dd>{new Date(ds.epoch).toLocaleString()}</dd>
         </div>
-      </div>
+      </dl>
 
-      <VerdictCard verdict={verdict} details={verifyDetails} />
-
-      {/* Files */}
-      <div style={{ marginTop: "2.5rem" }}>
-        <h2
-          style={{
-            fontSize: "0.65rem",
-            letterSpacing: "0.12em",
-            color: "rgba(0,255,65,0.45)",
-            margin: "0 0 1rem",
-          }}
-        >
-          FILES_({ds.files.length})
+      <section className="page-block" aria-label="Files">
+        <h2>
+          {ds.files.length} {ds.files.length === 1 ? "file" : "files"}
         </h2>
-        <div
-          style={{
-            border: "1px solid rgba(0,255,65,0.2)",
-            overflow: "hidden",
-          }}
-        >
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "1fr auto auto",
-              gap: "1rem",
-              padding: "0.5rem 1rem",
-              background: "rgba(0,255,65,0.04)",
-              borderBottom: "1px solid rgba(0,255,65,0.15)",
-              fontSize: "0.58rem",
-              color: "rgba(0,255,65,0.4)",
-              letterSpacing: "0.08em",
-            }}
-          >
-            <span>PATH</span>
-            <span>SIZE</span>
-            <span>HASH</span>
+        {ds.files.length > 0 && (
+          <div className="page-table">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Path</th>
+                  <th scope="col">Size</th>
+                  <th scope="col">Hash</th>
+                </tr>
+              </thead>
+              <tbody>
+                {ds.files.map((f) => (
+                  <tr key={f.path}>
+                    <td>{f.path}</td>
+                    <td>{formatBytes(f.byte_size)}</td>
+                    <td title={f.content_hash}>{shortRoot(f.content_hash)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-          {ds.files.map((f, i) => (
-            <div
-              key={f.path}
-              style={{
-                display: "grid",
-                gridTemplateColumns: "1fr auto auto",
-                gap: "1rem",
-                padding: "0.5rem 1rem",
-                borderBottom: i < ds.files.length - 1 ? "1px solid rgba(0,255,65,0.06)" : "none",
-                fontSize: "0.68rem",
-                alignItems: "center",
-              }}
-            >
-              <span
-                style={{
-                  fontFamily: "var(--font-terminal)",
-                  color: "rgba(0,255,65,0.7)",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {f.path}
-              </span>
-              <span
-                style={{
-                  fontFamily: "var(--font-terminal)",
-                  color: "rgba(0,255,65,0.4)",
-                  textAlign: "right",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {formatBytes(f.byte_size)}
-              </span>
-              <span
-                style={{
-                  fontFamily: "var(--font-terminal)",
-                  color: "rgba(0,255,65,0.35)",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                  maxWidth: "160px",
-                }}
-                title={f.content_hash}
-              >
-                {f.content_hash.slice(0, 14)}…
-              </span>
-            </div>
-          ))}
-        </div>
-      </div>
+        )}
+      </section>
 
-      {/* Proof Bundle */}
       {proofBundle && (
-        <details style={{ marginTop: "2rem" }}>
-          <summary
-            style={{
-              fontSize: "0.68rem",
-              color: "rgba(0,255,65,0.4)",
-              cursor: "pointer",
-              padding: "0.75rem 1rem",
-              background: "rgba(0,20,0,0.5)",
-              border: "1px solid rgba(0,255,65,0.2)",
-              letterSpacing: "0.06em",
-              listStyle: "none",
-            }}
-            onMouseEnter={() => playGlitchSound("blip")}
-          >
-            [+] RAW_PROOF_BUNDLE — verify independently
-          </summary>
-          <pre
-            style={{
-              fontSize: "0.65rem",
-              fontFamily: "var(--font-terminal)",
-              color: "rgba(0,255,65,0.6)",
-              padding: "1rem",
-              overflowX: "auto",
-              background: "rgba(0,0,0,0.6)",
-              border: "1px solid rgba(0,255,65,0.15)",
-              borderTop: "none",
-              margin: 0,
-              lineHeight: 1.5,
-            }}
-          >
-            {proofBundle}
-          </pre>
+        <details className="page-raw">
+          <summary>The node's answer, as JSON</summary>
+          <pre>{proofBundle}</pre>
         </details>
       )}
     </div>
