@@ -159,11 +159,7 @@ test("containment ignores files git ignores", () => {
 
 test("containment allows markdown to discuss the channel", () => {
   withFixture((root) => {
-    write(
-      root,
-      "docs/archive/preview-release-channel.md",
-      "Set `OLYMPUS_RELEASE_CHANNEL=preview`.\n",
-    );
+    write(root, "docs/release-channels.md", "Set `OLYMPUS_RELEASE_CHANNEL=preview`.\n");
     assert.deepEqual(checkContainment(root), []);
   });
 });
