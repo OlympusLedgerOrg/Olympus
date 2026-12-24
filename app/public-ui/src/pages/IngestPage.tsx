@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import LockedPdfNotice from "../components/LockedPdfNotice";
 import { hashFileForLedger } from "../lib/ledgerHash";
 import {
   apiKeyProblem,
@@ -265,6 +266,8 @@ export default function IngestPage() {
         onOpenNative={pickViaNativeDialog}
         dragDropHint={dragDropHint}
       />
+
+      <LockedPdfNotice file={file} />
 
       {stage === "hashing" && (
         <div

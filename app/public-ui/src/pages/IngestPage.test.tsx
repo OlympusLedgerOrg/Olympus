@@ -84,6 +84,21 @@ describe("<IngestPage>", () => {
     expect(matches.length).toBeGreaterThan(0);
   });
 
+  it("says a password-protected PDF can't be redacted, and still lets it be committed", async () => {
+    mockedHashFile.mockResolvedValue(MOCKED_DIGEST);
+    render(<IngestPage />);
+    await userEvent.type(screen.getByPlaceholderText(/paste your API key/i), VALID_KEY);
+    const file = new File(
+      ["%PDF-1.7\nxref\n0 0\ntrailer\n<< /Encrypt 5 0 R >>\nstartxref\n9\n%%EOF"],
+      "locked.pdf",
+    );
+    fireEvent.change(getFileInput(), { target: { files: [file] } });
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      /password-protected.*not redact it/i,
+    );
+    expect(await screen.findByRole("button", { name: /^COMMIT/i })).toBeEnabled();
+  });
+
   it("surfaces a hash error and lands in the 'error' stage if hashFile rejects", async () => {
     mockedHashFile.mockRejectedValue(new Error("blake3 wasm blocked"));
     render(<IngestPage />);

@@ -7,6 +7,7 @@ import CommitPrompt from "./CommitPrompt";
 type CommitPromptProps = ComponentProps<typeof CommitPrompt>;
 
 const baseProps: CommitPromptProps = {
+  file: null,
   apiKey: "",
   setApiKey: vi.fn(),
   commitStage: "idle",
