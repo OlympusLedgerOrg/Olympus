@@ -7,10 +7,11 @@ the test that reads them; `checkpoint_v6_differential/` has its own README.
 Two files here are fixtures for external consumers rather than generated
 output. Both are gated in CI:
 
-- `federation_event_v1.json` (ADR-0042 §4 fixture) is recomputed from live
-  primitives and signature-verified by `verifiers/rust/tests/vector_conformance.rs`,
-  and its canonical payload is pinned against the live encoder by
-  `crates/olympus-crypto/tests/vector_conformance.rs`.
+- `federation_event_v1.json` (ADR-0042 §4 fixture) has its canonical payload
+  pinned against the live encoder by
+  `crates/olympus-crypto/tests/vector_conformance.rs`. Its Baby Jubjub
+  signature is no longer checked, because that verifier was retired in
+  ADR-0048 step 8.
 - `end_to_end.json` is a **legacy** full-stack vector for the pre-SMT binary
   Merkle pipeline: canonicalize a record, hash it, build a Merkle proof, commit
   the root to a legacy ledger entry, verify. `record_hash_hex` and the
