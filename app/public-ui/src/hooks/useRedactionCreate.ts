@@ -288,12 +288,15 @@ export function useRedactionCreate() {
     }
   }, []);
 
-  /** Toggle whether one id is in the redacted (hidden) set. */
-  const toggleId = useCallback((id: number) => {
+  /** Toggle whether each id is in the redacted (hidden) set, in one update. */
+  const toggleIds = useCallback((ids: readonly number[]) => {
+    if (ids.length === 0) return;
     setState((prev) => {
       const selected = new Set(prev.selectedIds);
-      if (selected.has(id)) selected.delete(id);
-      else selected.add(id);
+      for (const id of ids) {
+        if (selected.has(id)) selected.delete(id);
+        else selected.add(id);
+      }
       // Mutating the selection invalidates a previous result.
       return {
         ...prev,
@@ -305,6 +308,8 @@ export function useRedactionCreate() {
       };
     });
   }, []);
+
+  const toggleId = useCallback((id: number) => toggleIds([id]), [toggleIds]);
 
   const clearSelection = useCallback(() => {
     setState((prev) => ({
@@ -486,6 +491,7 @@ export function useRedactionCreate() {
     onFile,
     onFilePath,
     toggleId,
+    toggleIds,
     clearSelection,
     setRecipientId,
     redact,

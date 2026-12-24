@@ -28,7 +28,12 @@ name = "olympus_tauri_lib"
 path = "src/lib.rs"
 
 [features]
-default = [ "prover", "textrun-segmenter", "xml-segmenter" ]
+default = [
+  "prover",
+  "textrun-segmenter",
+  "xml-segmenter",
+  "ooxml-word-segmenter",
+]
 # No-op compatibility alias. It compiled the in-process Groth16 prover
 # (`ark-circom`), which ADR-0045 step 6 removed; it stays so existing
 # `--features prover` invocations keep working. RISC Zero proving is
@@ -84,8 +89,10 @@ textrun-segmenter = [  ]
 # attached.
 xml-segmenter = [  ]
 # Office word redaction (`zk::segment::ooxml_word`,
-# `docs/rfcs/0000-ooxml-word-partition.md`). Off by default until the three
-# verifiers accept `ooxml-word`; they refuse it by name today. Uses the `xml-word` tokenizer.
+# `docs/rfcs/0000-ooxml-word-partition.md`). Default-on: the three verifiers accept
+# `ooxml-word` against vectors from this producer
+# (`verifiers/test_vectors/ooxml_word_v4_vectors.json`). An Office file the word
+# segmenter cannot take falls back to `ooxml-part`. Uses the `xml-word` tokenizer.
 ooxml-word-segmenter = [ "xml-segmenter" ]
 federation = [
   "dep:arti-client",
@@ -416,6 +423,11 @@ required-features = [ "textrun-segmenter" ]
 name = "gen_xml_word_vectors"
 path = "examples/gen_xml_word_vectors.rs"
 required-features = [ "xml-segmenter" ]
+
+[[example]]
+name = "gen_ooxml_word_vectors"
+path = "examples/gen_ooxml_word_vectors.rs"
+required-features = [ "ooxml-word-segmenter" ]
 
 # Profile settings for member crates must live in the workspace root Cargo.toml.
 # strip = true is set there via [profile.release.package.olympus-desktop].

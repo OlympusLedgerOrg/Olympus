@@ -72,7 +72,8 @@
     "pdf-object (traditional xref PDF)",
     "pdf-xref-stream (modern PDF, ADR-0028)",
     "text-line (text/Markdown, ADR-0026 Phase 2)",
-    "ooxml-part (.docx/.xlsx/.pptx, ADR-0026)"
+    "ooxml-word (words of .docx/.xlsx/.pptx, docs/rfcs/0000-ooxml-word-partition.md)",
+    "ooxml-part (.docx/.xlsx/.pptx fallback, whole parts, ADR-0026)"
   ],
 
   "api_port": {

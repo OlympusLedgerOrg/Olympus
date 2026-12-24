@@ -72,6 +72,7 @@ describe("redactionBinding V5: ADR-0048 step 5 SLH-DSA conformance", CRYPTO_SUIT
       "pdf-object",
       "pdf-xref-stream",
       "ooxml-part",
+      "ooxml-word",
     ]);
   });
 

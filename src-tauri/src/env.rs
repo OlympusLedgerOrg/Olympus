@@ -16,7 +16,7 @@
 //! `OLYMPUS_ENV=production` is production on every channel.
 
 /// Which release channel this binary was built for, stamped by `build.rs` from
-/// `OLYMPUS_RELEASE_CHANNEL` (docs/archive/preview-release-channel.md §D2).
+/// `OLYMPUS_RELEASE_CHANNEL` (docs/release-channels.md §D2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReleaseChannel {
     /// Every ordinary build, every CI job, and every `v*` production tag.
@@ -306,7 +306,7 @@ mod tests {
         assert_eq!(normalize_olympus_env(raw), OlympusEnv::Invalid);
     }
 
-    // ── Release channel (docs/archive/preview-release-channel.md §9) ──────────
+    // ── Release channel (docs/release-channels.md §9) ──────────
 
     /// T3: the channel stamp defaults to `stable`, so an ordinary developer
     /// build and every `v*` tag build keep the historical fail-closed default.

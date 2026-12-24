@@ -151,9 +151,9 @@ node that drops a record it previously accepted and keeps checkpointing is
 invisible to every peer. No peer-side mechanism closes that without a new
 privacy-sensitive wire format (Option 2). Olympus therefore answers the question
 from the data-owner side, and states exactly how far that reaches. The design
-rationale and the rejected variants are in
-[`docs/plans/ADR-0031-PR3-submitter-challenge-decision-brief.md`](../plans/ADR-0031-PR3-submitter-challenge-decision-brief.md);
-this section is the decision of record.
+rationale and the rejected variants were in the PR3 decision brief, which was
+removed once decided (it is in git history); this section is the decision of
+record.
 
 **Decision.** Build PR3: `POST /federation/persistence-challenge`, a
 submitter-scoped "is my record still in the tree you are signing?" probe.

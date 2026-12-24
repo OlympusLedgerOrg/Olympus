@@ -720,7 +720,7 @@ test("verify refuses a pre-fix manifest whose asset names contain spaces", () =>
   }
 });
 
-// docs/archive/preview-release-channel.md §4 claims the asset contract needs no
+// docs/release-channels.md §4 claims the asset contract needs no
 // channel parameter — the tag is opaque data, and preview bundles are unsigned
 // but otherwise identical in shape. Assert that rather than assuming it, so the
 // claim cannot quietly stop being true.

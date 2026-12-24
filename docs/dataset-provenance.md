@@ -475,9 +475,9 @@ production daemon. For an external database see
 ## Related documents
 
 - [ADR-0027 — dataset-manifest commitments](adr/ADR-0027-dataset-manifest-commitments.md)
-- [ADR-0003](adr/0003-parser-version-leaf-domain-separator.md),
-  [ADR-0004](adr/0004-model-hash-leaf-domain-separator.md),
-  [ADR-0005](adr/0005-structured-leaf-prefix-shard-binding.md)
+- [ADR-0003](adr/ADR-0003-parser-version-leaf-domain-separator.md),
+  [ADR-0004](adr/ADR-0004-model-hash-leaf-domain-separator.md),
+  [ADR-0005](adr/ADR-0005-structured-leaf-prefix-shard-binding.md)
 - [RFC-0000 — content-addressed dataset commitments](rfcs/0000-content-addressed-dataset-commitments.md)
 - [Dataset similarity companion](rfcs/dataset-similarity.md) and
   [proof research](rfcs/dataset-proof-research.md)

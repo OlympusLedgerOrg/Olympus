@@ -32,7 +32,6 @@
     "merge-group-scope:test": "node --test scripts/check-merge-group-scope.test.mjs",
     "dependabot-workflows:test": "node --test scripts/dependabot-workflows.test.mjs",
     "qwen-local:test": "node --test tools/qwen-local/ask.test.mjs",
-    "ctx-meter:test": "node --test tools/ctx-meter/meter.test.mjs",
     "verify-gate:test": "node --test tools/verify-gate/verify.test.mjs",
     "route-log:test": "node --test tools/agent-policy/log.test.mjs",
     "model-router:test": "node --test tools/model-router/route.test.mjs",
