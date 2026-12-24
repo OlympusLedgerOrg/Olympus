@@ -125,7 +125,7 @@ pub struct CommitResult {
     pub deduplicated: bool,
     /// The redaction segmentation format **this request committed** —
     /// `pdf-object`, `pdf-xref-stream`, `pdf-textrun`, `text-line`,
-    /// `ooxml-part`.
+    /// `ooxml-part`, `xml-word`, `ooxml-word`.
     ///
     /// Exists so a caller who asked for `granularity=word` learns what they
     /// actually got. The word path fails closed to the object ladder for a

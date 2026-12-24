@@ -30,6 +30,8 @@ const RANDOMIZER: [u8; 32] = [0x5a; 32];
 const TEXTRUN_V4: &str =
     include_str!("../../../verifiers/test_vectors/redaction_textrun_v4_vectors.json");
 const XML_WORD_V4: &str = include_str!("../../../verifiers/test_vectors/xml_word_v4_vectors.json");
+const OOXML_WORD_V4: &str =
+    include_str!("../../../verifiers/test_vectors/ooxml_word_v4_vectors.json");
 const FORMATS_V4: &str =
     include_str!("../../../verifiers/test_vectors/redaction_formats_v4_vectors.json");
 
@@ -126,11 +128,21 @@ fn main() {
             .extend(to_v5(&c["bundle"], &issuer).as_object().unwrap().clone());
         cases.push(case);
     }
+    let office: Value = serde_json::from_str(OOXML_WORD_V4).expect("ooxml-word vectors");
+    let mut case = json!({ "name": "ooxml-word" });
+    case.as_object_mut().unwrap().extend(
+        to_v5(&office["cases"][0]["bundle"], &issuer)
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    cases.push(case);
 
     let vector = json!({
         "description": "ADR-0048 step 5 V5 redaction bundles: producer-generated V4 bundles \
             (redaction_textrun_v4_vectors.json, xml_word_v4_vectors.json case 0, then the \
-            four cases of redaction_formats_v4_vectors.json) re-signed \
+            four cases of redaction_formats_v4_vectors.json, then ooxml_word_v4_vectors.json case 0) \
+            re-signed \
             under the V5 payload domain with an SLH-DSA-SHA2-256s issuer key. The table hash \
             and nullifier are unchanged from V4. The key uses FIPS 205 \
             slh_keygen_internal(seed, seed + 1, seed + 2) with each byte repeated 32 times; \

@@ -348,6 +348,16 @@ describe("useRedactionCreate flow", () => {
     expect(result.current.selectedIds).toEqual([]);
   });
 
+  it("toggles a group of ids together, each from its own state", async () => {
+    const { result } = renderHook(() => useRedactionCreate());
+    await act(async () => {
+      await result.current.onFile(file(320));
+    });
+    act(() => result.current.toggleId(2));
+    act(() => result.current.toggleIds([3, 2, 1]));
+    expect(result.current.selectedIds).toEqual([1, 3]);
+  });
+
   it("refuses to submit with no selection / no recipient", async () => {
     const { result } = renderHook(() => useRedactionCreate());
     await act(async () => {

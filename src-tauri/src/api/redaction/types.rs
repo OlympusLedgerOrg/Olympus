@@ -152,7 +152,7 @@ pub struct ManifestObject {
 #[serde(rename_all = "camelCase")]
 pub struct RedactionManifestResponse {
     pub content_hash: String,
-    /// Commitment format tag (`pdf-object` / `text-line` / `ooxml-part`) so the
+    /// Commitment format tag (`pdf-object` / `text-line` / `ooxml-word` / …) so the
     /// producer UI can render the right selection affordance.
     pub format: String,
     pub original_root: String,

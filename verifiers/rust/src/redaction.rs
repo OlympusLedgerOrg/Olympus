@@ -88,23 +88,23 @@ const MAX_REDACTION_SEGMENTS: u64 = 1 << 16;
 /// This arm re-derives all of it from the artifact — the tokenizer, the word
 /// spans, the skeleton runs — and never reads the bundle's `label` to decide a
 /// segment's kind.
-const FORMATS: [&str; 6] = [
+const FORMATS: [&str; 7] = [
     "pdf-object",
     "pdf-xref-stream",
     "text-line",
     "ooxml-part",
     "pdf-textrun",
     "xml-word",
+    "ooxml-word",
 ];
 /// Formats that are recognised but refused, with the reason surfaced to the
 /// caller so a rejection is never mistaken for an unknown/typo'd tag.
 ///
-/// `ooxml-word` (`docs/rfcs/0000-ooxml-word-partition.md`) has a producer behind a
-/// non-default feature and no verifier arm yet. It is refused *by name* rather than
-/// falling through to "unknown format", which would be indistinguishable from a
-/// typo.
-const REJECTED_FORMATS: [(&str, &str); 1] =
-    [("ooxml-word", "ooxml-word is not supported by this verifier")];
+/// Empty: `pdf-textrun` (RFC-0001), `xml-word` (RFC-0002) and `ooxml-word` have
+/// all been promoted. Kept because the mechanism is how a future format gets refused
+/// *by name* rather than falling through to "unknown format", which would be
+/// indistinguishable from a typo.
+const REJECTED_FORMATS: [(&str, &str); 0] = [];
 /// Destruction token written over a redacted word inside a literal `( … )`
 /// operand. Must match `pdf_textrun::REDACTED_WORD_TOKEN` byte for byte.
 const REDACTED_WORD_TOKEN: &[u8] = b"REDACTED";
@@ -112,6 +112,12 @@ const REDACTED_WORD_TOKEN: &[u8] = b"REDACTED";
 /// `xml_word::REDACTED_XML_WORD` byte for byte: eight bytes, no `<`, `&` or
 /// whitespace, so it stays exactly one word and leaks no length.
 const REDACTED_XML_WORD_TOKEN: &[u8] = b"REDACTED";
+/// The second `ooxml-word` token, for a word that has to stay a number. Must equal
+/// `ooxml_word::REDACTED_NUMBER`. Every token is a constant, so any destroys any word.
+const REDACTED_NUMBER_TOKEN: &[u8] = b"-9.99E+307";
+/// The third `ooxml-word` token, for a stored character count, which has to stay a
+/// whole number. Must equal `ooxml_word::REDACTED_COUNT`.
+const REDACTED_COUNT_TOKEN: &[u8] = b"-1";
 const REDACTION_TEXT_TOKEN: &[u8] = b"[REDACTED]\n";
 /// pdf-xref-stream trim charset (ADR-0030 §3): SP, TAB, CR, LF, FF, NUL. Includes
 /// NUL (0x00) and FF (0x0c), which Rust `is_ascii_whitespace` EXCLUDES — hardcode.
@@ -216,6 +222,10 @@ enum TextRunKind {
     /// The one `xml-word` skeleton leaf: the whole-document preimage with every
     /// word span elided as a length-prefixed run. Never redactable.
     XmlWordSkeleton(Vec<u8>),
+    /// An `ooxml-word` part leaf: `lp(name)` and then the part's skeleton preimage
+    /// (XML) or its payload (anything else). Only a part that is not XML may be
+    /// hidden, by emptying it.
+    OoxmlWordPart { committed: Vec<u8>, xml: bool },
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -335,9 +345,7 @@ fn revealed_content_bytes(
         "pdf-textrun" => match kind {
             Some(TextRunKind::WordLiteral) | Some(TextRunKind::WordHex) => Ok(slice.to_vec()),
             Some(TextRunKind::Container(preimage)) => Ok(preimage.clone()),
-            Some(TextRunKind::XmlWordSkeleton(_)) => {
-                Err(RejectReason("pdf-textrun segment kind mismatch"))
-            }
+            Some(_) => Err(RejectReason("pdf-textrun segment kind mismatch")),
             None => Err(RejectReason("pdf-textrun segment kind not derived")),
         },
         // Plain-slice formats: the committed content IS the raw artifact slice
@@ -349,6 +357,11 @@ fn revealed_content_bytes(
             Some(TextRunKind::XmlWordSkeleton(preimage)) => Ok(preimage.clone()),
             None => Ok(slice.to_vec()),
             Some(_) => Err(RejectReason("xml-word segment kind mismatch")),
+        },
+        "ooxml-word" => match kind {
+            Some(TextRunKind::OoxmlWordPart { committed, .. }) => Ok(committed.clone()),
+            None => Ok(slice.to_vec()),
+            Some(_) => Err(RejectReason("ooxml-word segment kind mismatch")),
         },
         "ooxml-part" => {
             // committed = lp(label) || payload
@@ -1453,6 +1466,51 @@ fn xml_word_spans(artifact: &[u8]) -> Result<Vec<ArtifactSpan>, RejectReason> {
     Ok(out)
 }
 
+/// Whether an Office package part is tokenized and can never be hidden.
+fn is_xml_part(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".xml") || lower.ends_with(".rels")
+}
+
+/// Re-derive every `ooxml-word` span from the artifact alone: the words of every XML
+/// part, in part order, then one segment per part.
+fn ooxml_word_spans(artifact: &[u8]) -> Result<Vec<ArtifactSpan>, RejectReason> {
+    let mut parts = ooxml_payload_spans(artifact)?;
+    let mut out = Vec::new();
+    for part in &mut parts {
+        let name = part.label.as_deref().unwrap_or("");
+        let base = part.offset as usize;
+        let payload = &artifact[base..base + part.length as usize];
+        let xml = is_xml_part(name);
+        let mut committed = lp(name.as_bytes());
+        if xml {
+            let words = xml_word_ranges(payload)?;
+            committed.extend_from_slice(&xml_skeleton_preimage(payload, &words));
+            out.extend(words.iter().map(|&(start, end)| ArtifactSpan {
+                segment_id: 0,
+                offset: (base + start) as u64,
+                length: (end - start) as u64,
+                label: None,
+                kind: None,
+            }));
+            if out.len() as u64 > MAX_REDACTION_SEGMENTS {
+                return Err(RejectReason("artifact segment count mismatch"));
+            }
+        } else {
+            committed.extend_from_slice(payload);
+        }
+        part.kind = Some(TextRunKind::OoxmlWordPart { committed, xml });
+    }
+    if out.is_empty() {
+        return Err(RejectReason("ooxml-word: artifact has no words"));
+    }
+    out.append(&mut parts);
+    for (id, span) in (0u32..).zip(&mut out) {
+        span.segment_id = id;
+    }
+    Ok(out)
+}
+
 fn artifact_spans(
     format: &str,
     artifact: &[u8],
@@ -1484,6 +1542,13 @@ fn artifact_spans(
         }
         "xml-word" => {
             let spans = xml_word_spans(artifact)?;
+            if spans.len() != expected_n {
+                return Err(RejectReason("artifact segment count mismatch"));
+            }
+            Ok(spans)
+        }
+        "ooxml-word" => {
+            let spans = ooxml_word_spans(artifact)?;
             if spans.len() != expected_n {
                 return Err(RejectReason("artifact segment count mismatch"));
             }
@@ -1541,6 +1606,32 @@ fn validate_redacted_bytes(
             }
             Some(_) => Err(RejectReason("xml-word segment kind mismatch")),
         },
+        "ooxml-word" => match kind {
+            Some(TextRunKind::OoxmlWordPart { xml: true, .. }) => {
+                Err(RejectReason("structural ooxml part was redacted"))
+            }
+            Some(TextRunKind::OoxmlWordPart { xml: false, .. }) => {
+                if slice.is_empty() {
+                    Ok(())
+                } else {
+                    Err(RejectReason("redacted ooxml bytes not destroyed"))
+                }
+            }
+            None => {
+                if [
+                    REDACTED_XML_WORD_TOKEN,
+                    REDACTED_NUMBER_TOKEN,
+                    REDACTED_COUNT_TOKEN,
+                ]
+                .contains(&slice)
+                {
+                    Ok(())
+                } else {
+                    Err(RejectReason("redacted ooxml word bytes not destroyed"))
+                }
+            }
+            Some(_) => Err(RejectReason("ooxml-word segment kind mismatch")),
+        },
         "text-line" => {
             if slice == REDACTION_TEXT_TOKEN {
                 Ok(())
@@ -1578,8 +1669,7 @@ fn validate_redacted_bytes(
             }
         }
         "ooxml-part" => {
-            let lower = label.to_ascii_lowercase();
-            if lower.ends_with(".xml") || lower.ends_with(".rels") {
+            if is_xml_part(label) {
                 Err(RejectReason("structural ooxml part was redacted"))
             } else if slice.is_empty() {
                 Ok(())
@@ -1787,7 +1877,8 @@ fn verify_table_and_fold(bundle: &Bundle, verify_fold: bool) -> Result<Vec<u8>, 
     }
 
     let ooxml = format == "ooxml-part";
-    let dense_words = format == "xml-word";
+    let dense_words = matches!(format, "xml-word" | "ooxml-word");
+    let labelled = matches!(format, "ooxml-part" | "ooxml-word");
     let mut prev: Option<u32> = None;
     for (i, s) in bundle.segments.iter().enumerate() {
         if let Some(p) = prev {
@@ -1802,7 +1893,7 @@ fn verify_table_and_fold(bundle: &Bundle, verify_fold: bool) -> Result<Vec<u8>, 
             return Err(RejectReason("ooxml-part requires dense 0..N-1 ids + label"));
         }
         if dense_words && s.segment_id as usize != i {
-            return Err(RejectReason("xml-word requires dense 0..N-1 ids"));
+            return Err(RejectReason("word format requires dense 0..N-1 ids"));
         }
         if s.redacted {
             match s.leaf_hex.as_deref() {
@@ -1849,7 +1940,7 @@ fn verify_table_and_fold(bundle: &Bundle, verify_fold: bool) -> Result<Vec<u8>, 
                     "bundle offset/length != artifact-derived span",
                 ));
             }
-            if format == "ooxml-part" && s.label.as_deref() != span.label.as_deref() {
+            if labelled && s.label.as_deref().unwrap_or("") != span.label.as_deref().unwrap_or("") {
                 return Err(RejectReason("bundle label != artifact-derived label"));
             }
             let off = span.offset as usize;
@@ -2593,13 +2684,6 @@ mod tests {
             "protocol/format downgrade",
             "unknown format",
         );
-        downgrade.format = "ooxml-word".to_string();
-        must_reject(
-            &c,
-            &downgrade,
-            "a format with no verifier yet is refused by name",
-            "ooxml-word is not supported by this verifier",
-        );
 
         let (pc, pdf) = pdf_bundle();
         let mut pdf_hidden = pdf.clone();
@@ -2896,6 +2980,34 @@ mod tests {
         }
     }
 
+    fn ooxml_word_v4_vectors() -> Value {
+        let raw = include_str!("../../test_vectors/ooxml_word_v4_vectors.json");
+        serde_json::from_str(raw).expect("parse ooxml_word_v4_vectors.json")
+    }
+
+    /// Producer vectors (`src-tauri/examples/gen_ooxml_word_vectors.rs`). Each
+    /// negative names the reason every verifier must give.
+    #[test]
+    fn ooxml_word_vectors_verify_and_reject_for_the_stated_reason() {
+        let d = ooxml_word_v4_vectors();
+        let c = ctx(&d);
+        let (cases, negatives) = (&d["cases"], &d["negatives"]);
+        assert_eq!(cases.as_array().unwrap().len(), 3);
+        assert_eq!(negatives.as_array().unwrap().len(), 7);
+        for case in cases.as_array().unwrap() {
+            let bundle = parse_bundle(&case["bundle"]);
+            assert_eq!(verify(&c, &bundle, true), Ok(()), "{}", case["name"]);
+        }
+        for negative in negatives.as_array().unwrap() {
+            must_reject(
+                &c,
+                &parse_bundle(&negative["bundle"]),
+                negative["name"].as_str().unwrap(),
+                negative["reason"].as_str().unwrap(),
+            );
+        }
+    }
+
     /// Every format's producer-minted V4 bundle with the key that signed it.
     fn v4_format_bundles() -> Vec<(Ctx, Bundle)> {
         let f = formats();
@@ -2909,6 +3021,8 @@ mod tests {
             .collect();
         out.push((ctx(&tr), parse_bundle(&tr["bundle"])));
         out.push((ctx(&xw), parse_bundle(&xw["cases"][0]["bundle"])));
+        let ow = ooxml_word_v4_vectors();
+        out.push((ctx(&ow), parse_bundle(&ow["cases"][0]["bundle"])));
         out
     }
 
