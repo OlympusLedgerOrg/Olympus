@@ -79,6 +79,38 @@ describe("committed selection units", () => {
     },
   );
 
+  it("lists an Office word once, hides all its pieces and the preview picture", () => {
+    const onToggle = setup("ooxml-word", {
+      segments: [
+        { segmentId: 0, kind: "word", text: "Author", redactable: true, shown: false },
+        {
+          segmentId: 1,
+          kind: "word",
+          text: "Smith",
+          redactable: true,
+          group: 1,
+          location: "Pay B7",
+        },
+        {
+          segmentId: 2,
+          kind: "word",
+          text: "Smith",
+          redactable: true,
+          group: 1,
+          location: "Pay B7",
+        },
+        { segmentId: 3, kind: "word", text: "SUM(B2)", redactable: false, shown: false },
+        { segmentId: 4, kind: "part", text: "docProps/thumbnail.jpeg", redactable: true },
+        { segmentId: 5, kind: "part", text: "xl/workbook.xml", redactable: false },
+      ] as RedactionSegmentDescription[],
+    });
+    const names = screen.getAllByRole("checkbox").map((box) => box.getAttribute("aria-label"));
+    expect(names).toEqual(["Hide Smith", "Hide docProps/thumbnail.jpeg", "Hide Author"]);
+    expect(screen.getByText("Pay B7")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Hide Smith" }));
+    expect(onToggle.mock.calls.map(([id]) => id)).toEqual([1, 2, 4]);
+  });
+
   it("never offers XML skeleton or OOXML structural parts for drawing", () => {
     setup("ooxml-part");
     const structural = screen.getByRole("checkbox", { name: "Hide word/document.XML" });

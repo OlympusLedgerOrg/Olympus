@@ -47,7 +47,10 @@ export type RedactionFormat =
   | "ooxml-part"
   /** RFC-0002 XML word granularity: one leaf per whitespace-delimited word in
    *  character data, plus one skeleton leaf over the whole document. */
-  | "xml-word";
+  | "xml-word"
+  /** Office word granularity: one leaf per word of every XML part, plus one per
+   *  package part. */
+  | "ooxml-word";
 
 /**
  * Whether the producer UI calls `POST /redaction/describe` for this format.
@@ -65,7 +68,8 @@ export function supportsDescribe(format: RedactionFormat): boolean {
     format === "pdf-object" ||
     format === "pdf-xref-stream" ||
     format === "pdf-textrun" ||
-    format === "xml-word"
+    format === "xml-word" ||
+    format === "ooxml-word"
   );
 }
 
@@ -77,7 +81,7 @@ export function supportsDescribe(format: RedactionFormat): boolean {
  * container sequence.
  */
 export function describesWords(format: RedactionFormat): boolean {
-  return format === "pdf-textrun" || format === "xml-word";
+  return format === "pdf-textrun" || format === "xml-word" || format === "ooxml-word";
 }
 
 /**
@@ -275,8 +279,9 @@ export interface RedactionObjectDescription {
  */
 export interface RedactionSegmentDescription {
   segmentId: number;
-  /** `word` — hideable text; `skeleton` / `object` — container, not hideable. */
-  kind: "word" | "skeleton" | "object";
+  /** `word` — text; `skeleton` / `object` — container, not hideable; `part` — an
+   *  Office package part, hideable when it is not XML. */
+  kind: "word" | "skeleton" | "object" | "part";
   redactable: boolean;
   /** The indirect object this segment lives in. `0` for `xml-word`, which has
    *  no PDF object behind a word. */
@@ -287,6 +292,13 @@ export interface RedactionSegmentDescription {
    * a word whose bytes do not decode to printable text — show the id alone. */
   text: string | null;
   byteLength: number;
+  /** `ooxml-word` only: the first segment of the visible word this is a piece of.
+   *  The pieces share one `text` and must be hidden together. */
+  group?: number;
+  /** `ooxml-word` only: false for a stored copy that is not on the page. */
+  shown?: boolean;
+  /** `ooxml-word` only: where the word is, such as `Slide 3` or `Pay B7`. */
+  location?: string;
 }
 
 /** Response from POST /redaction/describe (ADR-0029 Phase A1 + A.5 + B-3). */
