@@ -1270,6 +1270,9 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
                 page: page_of.get(&co.obj_id).copied(),
                 text: word_group_text(&co.content, group),
                 byte_length: (e - s) as u64,
+                group: None,
+                shown: None,
+                location: None,
             });
             gidx += 1;
         }
@@ -1298,6 +1301,9 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
             page: page_of.get(&obj_id).copied(),
             text: None,
             byte_length,
+            group: None,
+            shown: None,
+            location: None,
         });
         gidx += 1;
     }

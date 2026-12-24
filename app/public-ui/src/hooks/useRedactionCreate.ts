@@ -383,6 +383,7 @@ export function useRedactionCreate() {
         const tauriResult = await invoke<{
           bundle: RedactionBundle;
           savedPath: string | null;
+          proofEmbedded: boolean;
         }>("redact_by_path", {
           path: s.filePath,
           redactedObjIds: [...s.selectedIds],
@@ -398,6 +399,7 @@ export function useRedactionCreate() {
         const result: RedactDocumentResponse = {
           redactedBase64: "",
           bundle: tauriResult.bundle,
+          proofEmbedded: tauriResult.proofEmbedded,
         };
         setState((prev) => ({
           ...prev,

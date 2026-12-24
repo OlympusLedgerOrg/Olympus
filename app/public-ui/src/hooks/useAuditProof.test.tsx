@@ -333,6 +333,12 @@ describe("useAuditProof with path evidence (ADR-0048 step 4)", () => {
     expect(result.current.witness).toBeNull();
   });
 
+  it("sends a redaction bundle to the redaction audit", () => {
+    const { result } = renderHook(() => useAuditProof());
+    act(() => result.current.onBundleText(JSON.stringify({ version: 5, segments: [] })));
+    expect(result.current.error).toMatch(/Audit a redaction/);
+  });
+
   it("refuses Poseidon-era path evidence by name", () => {
     const { result } = renderHook(() => useAuditProof());
     act(() =>

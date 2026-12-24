@@ -26,6 +26,8 @@ ignored_paths:
   - "app/public-ui/src/lib/checkpointV6.conformance.test.ts"
   - "app/public-ui/src/lib/checkpointV6.ts"
   - "app/public-ui/src/lib/download.ts"
+  - "app/public-ui/src/lib/embeddedProof.test.ts"
+  - "app/public-ui/src/lib/embeddedProof.ts"
   - "app/public-ui/src/lib/ledgerHash.test.ts"
   - "app/public-ui/src/lib/ledgerHash.ts"
   - "app/public-ui/src/lib/nodeConsole.test.ts"

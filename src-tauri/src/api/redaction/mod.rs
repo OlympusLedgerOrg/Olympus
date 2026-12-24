@@ -27,6 +27,7 @@ pub mod bundle_v5;
 // V8 audit P1: PDF parsing for the redaction routes runs on the blocking pool.
 mod cpu;
 mod describe;
+pub mod embedded;
 // ADR-0037: object-based redaction selection, staging, and commit flow
 // (`get_page_objects` / `stage_redaction` / `commit_redaction`).
 /// `pub` (not just crate-visible) so DB-backed integration tests

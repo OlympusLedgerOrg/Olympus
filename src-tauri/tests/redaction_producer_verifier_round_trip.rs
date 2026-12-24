@@ -39,7 +39,9 @@ use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 
 use olympus_tauri_lib::api::redaction::bundle_v5::V5Bundle;
 use olympus_tauri_lib::api::redaction::redact::produce_bundle;
-use olympus_tauri_lib::zk::segment::{segment_document, BlindInput, SegmentManifest};
+use olympus_tauri_lib::zk::segment::{
+    segment_document, segmenter_for, BlindInput, SegmentFormat, SegmentManifest,
+};
 
 use olympus_verifier::redaction::{
     verify_bundle_v5, Bundle, BundleVersion, PqIssuerSignature, RejectReason, Segment,
@@ -104,17 +106,25 @@ fn produce(original: &[u8], redacted_ids: &[u32]) -> (SegmentManifest, Vec<u8>, 
         },
     )
     .expect("segmentation");
+    let (artifact, bundle) = produce_from(original, &manifest, redacted_ids);
+    (manifest, artifact, bundle)
+}
+
+fn produce_from(
+    original: &[u8],
+    manifest: &SegmentManifest,
+    redacted_ids: &[u32],
+) -> (Vec<u8>, V5Bundle) {
     let redacted: HashSet<u32> = redacted_ids.iter().copied().collect();
-    let (artifact, bundle) = produce_bundle(
+    produce_bundle(
         original,
-        &manifest,
+        manifest,
         &redacted,
         "12345",
         BLIND_SECRET,
         &SIGNER,
     )
-    .expect("produce_bundle");
-    (manifest, artifact, bundle)
+    .expect("produce_bundle")
 }
 
 fn verify(bundle: &Bundle) -> Result<(), RejectReason> {
@@ -391,10 +401,27 @@ fn sample_docx() -> Vec<u8> {
     olympus_crypto::container::ooxml::write_canonical_stored_zip(&parts).expect("build docx")
 }
 
+/// Commit at part granularity, which ingest uses only when an Office file has no
+/// words it can commit.
+fn produce_parts(original: &[u8], redacted_ids: &[u32]) -> (SegmentManifest, Vec<u8>, V5Bundle) {
+    let manifest = segmenter_for(SegmentFormat::OoxmlPart)
+        .expect("ooxml-part segmenter")
+        .extract(
+            original,
+            BlindInput {
+                secret: BLIND_SECRET,
+                shard_id: "files",
+            },
+        )
+        .expect("segmentation");
+    let (artifact, bundle) = produce_from(original, &manifest, redacted_ids);
+    (manifest, artifact, bundle)
+}
+
 #[test]
 fn ooxml_part_bundle_from_real_producer_is_accepted_by_offline_verifier() {
     let docx = sample_docx();
-    let (manifest, artifact, v5) = produce(&docx, &[3]);
+    let (manifest, artifact, v5) = produce_parts(&docx, &[3]);
     assert_eq!(manifest.format.as_tag(), "ooxml-part");
 
     let bundle = to_verifier_bundle(&v5, &artifact);
@@ -407,7 +434,7 @@ fn ooxml_part_bundle_from_real_producer_is_accepted_by_offline_verifier() {
 #[test]
 fn ooxml_redacted_part_is_emptied_not_filled() {
     let docx = sample_docx();
-    let (manifest, artifact, _) = produce(&docx, &[3]);
+    let (manifest, artifact, _) = produce_parts(&docx, &[3]);
 
     let secret = manifest
         .segments
@@ -497,7 +524,7 @@ fn tamper_ooxml_payload_keeping_crcs_valid(artifact: &mut [u8], name: &str) {
 #[test]
 fn tampering_a_revealed_ooxml_part_breaks_the_fold() {
     let docx = sample_docx();
-    let (_, mut artifact, v5) = produce(&docx, &[3]);
+    let (_, mut artifact, v5) = produce_parts(&docx, &[3]);
 
     tamper_ooxml_payload_keeping_crcs_valid(&mut artifact, "word/document.xml");
 
@@ -512,7 +539,7 @@ fn tampering_a_revealed_ooxml_part_breaks_the_fold() {
 #[test]
 fn a_raw_byte_flip_is_caught_as_a_non_canonical_entry() {
     let docx = sample_docx();
-    let (_, mut artifact, v5) = produce(&docx, &[3]);
+    let (_, mut artifact, v5) = produce_parts(&docx, &[3]);
 
     let spans = olympus_crypto::container::ooxml::stored_data_spans(&artifact).expect("spans");
     let &(offset, _) = spans.get("word/document.xml").expect("revealed part");
@@ -528,8 +555,8 @@ fn a_raw_byte_flip_is_caught_as_a_non_canonical_entry() {
 #[test]
 fn ooxml_artifact_is_byte_reproducible() {
     let docx = sample_docx();
-    let (_, first, _) = produce(&docx, &[3]);
-    let (_, second, _) = produce(&docx, &[3]);
+    let (_, first, _) = produce_parts(&docx, &[3]);
+    let (_, second, _) = produce_parts(&docx, &[3]);
     assert_eq!(
         first, second,
         "ooxml redaction artifact is not reproducible"

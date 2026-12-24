@@ -119,6 +119,9 @@ function parseEvidence(raw: unknown): MonitorProofResponse {
         "(ADR-0048) and can no longer be verified. Download the record's evidence again.",
     );
   }
+  if (Array.isArray(obj.segments)) {
+    throw new Error("This is a redaction bundle. Check it with its PDF under Audit a redaction.");
+  }
   throw new Error("Not path evidence: the JSON has no 'recordSiblings' array and 'checkpoint'.");
 }
 

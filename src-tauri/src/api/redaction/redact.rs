@@ -20,11 +20,12 @@ use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 
 use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
 use crate::state::{self, AppState};
-use crate::zk::segment::apply_redaction_with_spans;
+use crate::zk::segment::{apply_redaction_with_spans, SegmentFormat};
 
 use super::bundle_v4::{V4Error, V4Segment};
 use super::bundle_v5::{self, V5Bundle, V5Error};
 use super::cpu::run_parse;
+use super::embedded::embed_in_pdf;
 use super::manifest::{load_object_manifest, validate_redaction_selection, ManifestSelector};
 use super::types::{
     err, require_redact_scope, ApiError, RedactionRedactRequest, RedactionRedactResponse,
@@ -69,6 +70,7 @@ pub(crate) async fn redact_redaction(
         &manifest,
         &redacted_set,
         &body.recipient_id,
+        body.embed_proof,
     )
     .await
 }
@@ -87,6 +89,7 @@ pub(crate) async fn perform_redaction(
     manifest: &crate::zk::segment::SegmentManifest,
     redacted_set: &HashSet<u32>,
     recipient_id: &str,
+    embed_proof: bool,
 ) -> Result<Json<RedactionRedactResponse>, ApiError> {
     // The server blind secret is required to publish revealed-segment blindings
     // (it was also required at ingest to build the manifest).
@@ -132,8 +135,21 @@ pub(crate) async fn perform_redaction(
         "redaction_redact_v5",
     );
 
+    let embedded = if embed_proof {
+        let json = serde_json::to_vec(&bundle).map_err(|e| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("bundle: serialize: {e}"),
+            )
+        })?;
+        embed_in_pdf(&artifact, &json)
+    } else {
+        None
+    };
+
     Ok(Json(RedactionRedactResponse {
-        redacted_base64: STANDARD.encode(&artifact),
+        proof_embedded: embedded.is_some(),
+        redacted_base64: STANDARD.encode(embedded.as_ref().unwrap_or(&artifact)),
         bundle,
     }))
 }
@@ -210,9 +226,13 @@ pub fn build_redaction_artifact(
         .map(|s| (s.segment_id, (s.artifact_offset, s.artifact_length)))
         .collect();
 
-    // Only `ooxml-part` binds the part-name label into its leaf; every other
-    // format keys solely on the segment id, so its label is None in the bundle.
-    let is_ooxml = manifest.format == crate::zk::segment::SegmentFormat::OoxmlPart;
+    // Only the Office formats bind a part-name label into a leaf (`ooxml-word`
+    // labels its part segments and no word); every other format keys solely on the
+    // segment id, so its label is None in the bundle.
+    let is_ooxml = matches!(
+        manifest.format,
+        SegmentFormat::OoxmlPart | SegmentFormat::OoxmlWord
+    );
 
     let mut segments: Vec<V4Segment> = Vec::with_capacity(manifest.segments.len());
     for seg in &manifest.segments {
@@ -296,6 +316,7 @@ mod tests {
             &manifest,
             &HashSet::from([0]),
             "1",
+            false,
         )
         .await;
         let Err((status, body)) = refusal else {

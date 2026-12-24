@@ -9,12 +9,14 @@ import { useProofVerification } from "../hooks/useProofVerification";
 import { useFileCommit } from "../hooks/useFileCommit";
 import { useWasmStatus } from "../hooks/useWasmStatus";
 import { useAuditProof } from "../hooks/useAuditProof";
+import { useEmbeddedRedaction } from "../hooks/useEmbeddedRedaction";
 import { useRedactionAudit } from "../hooks/useRedactionAudit";
 import { useRedactionCreate } from "../hooks/useRedactionCreate";
 import { useSkin } from "../skins/SkinContext";
 import CommandDeck from "../components/CommandDeck";
 import CommitPrompt from "../components/CommitPrompt";
 import ProofCard from "../components/ProofCard";
+import EmbeddedRedactionPanel from "../components/EmbeddedRedactionPanel";
 import ProofResultPanel from "../components/ProofResultPanel";
 import RecentVerifications from "../components/RecentVerifications";
 import StatCards from "../components/StatCards";
@@ -76,6 +78,9 @@ export default function HomePage() {
   const redactionHook = useRedactionAudit();
   const redactCreateHook = useRedactionCreate();
   const { wasmError } = useWasmStatus();
+  const embeddedResult = useEmbeddedRedaction(fileHook.droppedFile);
+  // It answers for the dropped file, not for a hash typed afterwards.
+  const embedded = activeTab === "hash" && verdictResult?.source !== "hash" ? embeddedResult : null;
 
   const switchTab = (id: Tab) => {
     setActiveTab(id);
@@ -87,6 +92,13 @@ export default function HomePage() {
     redactionHook.reset();
     redactCreateHook.reset();
     playGlitchSound("blip");
+  };
+
+  // A redacted copy never matches by hash. Carry the dropped file over to the
+  // check that can pass it, so only the bundle is left to add.
+  const auditDroppedFile = (file: File) => {
+    switchTab("redaction");
+    void redactionHook.onFile(file);
   };
 
   const clearWorkspace = () => {
@@ -203,7 +215,8 @@ export default function HomePage() {
             {activeTab === "redact" && <RedactTab hook={redactCreateHook} />}
           </section>
 
-          {verdictResult ? (
+          {embedded && <EmbeddedRedactionPanel result={embedded} />}
+          {verdictResult && !(embedded && verdictResult.verdict === "unknown") ? (
             <div>
               <ProofResultPanel verdict={verdictResult} />
               <ProofCard
@@ -213,6 +226,20 @@ export default function HomePage() {
                   verdictResult.source === "file" ? (fileHook.droppedFile?.name ?? null) : null
                 }
               />
+              {verdictResult.verdict === "unknown" &&
+                verdictResult.source === "file" &&
+                fileHook.droppedFile && (
+                  <button
+                    type="button"
+                    className="ods-btn"
+                    style={{ marginTop: "0.75rem" }}
+                    onClick={() => {
+                      if (fileHook.droppedFile) auditDroppedFile(fileHook.droppedFile);
+                    }}
+                  >
+                    CHECK_AS_REDACTED_COPY
+                  </button>
+                )}
               {verdictResult.verdict === "unknown" &&
                 fileHook.droppedFile &&
                 fileHook.commitStage !== "done" && (
