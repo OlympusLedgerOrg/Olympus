@@ -1,6 +1,6 @@
 //! HTTP routes for inspecting anchor receipts.
 //!
-//! All routes require an authenticated key with at least the `read` or
+//! Unless noted, routes require an authenticated key with at least the `read` or
 //! `admin` scope; submitting new anchors happens automatically on
 //! checkpoint build (and via the federation's `/federation/checkpoint`
 //! flow), not as an explicit user action.
@@ -163,4 +163,5 @@ pub fn router() -> Router<AppState> {
         .route("/anchors", get(list_anchors))
         .route("/anchors/{id}", get(get_anchor_json))
         .route("/anchors/{id}/receipt", get(get_receipt))
+        .merge(super::calendar_check::router())
 }

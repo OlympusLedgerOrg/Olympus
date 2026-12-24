@@ -172,8 +172,8 @@ The implementation includes:
   produced by `cargo tauri build`.
 - Deterministic, auditable commit logic with SERIALIZABLE transactions and
   per-shard advisory locks for snapshot-index assignment.
-- External anchoring (RFC 3161, Sigstore Rekor, OpenTimestamps) behind
-  feature-gated `OLYMPUS_ANCHOR_*` env vars.
+- Optional external anchoring (RFC 3161, OpenTimestamps), enabled by
+  `OLYMPUS_ANCHOR_*` env vars.
 - Cross-language verifier conformance against Rust and JavaScript
   reference implementations (`verifiers/`).
 - Multiple completed security audit rounds. Active rollout items and

@@ -554,21 +554,17 @@ pub async fn append_upgraded_receipt(
 ///
 /// Stage 2 of the OpenTimestamps model. The upgraded row is left untouched —
 /// migration 0054 forbids rewriting evidence — and a further successor records
-/// that its embedded Bitcoin attestation matched an operator-pinned,
-/// proof-of-work-validated mainnet header.
+/// that an embedded Bitcoin attestation matched an operator-pinned,
+/// proof-of-work-validated mainnet header. The block it names replaces the one
+/// noted at upgrade, because a receipt can hold several attestations.
 pub async fn append_verified_evidence(
     pool: &PgPool,
     id: Uuid,
     lease_token: Uuid,
-    bitcoin_block_height: u64,
     header_verification: &super::ots_bitcoin::TrustedHeaderVerification,
 ) -> Result<(), AnchorError> {
-    if header_verification.height != bitcoin_block_height {
-        return Err(AnchorError::Parse(
-            "trusted Bitcoin header verification height does not match the OTS attestation"
-                .to_owned(),
-        ));
-    }
+    let height = i64::try_from(header_verification.height)
+        .map_err(|_| AnchorError::Parse("Bitcoin block height exceeds i64".to_owned()))?;
     let result = sqlx::query(
         "WITH claimed AS (
              UPDATE anchor_receipts
@@ -597,6 +593,8 @@ pub async fn append_verified_evidence(
                 target, NOW(), NOW(),
                 metadata || jsonb_build_object(
                     'bitcoin_attestation_verified', true,
+                    'bitcoin_block_height', $7,
+                    'bitcoin_merkle_root', $8,
                     'bitcoin_block_hash', $4,
                     'bitcoin_block_time', $5,
                     'bitcoin_header_manifest_digest', $6,
@@ -614,6 +612,8 @@ pub async fn append_verified_evidence(
     .bind(&header_verification.block_hash_hex)
     .bind(i64::from(header_verification.block_time))
     .bind(&header_verification.manifest_digest_hex)
+    .bind(height)
+    .bind(&header_verification.merkle_root_hex)
     .execute(pool)
     .await?;
     if result.rows_affected() != 1 {

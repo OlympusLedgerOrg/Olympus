@@ -6,8 +6,10 @@
 //! is append-only: the synthetic receipt must not pollute api_db's empty list.
 mod common;
 
+use olympus_tauri_lib::anchoring::ots_bitcoin::TrustedHeaderVerification;
 use olympus_tauri_lib::anchoring::store::{
-    append_upgraded_receipt, claim_pending_ots, claim_upgraded_unverified, schedule_ots_retry,
+    append_upgraded_receipt, append_verified_evidence, claim_pending_ots,
+    claim_upgraded_unverified, schedule_ots_retry,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -112,4 +114,37 @@ async fn both_ots_claim_stages_decode_the_persisted_lease_and_attempt_count() {
         .await
         .unwrap()
         .is_empty());
+
+    // Release the lease's backoff and verify against another block than the
+    // one noted at upgrade: the verified row must name the block that matched.
+    sqlx::query("UPDATE anchor_receipts SET ots_next_upgrade_attempt_at = NULL WHERE id = $1")
+        .bind(row.id)
+        .execute(&pool)
+        .await
+        .expect("end the backoff");
+    let rows = claim_upgraded_unverified(&pool, 10).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    let verification = TrustedHeaderVerification {
+        height: 2,
+        merkle_root_hex: "9a".repeat(32),
+        block_hash_hex: "bc".repeat(32),
+        block_time: 1_700_000_000,
+        manifest_digest_hex: "de".repeat(32),
+    };
+    append_verified_evidence(&pool, rows[0].id, rows[0].lease_token, &verification)
+        .await
+        .expect("append verified successor");
+    let (verified, metadata): (bool, serde_json::Value) = sqlx::query_as(
+        "SELECT verified_at IS NOT NULL, metadata
+           FROM anchor_receipts WHERE supersedes_receipt_id = $1",
+    )
+    .bind(row.id)
+    .fetch_one(&pool)
+    .await
+    .expect("verified successor");
+    assert!(verified);
+    assert_eq!(metadata["bitcoin_attestation_verified"], true);
+    assert_eq!(metadata["bitcoin_block_height"], 2);
+    assert_eq!(metadata["bitcoin_merkle_root"], "9a".repeat(32));
+    assert_eq!(metadata["bitcoin_block_hash"], "bc".repeat(32));
 }

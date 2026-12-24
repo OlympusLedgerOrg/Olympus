@@ -356,6 +356,53 @@ html.skin-glitch .gm {
 .gm .gm-kicker a {
   color: inherit;
 }
+.gm-check {
+  flex: 0 1 26rem;
+  min-width: 0;
+}
+.gm-findings .gm-check {
+  margin-top: 0.6rem;
+}
+.gm .gm-cta {
+  padding: 0.7rem 1.15rem;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--warn);
+  color: var(--accent-contrast);
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.gm .gm-cta:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
+.gm .gm-cta:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+.gm .gm-cta:focus-visible {
+  outline: 2px solid var(--fg-1);
+  outline-offset: 2px;
+}
+.gm-check [role="status"] > :first-child {
+  margin-top: 0.7rem;
+}
+.gm-check ul {
+  margin-block: 0.4rem;
+  list-style: none;
+}
+.gm-check li {
+  overflow-wrap: anywhere;
+}
+.gm-check li::before {
+  margin-right: 0.5em;
+  color: var(--gm-tone);
+  content: var(--gm-icon);
+}
+.gm-check li span {
+  font-weight: 600;
+}
 .gm-banner-note {
   flex: 0 1 17rem;
   color: var(--gm-muted);

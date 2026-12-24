@@ -39,6 +39,7 @@ use uuid::Uuid;
 
 pub mod anchor_store;
 pub mod api;
+pub mod calendar_check;
 pub mod checkpoint_pq;
 pub mod consistency_serving;
 pub mod cron;

@@ -25,7 +25,7 @@ and CKPT-1 are implemented in the current tree:
 
 - OTS upgrade re-verifies the upgraded blob against the original
   anchored hash before marking a receipt upgraded.
-- Calendar / TSA / Rekor responses are capped at 10 MiB.
+- Calendar and TSA responses are capped at 10 MiB.
 - GRV-1 capped `nPublic` and public-signal length in the standalone
   Groth16 verifier; that verifier is deleted (ADR-0045 step 6), so the
   fix is moot rather than outstanding.
@@ -47,16 +47,17 @@ merged red-team work cite the implementing source file or migration.
 
 > "On date `T`, an Olympus node produced shard `S`'s Merkle root `R`
 > covering tree size `N`, signed the complete scoped statement with key `K`, and registered the existence
-> of that signed state with up to three independent third-party services
-> (`RFC 3161`, `Sigstore Rekor`, `OpenTimestamps`)."
+> of that signed state with up to two independent kinds of third-party service
+> (`RFC 3161`, `OpenTimestamps`)."
 
-"Up to three" because the three anchor backends are independently
-opt-in via env vars (see §1.1). A node with zero `OLYMPUS_ANCHOR_*`
-URLs configured runs in **producer-only mode**: it still writes a
+"Up to two" because each anchor backend is independently
+opt-in via env vars (see §1.1). A third backend, Sigstore Rekor, is
+**disabled**: current builds create no Rekor receipts, although a node may still
+hold some from an older build. A node with neither backend
+configured runs in **producer-only mode**: it still writes a
 locally-signed `own_checkpoints` row each cron tick but issues no
 external anchor receipts. That row is not court evidence by itself —
-the court-evidence claim requires at least one of the three external
-anchors to fire.
+the court-evidence claim requires at least one external anchor to fire.
 
 Everything below is a structured way of demonstrating the single
 sentence and showing how each link in the chain resists tampering.
@@ -67,19 +68,23 @@ sentence and showing how each link in the chain resists tampering.
 
 Anchoring infrastructure lands in stages. This callout pins which
 checks the **running node** enforces in v0.10 versus which rely on
-**offline tools** (`openssl ts -verify`, `rekor-cli`, `ots verify`).
+**offline tools** (`openssl ts -verify`, `ots verify`, and `rekor-cli`
+for older Rekor receipts).
 If you are presenting a bundle in court, both layers matter — online
 enforcement makes the receipt fresh and non-replayable; offline tools
 re-verify the cryptography on the opposing party's own hardware.
 
-> **Anchoring is conditional on operator configuration.** Each of the
-> three backends fires only when its env var is set:
+> **Anchoring is conditional on operator configuration.** Each
+> backend fires only when its env var is set:
 >
 > | Backend        | Enable via                                                                                                                     |
 > | -------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 > | RFC 3161       | `OLYMPUS_ANCHOR_RFC3161_URL`                                                                                                   |
-> | Sigstore Rekor | `OLYMPUS_ANCHOR_REKOR_URL`                                                                                                     |
 > | OpenTimestamps | `OLYMPUS_ANCHOR_OTS_CALENDARS`; marking receipts verified also needs a Bitcoin Core header export in `OLYMPUS_ANCHOR_OTS_BITCOIN_HEADERS` |
+>
+> `OLYMPUS_ANCHOR_REKOR_URL` does **not** enable anything. Rekor submission is
+> disabled because no dedicated Rekor signing key exists, so the node logs a
+> warning and ignores the URL.
 >
 > If none are set, the anchor cron logs `anchor cron: no
 OLYMPUS_ANCHOR_* URLs configured; starting producer-only mode` and
@@ -105,7 +110,7 @@ OLYMPUS_ANCHOR_* URLs configured; starting producer-only mode` and
 | Anchor             | Online (in-node) check                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Offline tool — required for full proof                                                                                                                                                                 |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **RFC 3161 TSA**   | Submission, strict message-imprint + nonce checks, CMS signature and ESS signer-certificate verification, and X.509 chain validation with the timestamp-signing certificate purpose at token `genTime`. Windows requires operator-reviewed PEM/DER roots listed in `OLYMPUS_ANCHOR_RFC3161_TRUST_ROOTS` and does not use the current-user ROOT store; Unix retains system roots and can add the same pinned roots. Invalid receipts are not stored.                                                                                                                                                                                                                                                                                                                                                                                                                                       | `openssl ts -verify` against the TSA cert chain remains the independent expert-witness cross-check on a separate verification host; the Windows application verifier itself has no OpenSSL dependency. |
-| **Sigstore Rekor** | Submission, response shape parse, **signedEntryTimestamp ECDSA-P-256 verification** (audit M-A2 — refuses unsigned-by-log receipts). The log key is resolved from the vendored Sigstore trust root (`src-tauri/vendor/sigstore/trusted_root.json`) by the entry's own `logID`, checked against that key's validity window at the entry's `integratedTime`; `OLYMPUS_ANCHOR_REKOR_PUBKEY_PEM` overrides it and remains the way to point at a private Rekor. If neither resolves, production refuses to store the receipt and dev stores it with `metadata.set_verified=false` plus a warning. Receipt responses are capped at 10 MiB and error diagnostics at 8 KiB.                                                                                                                                                                                                                       | `rekor-cli get --uuid <UUID>` to confirm the entry is still in the log + verifiable inclusion proof                                                                                                    |
+| **Sigstore Rekor** | **Disabled: no new receipts.** For receipts from older builds, the checks made at submission were: response shape parse, **signedEntryTimestamp ECDSA-P-256 verification** (audit M-A2 — refuses unsigned-by-log receipts). The log key is resolved from the vendored Sigstore trust root (`src-tauri/vendor/sigstore/trusted_root.json`) by the entry's own `logID`, checked against that key's validity window at the entry's `integratedTime`; `OLYMPUS_ANCHOR_REKOR_PUBKEY_PEM` overrode it for a private Rekor. If neither resolved, production refused to store the receipt and dev stored it with `metadata.set_verified=false` plus a warning. Receipt responses were capped at 10 MiB and error diagnostics at 8 KiB.                                                                                                                                                                                                                       | `rekor-cli get --uuid <UUID>` to confirm the entry is still in the log + verifiable inclusion proof                                                                                                    |
 | **OpenTimestamps** | Submission (pending receipt) + **periodic upgrade cron** (first run a minute after startup, then every 6h by default). Durable leases deduplicate submissions by kind/hash/target and rotate pending upgrades through bounded backoff instead of retrying the same oldest rows. The cron parses and merges the exact commitment-rooted receipt tree and inserts an immutable `phase=upgraded` successor that embeds the Bitcoin attestation, with `verified_at` still NULL; this step needs no header manifest. A second step looks up the terminal height in the operator-pinned mainnet header manifest. It recomputes the 80-byte header hash, enforces the mainnet proof-of-work target bound, verifies the header's own proof of work, and requires the OTS terminal message to equal the header's raw Merkle-root field. Only then does it insert a further immutable successor with `bitcoin_attestation_verified=true` and a non-NULL `verified_at`; absent, stale, malformed, or mismatching header data leaves the receipt upgraded but unverified. Receipt responses are capped at 10 MiB and error diagnostics at 8 KiB. | `ots verify <receipt>` against an independently maintained Bitcoin Core node remains the recommended independent reproduction.                                                                         |
 
 The trusted-header manifest is bounded to 16 MiB, reloaded on each upgrade tick,
@@ -134,11 +139,11 @@ run. A manifest that is missing or invalid at startup is ignored until restart.
 
 **Operator checklist before relying on the bundle in court:**
 
-- [ ] At least one `OLYMPUS_ANCHOR_*` URL is set. (Without any, the bundle is producer-only — no court evidence.)
-- [ ] Rekor rows show `metadata.set_verified=true`. For the public-good log this needs no configuration — the key comes from the vendored Sigstore trust root. `OLYMPUS_ANCHOR_REKOR_PUBKEY_PEM` is required only for a private Rekor instance, which by definition is not in that root.
+- [ ] `OLYMPUS_ANCHOR_RFC3161_URL` or `OLYMPUS_ANCHOR_OTS_CALENDARS` is set. (Without either, the bundle is producer-only — no court evidence. `OLYMPUS_ANCHOR_REKOR_URL` does not count: it is ignored.)
+- [ ] Any Rekor rows (older builds only) show `metadata.set_verified=true`. For the public-good log the key came from the vendored Sigstore trust root. `OLYMPUS_ANCHOR_REKOR_PUBKEY_PEM` was required only for a private Rekor instance, which by definition is not in that root.
 - [ ] `OLYMPUS_ANCHOR_OTS_BITCOIN_HEADERS` points to a current manifest exported from an independently controlled, fully validating Bitcoin Core node. A calendar URL without this manifest can create pending and upgraded receipts but cannot create verified successors.
 - [ ] At least one anchor cron tick has elapsed since each receipt was submitted (otherwise the OTS row may still be pending).
-- [ ] RFC 3161 rows show `metadata.nonce_echo_verified=true`, `metadata.cms_signature_verified=true`, and `metadata.certificate_chain_verified=true`; Rekor rows show `metadata.set_verified=true`. For OTS, require `metadata.phase='upgraded'`, `metadata.bitcoin_attestation_verified=true`, `metadata.bitcoin_header_pow_verified=true`, `metadata.bitcoin_header_merkle_root_verified=true`, and a non-NULL `verified_at`.
+- [ ] RFC 3161 rows show `metadata.nonce_echo_verified=true`, `metadata.cms_signature_verified=true`, and `metadata.certificate_chain_verified=true`. For OTS, require `metadata.phase='upgraded'`, `metadata.bitcoin_attestation_verified=true`, `metadata.bitcoin_header_pow_verified=true`, `metadata.bitcoin_header_merkle_root_verified=true`, and a non-NULL `verified_at`.
 - [ ] Each row in `anchor_receipts` has a non-NULL `checkpoint_id` joining back to an `own_checkpoints` row (PR #1165 closure). A NULL `checkpoint_id` is a pre-#1165 row whose audit trail cannot be reconstructed from the bundle alone.
 - [ ] For OTS rows: run `ots verify <upgraded_receipt> -f <anchored_hash>` as an independent Bitcoin-side check before relying on the bundle.
 
@@ -151,13 +156,14 @@ run. A manifest that is missing or invalid at startup is ignored until restart.
 | 1   | **The hash is well-formed**                                    | BLAKE3 digest of a canonical representation of the source data: JCS/RFC 8785 structure, plus two documented divergences from a stock JCS implementation — NFC normalization of keys and string values, and exact-decimal numbers instead of ECMAScript doubles (`crates/olympus-crypto/src/canonical.rs` is authoritative). Same bytes on every machine.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | 2   | **The hash is included in a Merkle tree at a specific index**  | The depth-32 BLAKE3 snapshot path served (ADR-0050) by `GET /monitor/proof/{content_hash}` (ADR-0048 step 4): the record's leaf and its path under the newest checkpoint that covers it fold to that checkpoint's `snapshot_root`, the index bits equal the claimed index, and the checkpoint's SLH-DSA signature verifies under a checkpoint key the verifier obtains independently. Reference implementation `olympus_crypto::checkpoint_v6::verify_record`, ported as `verify_record` in `verifiers/rust` and `clients/python` and `verifyRecord` in `verifiers/javascript`. A record with no covering checkpoint yet is reported pending, never served unsigned. No Groth16 proof and no verification key.                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | 3   | **The scoped Merkle statement was signed by the Olympus node** | (a) One **SLH-DSA-SHA2-256s** (FIPS 205) signature by the node's checkpoint key, named by its key ID, over `OLY:CHECKPOINT:PQ:V1` and three digests: the root statement (`OLY:SNAP:ROOT:V3`: shard, snapshot root, tree size, timestamp), the append transition `prior_root → snapshot_root` (`OLY:SNAPSHOT:PERSIST:V2`), and the shard's BLAKE3 SMT root (`OLY:SMT:ROOT:V2`). `anchor_hash = BLAKE3(OLY:CHECKPOINT_ANCHOR:V3 \|\| pq_message \|\| lp(signature))` commits to that SLH-DSA signature; the external anchors in row 4 timestamp this digest. No Ed25519 signature over `anchor_hash` exists in bundle v9 (ADR-0048 step 5 item 2) — it would authenticate nothing the pinned SLH-DSA leg does not. Verifiable with the node's checkpoint SLH-DSA public key, obtained independently. Baby Jubjub signs no checkpoint.                                                                                                                                                                                                                                                                                                                                                                                                               |
-| 4   | **The signed checkpoint existed by the timestamp**             | Three independent anchors, see §1.1 for which checks fire online vs. offline and the env-var preconditions for each: <ul><li>**RFC 3161 TSA** — accredited authority signs `SHA-256(checkpoint)` at time `T`. Olympus enforces nonce-echo at submission; full cert-chain verification with `openssl ts -verify -in <receipt> -queryfile <hash> -CAfile <tsa-cert-chain>`.</li><li>**Sigstore Rekor** — append-only public transparency log. SET ECDSA verification at submission, against the log key resolved from the vendored Sigstore trust root by the entry's own `logID` (`OLYMPUS_ANCHOR_REKOR_PUBKEY_PEM` overrides it, for a private Rekor); independently verifiable via `rekor-cli get --uuid <UUID>`.</li><li>**OpenTimestamps** — the background cron (default 6h cadence) upgrades pending receipts only after finding a Bitcoin attestation on the expected branch. `metadata.phase == "upgraded"` records that structural claim; the operator must still run `ots verify <receipt> -f <file>` against Bitcoin before relying on it. No trust in the calendar is required after that independent verification succeeds.</li></ul> |
+| 4   | **The signed checkpoint existed by the timestamp**             | At least one external anchor, RFC 3161 or OpenTimestamps; see §1.1 for which checks fire online vs. offline and the env-var preconditions for each: <ul><li>**RFC 3161 TSA** — accredited authority signs `SHA-256(checkpoint)` at time `T`. Olympus enforces nonce-echo at submission; full cert-chain verification with `openssl ts -verify -in <receipt> -queryfile <hash> -CAfile <tsa-cert-chain>`.</li><li>**Sigstore Rekor (older receipts only; submission is disabled)** — append-only public transparency log. SET ECDSA verification at submission, against the log key resolved from the vendored Sigstore trust root by the entry's own `logID` (`OLYMPUS_ANCHOR_REKOR_PUBKEY_PEM` overrides it, for a private Rekor); independently verifiable via `rekor-cli get --uuid <UUID>`.</li><li>**OpenTimestamps** — the background cron (default 6h cadence) upgrades pending receipts only after finding a Bitcoin attestation on the expected branch. `metadata.phase == "upgraded"` records that structural claim; the operator must still run `ots verify <receipt> -f <file>` against Bitcoin before relying on it. No trust in the calendar is required after that independent verification succeeds.</li></ul> |
 | 5   | **The redaction was correct** _(when applicable)_              | V5 signed-Merkle replay (ADR-0030 as superseded in part by ADR-0048): the verifier parses the redacted artifact, derives segment spans from the artifact rather than trusting bundle offsets, recomputes every revealed leaf, checks deterministic destruction of redacted spans, folds the BLAKE3 hiding leaves to the signed `original_root`, and verifies the issuer's SLH-DSA-SHA2-256s signature over the segment table against a pinned redaction issuer key. (Historical V4 bundles verify under Ed25519; V3/Poseidon-era bundles are refused.)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 Each row is independently verifiable. Any single row holding makes
 the corresponding claim true; **the full chain together is robust to
-single-point compromise** of any one of: the Olympus node, the TSA,
-the Rekor log, or the OTS calendar.
+single-point compromise** of the Olympus node, the TSA or the OTS
+calendar, provided that both kinds of anchor were configured. With only one
+anchor, the timestamp claim rests on that one service.
 
 ---
 
@@ -232,7 +238,9 @@ openssl ts -verify -in <rfc3161_receipt.tsr> \
     -queryfile <(printf '%s' '<checkpoint_hash_hex>' | xxd -r -p) \
     -CAfile <tsa-ca-chain.pem>
 
-# 5. Sigstore Rekor entry (no Olympus code involved at verify time;
+# 5. Older receipts only: Sigstore Rekor entry. Current builds do not
+#    submit to Rekor, so skip this step if the checkpoint has no Rekor
+#    receipt (no Olympus code involved at verify time;
 #    metadata.set_verified=true asserts the SET was checked against the
 #    log key resolved from the vendored Sigstore trust root (or from
 #    OLYMPUS_ANCHOR_REKOR_PUBKEY_PEM, if that override was set)
@@ -269,7 +277,7 @@ the two bundle kinds carry different evidence:
   [`checkpoint-bundle-schema.md`](checkpoint-bundle-schema.md)), and
   carries no document inclusion proof, so steps 2 and 2b do not apply to
   it. Steps 4–6 are checked against parties
-  Olympus has no control over (the TSA, the Rekor log, the Bitcoin chain)
+  Olympus has no control over (the TSA, the Bitcoin chain and, for older receipts, the Rekor log)
   and are what support the "existed by the timestamp" claim.
 
 ---
@@ -284,7 +292,7 @@ the two bundle kinds carry different evidence:
 | Poseidon (BN254)  | Grassi, Khovratovich, Rechberger et al. 2019 (eprint 2019/458)                    | Retired (ADR-0048 step 8): no checkpoint, snapshot tree, redaction bundle or signature uses it; Poseidon-era artifacts are refused by name. Listed only because historical bundles named it. |
 | RISC Zero zkVM    | RISC-V execution proved with a STARK-based zkVM and recursive receipt compression | Open-source implementation and proof format; Olympus pins the guest program, toolchain version, builder image digest, and accepted receipt kind.                               |
 | RFC 3161          | IETF RFC 3161 (2001), updated by RFC 5816                                         | Accepted as evidence in US federal cases; **eIDAS-recognised in the EU** (Regulation 910/2014).                                                                                |
-| Sigstore Rekor    | Sigstore project (Linux Foundation / OpenSSF)                                     | Used by PyPI, npm, RubyGems, Kubernetes for package signing. Public, auditable.                                                                                                |
+| Sigstore Rekor    | Sigstore project (Linux Foundation / OpenSSF)                                     | Used by PyPI, npm, RubyGems, Kubernetes for package signing. Public, auditable. Older receipts only: current builds do not submit to it.                                                                                                |
 | OpenTimestamps    | Todd 2016, currently maintained by the OTS project                                | Anchors via Bitcoin; Bitcoin transactions have themselves been admitted as evidence (e.g. _United States v. Costanzo_, 9th Cir. 2020).                                         |
 
 All primitives are open standards with public peer review. None rely
@@ -374,8 +382,8 @@ NOTHING` (migration 0051). Equal snapshots in different shards do not
    (added by PR
    [#1168](https://github.com/OlympusLedgerOrg/Olympus/pull/1168)).
    The bundle includes the cryptographic layers the schema below lists
-   (no Groth16 proof since ADR-0045) and the three external
-   anchor receipts (via the existing `/anchors?checkpoint_id=<id>`
+   (no Groth16 proof since ADR-0045) and any external
+   anchor receipts the node holds (via the existing `/anchors?checkpoint_id=<id>`
    endpoint). Bundle schema:
    [`docs/checkpoint-bundle-schema.md`](checkpoint-bundle-schema.md).
    For court-grade bundles, wait until the OTS rows have
@@ -470,7 +478,7 @@ describe the threat model the code is hardened against; the
 | Anchor cron                                                  | [`src-tauri/src/anchoring/cron.rs`](../src-tauri/src/anchoring/cron.rs)                                                                                                                                                                                                                                   |
 | RFC 3161 client implementation                               | [`src-tauri/src/anchoring/rfc3161.rs`](../src-tauri/src/anchoring/rfc3161.rs)                                                                                                                                                                                                                             |
 | RFC 3161 TSTInfo binding verification (audit M-A1)           | [`src-tauri/src/anchoring/tstinfo.rs`](../src-tauri/src/anchoring/tstinfo.rs)                                                                                                                                                                                                                             |
-| Sigstore Rekor client                                        | [`src-tauri/src/anchoring/rekor.rs`](../src-tauri/src/anchoring/rekor.rs)                                                                                                                                                                                                                                 |
+| Sigstore Rekor client (submission disabled)                                        | [`src-tauri/src/anchoring/rekor.rs`](../src-tauri/src/anchoring/rekor.rs)                                                                                                                                                                                                                                 |
 | OpenTimestamps client (submit + upgrade)                     | [`src-tauri/src/anchoring/ots.rs`](../src-tauri/src/anchoring/ots.rs)                                                                                                                                                                                                                                     |
 | OTS bounded Timestamp parser/merger                          | [`src-tauri/src/anchoring/ots_tree.rs`](../src-tauri/src/anchoring/ots_tree.rs) + [`src-tauri/src/anchoring/ots_format.rs`](../src-tauri/src/anchoring/ots_format.rs)                                                                                                                                     |
 | OTS upgrade cron                                             | [`src-tauri/src/anchoring/upgrade_cron.rs`](../src-tauri/src/anchoring/upgrade_cron.rs)                                                                                                                                                                                                                   |

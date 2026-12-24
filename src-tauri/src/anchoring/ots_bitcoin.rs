@@ -17,6 +17,8 @@ use num_bigint::BigUint;
 use serde::{de, Deserialize, Deserializer};
 use sha2::{Digest, Sha256};
 
+use super::ots_tree::BitcoinAttestation;
+
 const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MANIFEST_HEADERS: usize = 50_000;
 const MAINNET_POW_LIMIT_HEX: &[u8] =
@@ -73,6 +75,7 @@ pub struct TrustedBitcoinHeaders {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedHeaderVerification {
     pub height: u64,
+    pub merkle_root_hex: String,
     pub block_hash_hex: String,
     pub block_time: u32,
     pub manifest_digest_hex: String,
@@ -145,10 +148,36 @@ impl TrustedBitcoinHeaders {
         }
         Ok(TrustedHeaderVerification {
             height,
+            merkle_root_hex: hex::encode(header.raw_merkle_root),
             block_hash_hex: header.block_hash_hex.clone(),
             block_time: header.block_time,
             manifest_digest_hex: hex::encode(self.manifest_digest),
         })
+    }
+
+    /// Verify a receipt by any one of its attestations: each derives from the
+    /// same digest, so one match proves the time. Without a match, a height
+    /// that is pinned and differs is reported ahead of one that is not pinned.
+    pub(super) fn verify_any(
+        &self,
+        attestations: &[BitcoinAttestation],
+    ) -> Result<TrustedHeaderVerification, TrustedHeaderError> {
+        let mut failure = None;
+        for claim in attestations {
+            match self.verify_attestation(claim.block_height, &claim.merkle_root) {
+                Ok(verification) => return Ok(verification),
+                Err(e) => {
+                    if failure.is_none()
+                        || matches!(e, TrustedHeaderError::MerkleRootMismatch { .. })
+                    {
+                        failure = Some(e);
+                    }
+                }
+            }
+        }
+        Err(failure.unwrap_or_else(|| {
+            TrustedHeaderError::InvalidManifest("no Bitcoin attestation to verify".to_owned())
+        }))
     }
 }
 
@@ -341,6 +370,43 @@ mod tests {
             trusted.verify_attestation(1, &[0u8; 32]),
             Err(TrustedHeaderError::MissingHeight(1))
         ));
+    }
+
+    #[test]
+    fn verifies_the_attestation_that_matches_a_pinned_header() {
+        let file = manifest(GENESIS_HEADER, GENESIS_HASH);
+        let trusted = TrustedBitcoinHeaders::load(file.path()).expect("load genesis header");
+        let claim = |block_height, merkle_root| BitcoinAttestation {
+            block_height,
+            merkle_root,
+        };
+        let genesis = claim(
+            0,
+            hex::decode(GENESIS_MERKLE_ROOT)
+                .unwrap()
+                .try_into()
+                .unwrap(),
+        );
+        let (unpinned, wrong) = (claim(5, [5; 32]), claim(0, [7; 32]));
+
+        // Neither an unpinned height nor a wrong root hides the match.
+        let verified = trusted
+            .verify_any(&[unpinned.clone(), wrong.clone(), genesis])
+            .expect("the third attestation matches");
+        assert_eq!(verified.height, 0);
+        assert_eq!(verified.merkle_root_hex, GENESIS_MERKLE_ROOT);
+
+        assert!(matches!(
+            trusted.verify_any(std::slice::from_ref(&unpinned)),
+            Err(TrustedHeaderError::MissingHeight(5))
+        ));
+        for claims in [[unpinned.clone(), wrong.clone()], [wrong, unpinned]] {
+            assert!(matches!(
+                trusted.verify_any(&claims),
+                Err(TrustedHeaderError::MerkleRootMismatch { height: 0 })
+            ));
+        }
+        assert!(trusted.verify_any(&[]).is_err());
     }
 
     #[test]

@@ -33,6 +33,8 @@ ignored_paths:
   - "app/public-ui/src/lib/pdfDocument.ts"
   - "app/public-ui/src/lib/pdfEncryption.test.ts"
   - "app/public-ui/src/lib/pdfEncryption.ts"
+  - "app/public-ui/src/lib/pdfSharingCopy.test.ts"
+  - "app/public-ui/src/lib/pdfSharingCopy.ts"
   - "app/public-ui/src/lib/proofCard.test.ts"
   - "app/public-ui/src/lib/proofCard.ts"
   - "app/public-ui/src/lib/redactionBinding.conformance.test.ts"
