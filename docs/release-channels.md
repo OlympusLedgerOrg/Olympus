@@ -268,10 +268,14 @@ Semantics (the whole change to `env.rs`):
 | `OLYMPUS_ENV` | `stable` channel | `preview` channel |
 |---|---|---|
 | `production` / `prod` | production | **production** (unchanged) |
-| `development` / `dev` / `test` | development | development |
-| unset / empty / unrecognised / non-UTF-8 | **production** (unchanged) | development |
+| `development` / `dev` | development | development |
+| `test` | test | test |
+| unset / empty / unrecognised / non-UTF-8 | **production** (unchanged) | **preview** |
 
-Only the last row differs, and only for preview binaries. Constraint 3 is
+Only the last row differs, and only for preview binaries. (As shipped, that cell
+was development; `env.rs` now resolves it to a separate `preview` mode, which
+keeps dev key derivation, signed-admin relaxation, unverified Rekor receipts and
+trust fallback production-enforced — see `EnvironmentMode::enforces_production_gates`.) Constraint 3 is
 preserved verbatim: an explicit `OLYMPUS_ENV=production` on a preview binary is
 still production, still hits A-4, still `exit(2)`s. The "fail closed on garbage"
 property is retained for stable builds exactly as written.
