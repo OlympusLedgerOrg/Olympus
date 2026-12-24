@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-/** A verdict with its rows of detail, for the record and dataset pages. */
+/** A verdict with its rows of detail, for the record page. */
 import { useEffect } from "react";
 import { playGlitchSound } from "../lib/audio";
 import type { VerdictDetail } from "../lib/types";

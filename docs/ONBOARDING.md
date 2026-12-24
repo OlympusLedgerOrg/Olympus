@@ -78,7 +78,7 @@ cd verifiers/javascript && npm ci && npm test   # not a pnpm workspace member
 | `src-tauri/src/api/` | Axum route handlers (`ingest`, `ledger`, `credentials`, `zk`, `redaction`, etc.) |
 | `src-tauri/src/zk/` | BLAKE3 snapshot tree, redaction segmenters, canonicalization receipts |
 | `src-tauri/src/federation/` | Tor hidden-service + checkpoint gossip (feature-gated) |
-| `src-tauri/src/anchoring/` | RFC 3161 / Sigstore Rekor / OpenTimestamps anchoring |
+| `src-tauri/src/anchoring/` | RFC 3161 / OpenTimestamps anchoring (the Sigstore Rekor client is disabled) |
 | `app/public-ui/` | React + TypeScript + Vite + Tailwind + React Query |
 | `proofs/zkvm/` | Pinned RISC Zero canonicalization guest |
 | `migrations/` | `sqlx` SQL migrations (applied on app startup) |
@@ -175,7 +175,7 @@ Common `.env` variables (full list in [AGENTS.md](../AGENTS.md)):
 | `OLYMPUS_DEV_SIGNING_KEY=true` | Dev auto-generation |
 | `OLYMPUS_ADMIN_KEY` | Required by `/key/admin/generate` and `/key/admin/reload-keys` (header `x-admin-key`) |
 | `OLYMPUS_ANCHOR_RFC3161_URL` | RFC 3161 TSA endpoint (enables RFC 3161 anchoring) |
-| `OLYMPUS_ANCHOR_REKOR_URL` | Sigstore Rekor URL (enables Rekor anchoring) |
+| `OLYMPUS_ANCHOR_REKOR_URL` | Ignored with a warning: Rekor submission is disabled |
 | `OLYMPUS_ANCHOR_OTS_CALENDARS` | Comma-separated OpenTimestamps calendars |
 | `DATABASE_URL` | External PostgreSQL runtime role — skips `pg_embed`; production requires `sslmode=verify-full` |
 | `OLYMPUS_DATABASE_MIGRATION_URL` | Distinct migrated-object owner used only for startup migrations; Olympus retains the configured schema and installs the exact table/column matrix in [the external-role contract](external-postgresql-roles.md) |
