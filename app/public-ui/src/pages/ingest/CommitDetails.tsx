@@ -93,7 +93,7 @@ export function CommitDetails({
             aria-label="Redaction granularity"
           >
             <option value="object">object — whole PDF objects</option>
-            <option value="word">word — individual words (PDF only)</option>
+            <option value="word">word — individual words in PDFs</option>
           </select>
         </div>
       </div>

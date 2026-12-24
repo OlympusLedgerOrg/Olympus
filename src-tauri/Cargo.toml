@@ -28,7 +28,12 @@ name = "olympus_tauri_lib"
 path = "src/lib.rs"
 
 [features]
-default = [ "prover", "textrun-segmenter", "xml-segmenter" ]
+default = [
+  "prover",
+  "textrun-segmenter",
+  "xml-segmenter",
+  "ooxml-word-segmenter",
+]
 # No-op compatibility alias. It compiled the in-process Groth16 prover
 # (`ark-circom`), which ADR-0045 step 6 removed; it stays so existing
 # `--features prover` invocations keep working. RISC Zero proving is
@@ -84,10 +89,10 @@ textrun-segmenter = [  ]
 # attached.
 xml-segmenter = [  ]
 # Office word redaction (`zk::segment::ooxml_word`,
-# `docs/rfcs/0000-ooxml-word-partition.md`). The three verifiers accept
+# `docs/rfcs/0000-ooxml-word-partition.md`). Default-on: the three verifiers accept
 # `ooxml-word` against vectors from this producer
-# (`verifiers/test_vectors/ooxml_word_v4_vectors.json`). Off by default until the
-# Redact screen lists its words. Uses the `xml-word` tokenizer.
+# (`verifiers/test_vectors/ooxml_word_v4_vectors.json`). An Office file the word
+# segmenter cannot take falls back to `ooxml-part`. Uses the `xml-word` tokenizer.
 ooxml-word-segmenter = [ "xml-segmenter" ]
 federation = [
   "dep:arti-client",

@@ -241,6 +241,7 @@ describe("redaction format predicates", () => {
     "text-line",
     "ooxml-part",
     "xml-word",
+    "ooxml-word",
   ];
 
   it("describes exactly the segmented formats the server handles", () => {
@@ -249,6 +250,7 @@ describe("redaction format predicates", () => {
       "pdf-xref-stream",
       "pdf-textrun",
       "xml-word",
+      "ooxml-word",
     ]);
   });
 
@@ -256,8 +258,8 @@ describe("redaction format predicates", () => {
     expect(ALL.filter(supportsRender)).toEqual(["pdf-object", "pdf-xref-stream"]);
   });
 
-  it("reads word listings for both word formats only", () => {
-    expect(ALL.filter(describesWords)).toEqual(["pdf-textrun", "xml-word"]);
+  it("reads word listings for the word formats only", () => {
+    expect(ALL.filter(describesWords)).toEqual(["pdf-textrun", "xml-word", "ooxml-word"]);
   });
 
   it("fails closed on a format it has never heard of", () => {

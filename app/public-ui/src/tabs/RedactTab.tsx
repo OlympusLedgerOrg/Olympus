@@ -73,7 +73,12 @@ export default function RedactTab({ hook }: RedactTabProps) {
   // interchangeable with the object checklist's.
   const format = hook.manifest?.format;
   const unitFormat =
-    format === "text-line" || format === "ooxml-part" || format === "xml-word" ? format : null;
+    format === "text-line" ||
+    format === "ooxml-part" ||
+    format === "xml-word" ||
+    format === "ooxml-word"
+      ? format
+      : null;
   const isWordCommitment = hook.manifest ? describesWords(hook.manifest.format) : false;
   // Largest object's span — used to scale the proportional size bars.
   const maxByteLength = objects.reduce((m, o) => Math.max(m, o.byteLength), 0);
@@ -175,7 +180,7 @@ export default function RedactTab({ hook }: RedactTabProps) {
 
       {/* Preview plan P2: rendered page with a click target per committed word.
           Only `pdf-textrun` gets boxes (the server has geometry for that format
-          alone); `xml-word` has no pages, so its searchable list is the whole
+          alone); `xml-word` and `ooxml-word` have no pages, so their searchable list is the whole
           affordance. The bytes are already in hand on both paths — the browser
           path holds them, the desktop path reads them with
           `read_file_for_render` — so no extra IPC is needed for the render, and
@@ -237,7 +242,7 @@ export default function RedactTab({ hook }: RedactTabProps) {
         </div>
       )}
 
-      {unitFormat && (unitFormat === "xml-word" ? hook.segments !== null : objects.length > 0) && (
+      {unitFormat && (isWordCommitment ? hook.segments !== null : objects.length > 0) && (
         <CommittedUnitSelect
           key={JSON.stringify([hook.contentHash, hook.manifest?.originalRoot, unitFormat])}
           format={unitFormat}
