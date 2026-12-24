@@ -449,9 +449,13 @@ mod tests {
 
     #[test]
     fn a_package_without_words_or_well_formed_parts_falls_back_to_parts() {
-        for body in ["", "<w:r><w:t>x</w:t></w:r><!-- open"] {
+        for (body, malformed) in [("", false), ("<w:r><w:t>x</w:t></w:r><!-- open", true)] {
             let doc = docx(body, &[]);
-            assert!(OoxmlWordSegmenter.extract(&doc, BLIND).is_err());
+            match OoxmlWordSegmenter.extract(&doc, BLIND) {
+                Err(SegmentError::Unsupported("ooxml-word")) => assert!(!malformed, "{body}"),
+                Err(SegmentError::Malformed { .. }) => assert!(malformed, "{body}"),
+                other => panic!("{body}: {other:?}"),
+            }
             let manifest = super::super::segment_document(&doc, BLIND).unwrap();
             assert_eq!(manifest.format, SegmentFormat::OoxmlPart);
         }
@@ -465,8 +469,10 @@ mod tests {
             .extract(&docx(&run("Pay Smith"), &[]), BLIND)
             .unwrap();
         let other = docx(&run("Pay Smithers"), &[]);
-        assert!(OoxmlWordSegmenter
-            .apply_redaction(&other, &manifest, &[0])
-            .is_err());
+        assert!(matches!(
+            OoxmlWordSegmenter.apply_redaction(&other, &manifest, &[0]),
+            Err(SegmentError::Malformed { detail, .. })
+                if detail.contains("does not match the committed manifest")
+        ));
     }
 }
