@@ -31,9 +31,7 @@
             "redacted": false,
             "segment_id": 2
           }
-        ],
-        "signature_hex": "ddf20b70960b9a37cab0732afc16b53381b329e796e7aa07e0d7781ce69de8d9b3bdeb8bec8a97151d068a778c3a7daf6929b4fcb2efaf596cea9f2d26927b06",
-        "version": 4
+        ]
       },
       "doc": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<RelMonReport TimeGenerated=\"2026-12-05\">\n  <GraphData>\n    <Record label=\"a\">alpha beta</Record>\n  </GraphData>\n</RelMonReport>\n",
       "manifest": {
@@ -116,9 +114,7 @@
             "redacted": false,
             "segment_id": 3
           }
-        ],
-        "signature_hex": "97aca025062997e4e2a6a5c4af54f66303d42c77811949c8587e74a154bb2bf8170f50ed461cdffb6c7d508550034a4cf2f0bb50e29249724b452b888821ed05",
-        "version": 4
+        ]
       },
       "doc": "<r>lead <b>bold</b> tail</r>",
       "manifest": {
@@ -199,9 +195,7 @@
             "redacted": false,
             "segment_id": 1
           }
-        ],
-        "signature_hex": "5032355720b4a85090fd2d5258f135abb6ab93e957b03cd484e0f193d8269694dcc7f25cc40dd7a818966c5b8cd7a1bb7c9d3b8a1c14e4ec0a7dd5d24a5abb03",
-        "version": 4
+        ]
       },
       "doc": "<r a=\"alpha beta\" b='gamma delta'>only</r>",
       "manifest": {
@@ -258,9 +252,7 @@
             "redacted": false,
             "segment_id": 1
           }
-        ],
-        "signature_hex": "8d5011ef245b54b70cba9fe98988795c9e9fd5f63ce368b6c39060e167db963e3f5e4718ce34bf8bd08c29f8b23a7bc7976b214d2c43c3da9cee53d297d7cc09",
-        "version": 4
+        ]
       },
       "doc": "<?xml version=\"1.0\"?><r><!-- hidden comment --><![CDATA[cdata body]]><?target pi body?><v>value</v></r>",
       "manifest": {
@@ -317,9 +309,7 @@
             "redacted": false,
             "segment_id": 1
           }
-        ],
-        "signature_hex": "d33898b98bd37c0f8fd3372f03139a55abc9f864d76b1b560e1fba5d991906a33c2a1dcb5fc632cceb69f5bd4ab5a61b73311e7c48e87e6c18d0807b4da6b70b",
-        "version": 4
+        ]
       },
       "doc": "<?xml version=\"1.0\"?><!DOCTYPE r [ <!ELEMENT r (#PCDATA)> ]><r>text</r>",
       "manifest": {
@@ -390,9 +380,7 @@
             "redacted": false,
             "segment_id": 3
           }
-        ],
-        "signature_hex": "31ced82faaa5f4e4bd7ec404b0ec9f9c419c6253b5ec2f7229be95bc4d8c0c191d3ac8961ec08e40620342dee53fb06de71d27134fe01e07628e965a8086e90c",
-        "version": 4
+        ]
       },
       "doc": "<r>a&amp;b &#169; c</r>",
       "manifest": {
@@ -480,9 +468,7 @@
             "redacted": false,
             "segment_id": 2
           }
-        ],
-        "signature_hex": "ec23465e45310bdc80d1b544d98024d9c9c2e54efd17688f2ee23b725b4362529675c08709350db9b240ae4101f16b6db5406d1b2917f55a454662b5f23e0d01",
-        "version": 4
+        ]
       },
       "doc": "<r a=\"> not a tag <\">one two</r>",
       "manifest": {
@@ -565,9 +551,7 @@
             "redacted": false,
             "segment_id": 3
           }
-        ],
-        "signature_hex": "147394fa935219a7729a853f06a55b87f028f916e90a13ddd293aab67d10c96e511be4d07c2a4d226262aca0545962275b8283c8ed1572605638a4c4c2daa005",
-        "version": 4
+        ]
       },
       "doc": "<r>before<a>x</a>after</r>",
       "manifest": {
@@ -648,9 +632,7 @@
             "redacted": false,
             "segment_id": 1
           }
-        ],
-        "signature_hex": "1c7c23a58d47182d4e02da01241432c2d7c3222869e1cfbb4501c4eeee91689d35fbae3561773127f0ece8b6d5ec95cc789a614614866376d5bf320e98afc106",
-        "version": 4
+        ]
       },
       "doc": "﻿<?xml version=\"1.0\"?><r>one</r>",
       "manifest": {
@@ -722,9 +704,7 @@
             "redacted": false,
             "segment_id": 2
           }
-        ],
-        "signature_hex": "42669254d943b520f54ec92c9c87704972ec59154fecf1189f0e09fbb0a300a5bae110381a21378d47d80e1e7fa2d8e42f8a0bc64ae0f5cebcc36f5cdcd00e0f",
-        "version": 4
+        ]
       },
       "doc": "<x:r xmlns:x=\"urn:x\"><x:v>one</x:v><x:v>two</x:v></x:r>",
       "manifest": {
@@ -800,9 +780,7 @@
             "redacted": false,
             "segment_id": 2
           }
-        ],
-        "signature_hex": "22459f18865e41ff4f6bd593b7f135f62726d0d23cd656cce4edabf744527731fa05f8ec0f6e5abbe33fe7385e1ff1fec1326f5288c1a0b2432fd58d84697400",
-        "version": 4
+        ]
       },
       "doc": "<?xml version=\"1.0\"?><!DOCTYPE r [ <!ENTITY x \"]>\"> ]><r>hide me</r>",
       "manifest": {
@@ -878,9 +856,7 @@
             "redacted": false,
             "segment_id": 2
           }
-        ],
-        "signature_hex": "8c33ff0f3789f6eade45cc627d806393225696e4378a41c8452f4fca38008ac94596d180eae7cefb5b0e700a33f79b755ead74bddad04209164faff32a2e5f0e",
-        "version": 4
+        ]
       },
       "doc": "<r>a b c</r>",
       "manifest": {
@@ -928,7 +904,6 @@
     }
   ],
   "format": "xml-word",
-  "issuer_ed25519_pubkey_hex": "2c848ad8664ee651e4896c13a84a89a2964aca5eb77a8b881e60ded5c81b4e9d",
   "negatives": {
     "skeleton_redacted_bundle": {
       "artifact_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e0a3c52656c4d6f6e5265706f72742054696d6547656e6572617465643d22323032362d31322d3035223e0a20203c4772617068446174613e0a202020203c5265636f7264206c6162656c3d2261223e524544414354454420626574613c2f5265636f72643e0a20203c2f4772617068446174613e0a3c2f52656c4d6f6e5265706f72743e0a",
@@ -959,9 +934,7 @@
           "redacted": true,
           "segment_id": 2
         }
-      ],
-      "signature_hex": "ddf20b70960b9a37cab0732afc16b53381b329e796e7aa07e0d7781ce69de8d9b3bdeb8bec8a97151d068a778c3a7daf6929b4fcb2efaf596cea9f2d26927b06",
-      "version": 4
+      ]
     },
     "tampered_markup_bundle": {
       "artifact_hex": "3c3f786d6c2076647273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e0a3c52656c4d6f6e5265706f72742054696d6547656e6572617465643d22323032362d31322d3035223e0a20203c4772617068446174613e0a202020203c5265636f7264206c6162656c3d2261223e524544414354454420626574613c2f5265636f72643e0a20203c2f4772617068446174613e0a3c2f52656c4d6f6e5265706f72743e0a",
@@ -992,13 +965,10 @@
           "redacted": false,
           "segment_id": 2
         }
-      ],
-      "signature_hex": "ddf20b70960b9a37cab0732afc16b53381b329e796e7aa07e0d7781ce69de8d9b3bdeb8bec8a97151d068a778c3a7daf6929b4fcb2efaf596cea9f2d26927b06",
-      "version": 4
+      ]
     }
   },
   "protocol": "RFC-0002",
   "recipient_id": "424242",
-  "redacted_token_hex": "5245444143544544",
-  "version": 4
+  "redacted_token_hex": "5245444143544544"
 }

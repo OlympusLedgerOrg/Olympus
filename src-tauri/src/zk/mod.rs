@@ -6,8 +6,8 @@ pub mod canonicalization;
 pub mod chunk;
 // PDF object-level redaction commitment (ADR-0025): traditional-xref object
 // extraction + in-place zero-fill redaction. The per-segment hiding leaves
-// fold into the variable-depth BLAKE3 commitment the V4/V5 signed-Merkle
-// bundles prove over (ADR-0048 steps 5 and 7).
+// fold into the variable-depth BLAKE3 commitment the V5 signed-Merkle
+// bundle proves over (ADR-0048 steps 5 and 7).
 pub mod pdf_describe;
 pub mod pdf_objects;
 // ADR-0037's coordinate contract: `pdf_placement`'s user-space rects normalized

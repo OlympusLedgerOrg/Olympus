@@ -46,7 +46,6 @@ async function check(file: File): Promise<EmbeddedRedaction> {
   const { ok, reason } = verifyRedactionBundle(
     bundle,
     artifact,
-    "",
     bundle.format,
     pins.map((k) => k.publicKeyHex),
   );

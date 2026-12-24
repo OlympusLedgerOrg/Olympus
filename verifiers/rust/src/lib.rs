@@ -10,7 +10,7 @@ pub mod canonicalization;
 /// `OLY:SNAP:*` leaf, node, empty and root-statement hashes and path checks.
 pub mod snapshot_tree;
 
-/// ADR-0030 signed-Merkle redaction bundle offline verifier (V4 and V5).
+/// ADR-0030 signed-Merkle redaction bundle offline verifier (V5).
 pub mod redaction;
 
 /// SLH-DSA-SHA2-256s (FIPS 205) verification (ADR-0048): used by the

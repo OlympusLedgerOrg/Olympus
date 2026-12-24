@@ -24,7 +24,6 @@ hex = "0.4"
 base64 = "0.23"
 serde = { version = "1.0", features = [ "derive" ] }
 serde_json = "1.0"
-ed25519-dalek = "3.0.0"
 # num-bigint (MIT/Apache-2.0) — the redaction verifier's range check that a
 # recipient ID is a canonical decimal below the BN254 order; the same crate the
 # rest of the workspace already pins.

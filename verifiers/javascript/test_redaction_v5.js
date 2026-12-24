@@ -9,7 +9,7 @@
 
 const assert = require("node:assert/strict");
 const { blake3 } = require("@noble/hashes/blake3.js");
-const { BUNDLE_V5_DOMAIN, signingMessageV5, signingMessageV4 } = require("./redaction_v4.js");
+const { BUNDLE_V5_DOMAIN, signingMessageV5 } = require("./redaction_v4.js");
 const {
   redactionPqKeyId,
   redactionPqDigest,
@@ -40,16 +40,13 @@ const payload = signingMessageV5(
   tableHash,
 );
 assert.deepEqual(payload, hex(v.payload_hex));
-const v4 = signingMessageV4(
-  v.original_root_hex,
-  v.format,
-  v.segment_count,
-  v.recipient_id,
-  tableHash,
-);
-assert.notDeepEqual(v4, payload, "V4 and V5 payloads differ by domain");
 const v5Domain = Uint8Array.from(Buffer.from(BUNDLE_V5_DOMAIN));
 assert.deepEqual(payload.subarray(0, v5Domain.length), v5Domain);
+// The same payload under the retired V4 bundle domain must not verify.
+const v4 = Uint8Array.from(
+  Buffer.concat([Buffer.from("OLY:REDACTION_BUNDLE:V4"), payload.subarray(v5Domain.length)]),
+);
+assert.notDeepEqual(v4, payload, "V4 and V5 payloads differ by domain");
 
 assert.deepEqual(blake3(hex(v.digest_preimage_hex)), hex(v.digest_hex));
 assert.deepEqual(redactionPqDigest(keyId, payload), hex(v.digest_hex));

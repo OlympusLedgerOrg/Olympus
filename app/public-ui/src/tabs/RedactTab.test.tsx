@@ -104,7 +104,7 @@ function doneResult(redactedObjIds: number[]): RedactDocumentResponse {
     redactedBase64: "QUJD",
     proofEmbedded: false,
     bundle: {
-      version: 4,
+      version: 5,
       original_root: "cd".repeat(32),
       format: "pdf-object",
       segment_count: 3,
@@ -127,7 +127,11 @@ function doneResult(redactedObjIds: number[]): RedactDocumentResponse {
             },
       ),
       nullifier: "ef".repeat(32),
-      signature_hex: "00".repeat(64),
+      slh_dsa: {
+        suite: "slh-dsa-sha2-256s",
+        key_id_hex: "d9".repeat(32),
+        signature_hex: "00".repeat(29_792),
+      },
     },
   };
 }

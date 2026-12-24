@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! ADR-0048 step 5 **V5 redaction bundle**: V4's segment table, payload and
-//! nullifier, signed by a dedicated SLH-DSA-SHA2-256s redaction issuer key in
-//! place of the Ed25519 ingest key.
+//! ADR-0048 step 5 **V5 redaction bundle**: the ADR-0030 segment table,
+//! payload and nullifier, signed by a dedicated SLH-DSA-SHA2-256s redaction
+//! issuer key. It replaced the Ed25519-signed V4 bundle, which is retired.
 //!
-//! The table rules, the table hash and the nullifier are V4's
-//! ([`super::bundle_v4`]); only the payload domain changes to
-//! `OLY:REDACTION_BUNDLE:V5`. The byte layout of the payload, the key ID and
+//! The table rules, the table hash and the nullifier live in
+//! [`super::table`]; the payload domain is `OLY:REDACTION_BUNDLE:V5`. The byte layout of the payload, the key ID and
 //! the signed digest lives in `olympus_crypto::redaction_v5`:
 //!
 //! ```text
@@ -34,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use super::bundle_v4::{table_hash, validate_hex32, validate_table, V4Error, V4Segment};
+use super::table::{table_hash, validate_hex32, validate_table, TableError, TableSegment};
 
 /// The only bundle version this module mints or accepts.
 pub const BUNDLE_VERSION: u32 = 5;
@@ -51,7 +50,7 @@ pub struct V5IssuerSignature {
     pub signature_hex: String,
 }
 
-/// A complete V5 redaction bundle. The segment rows are V4's.
+/// A complete V5 redaction bundle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct V5Bundle {
@@ -64,7 +63,7 @@ pub struct V5Bundle {
     pub segment_count: u32,
     /// Canonical decimal recipient field element.
     pub recipient_id: String,
-    pub segments: Vec<V4Segment>,
+    pub segments: Vec<TableSegment>,
     /// 64-char lowercase hex BLAKE3 nullifier (derived; recompute-and-check).
     pub nullifier: String,
     pub slh_dsa: V5IssuerSignature,
@@ -74,9 +73,9 @@ pub struct V5Bundle {
 pub enum V5Error {
     #[error("bundle version {0} is not {BUNDLE_VERSION}")]
     UnsupportedVersion(u32),
-    /// The segment table or a scalar field breaks a V4 table rule.
+    /// The segment table or a scalar field breaks a table rule.
     #[error(transparent)]
-    Table(#[from] V4Error),
+    Table(#[from] TableError),
     #[error("signature suite {0:?} is not {REDACTION_PQ_SUITE}")]
     UnsupportedSuite(String),
     #[error("SLH-DSA signature is not canonical lowercase hex of the right length")]
@@ -97,7 +96,7 @@ pub fn assemble_and_sign(
     original_root: &str,
     format: &str,
     recipient_id: &str,
-    segments: Vec<V4Segment>,
+    segments: Vec<TableSegment>,
     signing_key: &SlhDsaSigningKey,
 ) -> Result<V5Bundle, V5Error> {
     let mut randomizer = Zeroizing::new([0u8; 32]);
@@ -118,7 +117,7 @@ fn assemble_and_sign_with(
     original_root: &str,
     format: &str,
     recipient_id: &str,
-    segments: Vec<V4Segment>,
+    segments: Vec<TableSegment>,
     signing_key: &SlhDsaSigningKey,
     randomizer: &[u8; 32],
 ) -> Result<V5Bundle, V5Error> {
@@ -222,8 +221,8 @@ mod tests {
         vec![(id, pk)]
     }
 
-    fn rev(id: u32, blinding: &str) -> V4Segment {
-        V4Segment {
+    fn rev(id: u32, blinding: &str) -> TableSegment {
+        TableSegment {
             segment_id: id,
             redacted: false,
             artifact_offset: 0,
@@ -234,8 +233,8 @@ mod tests {
         }
     }
 
-    fn red(id: u32, leaf: &str) -> V4Segment {
-        V4Segment {
+    fn red(id: u32, leaf: &str) -> TableSegment {
+        TableSegment {
             segment_id: id,
             redacted: true,
             artifact_offset: 0,
@@ -350,18 +349,18 @@ mod tests {
         b.slh_dsa.key_id_hex = b.slh_dsa.key_id_hex.to_uppercase();
         assert!(matches!(
             verify(&b, &pins(3)),
-            Err(V5Error::Table(V4Error::NonCanonicalHex {
+            Err(V5Error::Table(TableError::NonCanonicalHex {
                 field: "slh_dsa.key_id_hex"
             }))
         ));
     }
 
     #[test]
-    fn applies_the_v4_table_rules() {
+    fn applies_the_table_rules() {
         let segs = vec![rev(1, &h(1)), rev(1, &h(2))];
         assert_eq!(
             assemble_and_sign_with(&h(5), "text-line", "1", segs, &key(3), &[0; 32]),
-            Err(V5Error::Table(V4Error::NonAscendingIds(1)))
+            Err(V5Error::Table(TableError::NonAscendingIds(1)))
         );
     }
 }

@@ -17,11 +17,9 @@
 //! BLAKE3 commitment from `olympus_crypto::redaction_v4`; revealed segments'
 //! blindings are published in the bundle so a recipient can recompute their
 //! leaves. The Groth16 `redaction_validity` proof is dropped (ADR-0030 §4): the
-//! bundle's binding rests on the Ed25519-signed segment table + the fold to the
+//! bundle's binding rests on the SLH-DSA-signed segment table + the fold to the
 //! on-ledger root.
 
-/// Historical V4 wire type and the shared V4/V5 segment table.
-pub mod bundle_v4;
 /// ADR-0048 step 5: the SLH-DSA-signed V5 bundle.
 pub mod bundle_v5;
 // V8 audit P1: PDF parsing for the redaction routes runs on the blocking pool.
@@ -48,6 +46,8 @@ pub(crate) mod pq;
 pub mod redact;
 mod selection;
 pub(crate) mod staging;
+/// The ADR-0030 segment table that a V5 bundle signs.
+pub mod table;
 mod types;
 // ADR-0029 B-3: committed word boxes for the producer preview.
 mod words;

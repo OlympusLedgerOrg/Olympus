@@ -36,7 +36,7 @@ fn main() {
 - ✅ BLAKE3 hash verification
 - ✅ Merkle tree root computation
 - ✅ Inclusion proof verification
-- ✅ Redaction bundle verification (V4 Ed25519 and V5 SLH-DSA issuers)
+- ✅ Redaction bundle verification (V5, SLH-DSA issuer)
 - ✅ Zero-copy operations where possible
 - ✅ Memory-safe and thread-safe
 - ✅ High performance

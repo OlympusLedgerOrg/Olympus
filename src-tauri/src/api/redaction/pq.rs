@@ -5,8 +5,8 @@
 //! bundles (`olympus_crypto::redaction_v5`).
 //!
 //! The key is its own role, separate from the checkpoint and credential keys
-//! and from the Ed25519 ingest key that signs V4 bundles. Its key ID is
-//! `BLAKE3("OLY:REDACTION:PQ:KEY:V1" || public_key)`.
+//! and from the Ed25519 ingest key, which signed the retired V4 bundles. Its
+//! key ID is `BLAKE3("OLY:REDACTION:PQ:KEY:V1" || public_key)`.
 //!
 //! `OLYMPUS_REDACTION_PQ_TRUSTED_KEYS` pins the keys this node vouches for,
 //! current and retired, as a JSON object keyed by key ID (lowercase hex) with
