@@ -118,10 +118,10 @@ before. Existing records keep their format: the ledger is insert-only.
 
 As RFC-0001 and RFC-0002:
 
-1. Producer behind the non-default `ooxml-word-segmenter` feature. All three
-   verifiers refuse the tag **by name**.
+1. Producer behind the `ooxml-word-segmenter` feature, off by default, while all
+   three verifiers refused the tag **by name**.
 2. Verifier arms and shared vectors, then the feature default-on with the Redact
-   screen.
+   screen. This is the current state.
 
 ## Limits
 
