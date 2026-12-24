@@ -35,7 +35,6 @@ app/public-ui/src/wasm/
 **/*seed*.json
 **/*vector*.json
 **/*vectors*.json
-test_vectors/
 verifiers/test_vectors/
 # Byte-for-byte copies of checkpoint_bundle_v9_vectors.json cases;
 # test_reviewer_samples.js compares them against JSON.stringify(_, null, 2).

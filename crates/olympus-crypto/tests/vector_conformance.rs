@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Canonicalization legs of the root `test_vectors/` conformance gates.
+//! Canonicalization legs of the `verifiers/test_vectors/` conformance gates.
 //!
 //! Deliberately an **integration test**, not a `#[cfg(test)]` module inside
 //! `src/canonical.rs`: that file is compiled into the pinned RISC Zero
@@ -22,11 +22,11 @@ fn read_fixture(rel: &str) -> serde_json::Value {
 }
 
 /// ADR-0042 §4 interoperability fixture: the canonical payload committed in
-/// `test_vectors/federation_event_v1.json` must be exactly what the live
+/// `verifiers/test_vectors/federation_event_v1.json` must be exactly what the live
 /// encoder produces for the fixture's source payload.
 #[test]
 fn federation_event_fixture_payload_is_canonical() {
-    let v = read_fixture("test_vectors/federation_event_v1.json");
+    let v = read_fixture("verifiers/test_vectors/federation_event_v1.json");
     let source = v["payload_source_utf8"].as_str().expect("source");
     let canonical = v["payload_canonical_utf8"].as_str().expect("canonical");
     assert_eq!(
@@ -36,7 +36,7 @@ fn federation_event_fixture_payload_is_canonical() {
     );
 }
 
-/// `test_vectors/proofs/end_to_end.json`: `canonicalized_bytes_hex` must be
+/// `verifiers/test_vectors/end_to_end.json`: `canonicalized_bytes_hex` must be
 /// what the live encoder produces for `input_record` — otherwise a fixture
 /// update could pair unrelated input and canonical bytes while the Merkle
 /// legs (gated in `verifiers/rust`) still pass. Canonicalization is
@@ -44,7 +44,7 @@ fn federation_event_fixture_payload_is_canonical() {
 /// canonicalizing it yields the same bytes the original source did.
 #[test]
 fn end_to_end_fixture_canonical_bytes_derive_from_input_record() {
-    let v = read_fixture("test_vectors/proofs/end_to_end.json");
+    let v = read_fixture("verifiers/test_vectors/end_to_end.json");
     let input_record = v
         .get("input_record")
         .expect("fixture must carry input_record");
