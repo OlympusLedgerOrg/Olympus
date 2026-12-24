@@ -3,9 +3,10 @@
 """Differential fuzzing of canonical JSON: Rust against the Python and JS encoders.
 
 Feeds the same bytes to all three (see README.md) and compares accept/reject
-and the canonical bytes. Each disagreement with Rust, the authoritative
-encoder, falls in a known class (``KNOWN``) or is reported unexplained, shrunk
-to a minimal input; anything unexplained exits 1.
+and the canonical bytes. A disagreement with Rust, the authoritative encoder,
+counts as known only when Rust, fed the input as the other side reads it,
+gives that side's exact answer (``Explainer``). Anything else is reported
+unexplained, shrunk to a minimal input, and exits 1.
 """
 
 import argparse
@@ -44,7 +45,8 @@ class Oracle:
         for _ in inputs:
             line = self.proc.stdout.readline()
             if not line:
-                raise RuntimeError(f"{self.cmd[-1]} exited {self.proc.wait()} mid-batch")
+                culprit = inputs[len(answers)].hex()
+                raise RuntimeError(f"{self.cmd[-1]} exited {self.proc.wait()} on input {culprit}")
             answers.append(line.decode().rstrip("\n"))
         writer.join()
         return answers
@@ -85,7 +87,15 @@ def diverging(r: dict[str, str]) -> tuple[str, ...]:
 # ---- classification ------------------------------------------------------------
 
 NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
-WIDE = decimal.Context(prec=decimal.MAX_PREC, Emax=decimal.MAX_EMAX, Emin=decimal.MIN_EMIN)
+RUST_UNICODE = "17.0"  # olympus_crypto::canonical::CANONICAL_UNICODE_VERSION
+NODE_UNICODE = subprocess.run(
+    ["node", "-p", "process.versions.unicode"], capture_output=True, text=True, check=True
+).stdout.strip()
+# How each side refuses a number it cannot hold.
+NUMBER_REFUSALS = {
+    "js": {"err unsafe-integer-not-allowed", "err non-finite-number-not-allowed"},
+    "python": {"err Overflow", "err InvalidOperation", "err ValueError"},
+}
 
 
 def decode_literal(literal: str) -> str | None:
@@ -95,8 +105,8 @@ def decode_literal(literal: str) -> str | None:
         return None
 
 
-def scan(text: str) -> tuple[list[str], list[str], bool]:
-    """Number tokens, decoded strings, and whether an object repeats a key.
+def scan(text: str) -> tuple[list[tuple[int, int]], list[str], bool]:
+    """Number token spans, decoded strings, and whether an object repeats a key.
 
     Lenient: it reads broken JSON too, as far as tokens can be told apart.
     """
@@ -112,16 +122,16 @@ def scan(text: str) -> tuple[list[str], list[str], bool]:
             decoded = decode_literal(text[i : j + 1])
             if decoded is not None:
                 strings.append(decoded)
-                rest = text[j + 1 :].lstrip(" \t\n\r")
-                if keys and rest.startswith(":"):
+                if keys and text[j + 1 :].lstrip(" \t\n\r").startswith(":"):
                     repeated |= decoded in keys[-1]
                     keys[-1].add(decoded)
             i = j + 1
         elif c == "-" or c.isdigit():
             m = NUMBER.match(text, i)
-            if m and m.end() > i:
-                numbers.append(m.group())
-            i = m.end() if m and m.end() > i else i + 1
+            end = m.end() if m and m.end() > i else i + 1
+            if end > i + (c == "-"):
+                numbers.append((i, end))
+            i = end
         else:
             if c == "{":
                 keys.append(set())
@@ -131,70 +141,137 @@ def scan(text: str) -> tuple[list[str], list[str], bool]:
     return numbers, strings, repeated
 
 
-def number_classes(tok: str) -> list[str]:
+def differs(a: str, b: str) -> bool:
+    try:
+        return Decimal(a) != Decimal(b)
+    except decimal.DecimalException:
+        return True
+
+
+def js_number(tok: str) -> str | None:
+    """The double `JSON.parse` makes of `tok`, spelled as JSON; None if JS refuses it."""
+    f = float(tok)
+    if f in (float("inf"), float("-inf")) or (f.is_integer() and abs(f) > 2**53 - 1):
+        return None
+    return repr(f)
+
+
+def py_number(tok: str) -> str | None:
+    """What `Decimal.normalize()` keeps of `tok` (28-digit context); None if Python refuses it."""
+    if not any(ch in tok for ch in ".eE") and len(tok.lstrip("-")) > 4300:
+        return None
     try:
         d = Decimal(tok)
-    except InvalidOperation:
-        # Past libmpdec's exponent range, which Decimal() refuses outright;
-        # Rust refuses an exponent past i64 and JS reads it as a double.
-        return ["python-decimal-range", "js-double"]
-    if d.is_zero():
-        return []
-    found = []
-    if len(d.normalize(WIDE).as_tuple().digits) > 28:
-        found.append("python-decimal-precision")
-    if abs(d.adjusted()) > decimal.getcontext().Emax - 28:
-        found.append("python-decimal-range")
-    if not any(ch in tok for ch in ".eE") and len(tok.lstrip("-")) > 4300:
-        found.append("python-int-digits")
-    f = float(tok)
-    if f in (float("inf"), float("-inf")) or Decimal(f) != d or (f.is_integer() and abs(f) > 2**53 - 1):
-        found.append("js-double")
-    return found
+        return "0" if d.is_zero() else str(d.normalize())
+    except decimal.DecimalException:
+        return None
 
 
-def classes(data: bytes) -> list[str]:
-    """Known divergence classes this input could trigger."""
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        return []
-    numbers, strings, repeated = scan(text)
-    found = ["js-strips-bom"] if text.startswith("\ufeff") else []
-    if repeated:
+def model(text: str, side: str) -> tuple[bytes, list[str], bool]:
+    """`text` as the other side reads it, the classes that changed it, and
+    whether that side refuses one of its numbers."""
+    found, refused = [], False
+    if side == "js" and text.startswith("\ufeff"):
+        text = text[1:]
+        found.append("js-strips-bom")
+    spans, strings, repeated = scan(text)
+    out, last = [], 0
+    for a, b in spans:
+        tok = text[a:b]
+        seen = (js_number if side == "js" else py_number)(tok)
+        if seen is None:
+            refused = True
+            if side == "js":
+                found.append("js-double")
+            else:
+                big_int = not any(ch in tok for ch in ".eE") and len(tok.lstrip("-")) > 4300
+                found.append("python-int-digits" if big_int else "python-decimal-range")
+        elif differs(seen, tok):
+            if side == "js":
+                found.append("js-double")
+            else:
+                normal = abs(Decimal(tok).adjusted()) <= decimal.getcontext().Emax - 28
+                found.append("python-decimal-precision" if normal else "python-decimal-range")
+        out += [text[last:a], tok if seen is None else seen]
+        last = b
+    out.append(text[last:])
+    if side == "js" and repeated:
         found.append("js-duplicate-key-last-wins")
+        out = [last_wins("".join(out))]
     # NFC is stable only for assigned code points: older tables leave a mark
-    # that Unicode 17 assigns unreordered and uncomposed. Python's tables are
-    # older than 17 (3.13 ships 15.1); Node's are on some Node releases.
-    if any(unicodedata.category(ch) == "Cn" for s in [text, *strings] for ch in s if not 0xD800 <= ord(ch) <= 0xDFFF):
-        found.append("python-unicode-tables")
-        if NODE_UNICODE != RUST_UNICODE:
-            found.append("js-unicode-tables")
-    for tok in numbers:
-        found += number_classes(tok)
-    return sorted(set(found))
+    # that Unicode 17 assigns unreordered and uncomposed. Python 3.13 ships
+    # 15.1; Node ships 17 from 22.24 but older on earlier releases.
+    if side == "python" or NODE_UNICODE != RUST_UNICODE:
+        if any(unicodedata.category(ch) == "Cn" for s in [text, *strings] for ch in s if not 0xD800 <= ord(ch) <= 0xDFFF):
+            found.append(f"{side}-unicode-tables")
+    return "".join(out).encode("utf-8", "surrogatepass"), found, refused
 
 
-RUST_UNICODE = "17.0"  # olympus_crypto::canonical::CANONICAL_UNICODE_VERSION
-NODE_UNICODE = subprocess.run(
-    ["node", "-p", "process.versions.unicode"], capture_output=True, text=True, check=True
-).stdout.strip()
-
-# Which side each class makes disagree.
-KNOWN = {
-    "js-unicode-tables": "js",
-    "js-strips-bom": "js",
-    "js-double": "js",
-    "js-duplicate-key-last-wins": "js",
-    "python-unicode-tables": "python",
-    "python-decimal-precision": "python",
-    "python-decimal-range": "python",
-    "python-int-digits": "python",
-}
+class Token(str):
+    """A number token, written back exactly as read."""
 
 
-def explain(data: bytes, side: str) -> str | None:
-    return next((cls for cls in classes(data) if KNOWN[cls] == side), None)
+def last_wins(text: str) -> str:
+    """`text` with each repeated key's earlier members dropped, as `JSON.parse` keeps them."""
+
+    def dump(v) -> str:
+        if isinstance(v, dict):
+            return "{" + ",".join(json.dumps(k) + ":" + dump(x) for k, x in v.items()) + "}"
+        if isinstance(v, list):
+            return "[" + ",".join(map(dump, v)) + "]"
+        return v if isinstance(v, Token) else json.dumps(v)
+
+    def refuse(name: str):
+        raise ValueError(name)
+
+    try:
+        return dump(json.loads(text, parse_float=Token, parse_int=Token, parse_constant=refuse))
+    except (ValueError, RecursionError):
+        return text
+
+
+def same_code_points(a: str, b: str) -> bool:
+    """Both accepted, with the same code points in another order or composition."""
+    if not (accepted(a) and accepted(b)):
+        return False
+    decomposed = [sorted(unicodedata.normalize("NFD", bytes.fromhex(x[3:]).decode())) for x in (a, b)]
+    return decomposed[0] == decomposed[1]
+
+
+class Explainer:
+    """Checks that a known class accounts for the answer a side actually gave:
+    Rust, fed the input as that side reads it, must give that same answer."""
+
+    def __init__(self, oracles: dict[str, Oracle]):
+        self.rust = {"rust": oracles["rust"]}
+        self.cache: dict[bytes, str] = {}
+
+    def models(self, data: bytes, side: str) -> tuple[bytes, list[str], bool] | None:
+        try:
+            return model(data.decode("utf-8"), side)
+        except UnicodeDecodeError:
+            return None
+
+    def prefetch(self, items: list[tuple[bytes, str]]) -> None:
+        wanted = {m[0] for d, side in items if (m := self.models(d, side)) and m[0] not in self.cache}
+        wanted = list(wanted)
+        for data, r in zip(wanted, evaluate(self.rust, wanted)):
+            self.cache[data] = r["rust"]
+
+    def explain(self, data: bytes, side: str, r: dict[str, str]) -> str | None:
+        m = self.models(data, side)
+        if m is None or not m[1]:
+            return None
+        modelled, found, refused = m
+        self.prefetch([(data, side)])
+        expected = self.cache[modelled]
+        if r[side] == expected and r[side] != r["rust"]:
+            return found[0]
+        if refused and r[side] in NUMBER_REFUSALS[side]:
+            return next(c for c in found if c in ("js-double", "python-int-digits", "python-decimal-range"))
+        if f"{side}-unicode-tables" in found and same_code_points(r[side], r["rust"]):
+            return f"{side}-unicode-tables"
+        return None
 
 
 # ---- generator -----------------------------------------------------------------
@@ -365,11 +442,12 @@ def replay(cmds: dict[str, "Oracle"], path: Path) -> int:
     for row, res in zip(rows, results):
         want = {"rust": row[2], "python": row[3], "js": row[4]}
         for side in ("rust", "python", "js"):
-            # The JS answer was recorded under Unicode 17; an older Node
-            # answers the Unicode rows like Python instead.
+            ok = {want[side]}
+            # The JS answer was recorded under Unicode 17. Node with tables
+            # older than the mark answers like Python instead; nothing else.
             if side == "js" and row[5] == "python-unicode-tables" and NODE_UNICODE != RUST_UNICODE:
-                continue
-            if res[side] != want[side]:
+                ok.add(want["python"])
+            if res[side] not in ok:
                 bad += 1
                 print(f"{row[0]}: {side} now answers {short(res[side])}, recorded {short(want[side])}")
     print(f"replayed {len(rows)} recorded divergences, {bad} changed")
@@ -400,6 +478,8 @@ def main() -> int:
     inputs = tsv_inputs() + corpus_inputs(args.corpus, args.libfuzzer_corpus) + [generate(rng) for _ in range(args.iterations)]
     results = evaluate(cmds, inputs)
 
+    explainer = Explainer(cmds)
+    explainer.prefetch([(d, side) for d, r in zip(inputs, results) for side in diverging(r)])
     by_class: dict[str, list[tuple[bytes, dict[str, str]]]] = {}
     for data, r in zip(inputs, results):
         sides = diverging(r)
@@ -407,17 +487,15 @@ def main() -> int:
             continue
         # The lenient scanner misses tokens in badly broken input; shrinking
         # first keeps the cause and drops the noise around it.
-        if not all(explain(data, side) for side in sides):
+        if not all(explainer.explain(data, side, r) for side in sides):
             data = shrink(cmds, data, signature(r))
             r = evaluate(cmds, [data])[0]
+        why = {side: explainer.explain(data, side, r) for side in sides}
         for side in sides:
-            cls = explain(data, side) or f"UNEXPLAINED-{side}"
-            by_class.setdefault(cls, []).append((data, r))
+            by_class.setdefault(why[side] or f"UNEXPLAINED-{side}", []).append((data, r))
         # Python and JS agreeing with each other against Rust, with either of
         # them unexplained, is the shape a Rust bug would take.
-        if len(sides) == 2 and agree(r["python"], r["js"]) and not (
-            explain(data, "python") and explain(data, "js")
-        ):
+        if len(sides) == 2 and agree(r["python"], r["js"]) and not all(why.values()):
             by_class.setdefault("RUST-OUTVOTED", []).append((data, r))
 
     agreed, by_all = sum(not diverging(r) for r in results), sum(all(map(accepted, r.values())) for r in results)

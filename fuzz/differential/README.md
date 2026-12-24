@@ -10,9 +10,12 @@ what each accepts and the bytes it produces:
 | JS     | `oracle_js.cjs`     | `verifiers/javascript`'s `canonicalJsonEncodeBytes` after `JSON.parse`   |
 
 Rust is the reference, so a disagreement is charged to the side that differs
-from it. It falls in a known class below or is reported `UNEXPLAINED-<side>`,
-shrunk; Python and JS agreeing against Rust is also listed as `RUST-OUTVOTED`,
-the shape a Rust bug would take. Either exits 1.
+from it. It counts as a known class below only when Rust, fed the input
+rewritten the way that side reads it (BOM dropped, numbers as doubles or
+28-digit decimals, earlier duplicate keys dropped), gives that side's exact
+answer, or that side refuses a number it cannot hold. Anything else is
+`UNEXPLAINED-<side>`, shrunk; Python and JS agreeing against Rust is also
+`RUST-OUTVOTED`, the shape a Rust bug would take. Either exits 1.
 
 ```bash
 cargo build --release --manifest-path fuzz/Cargo.toml --example canon_oracle
