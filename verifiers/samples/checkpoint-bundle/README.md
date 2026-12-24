@@ -145,7 +145,7 @@ It cannot tell you whether those are the right ones. For a real bundle:
   record its size and root, and later bundles can be checked against it.
 - **The time** in the bundle (`signed_at_unix`) is what the node claims. To
   prove the checkpoint existed by a given date, check its timestamp receipts
-  (RFC 3161, Sigstore Rekor or OpenTimestamps) as described in
+  (RFC 3161 or OpenTimestamps, or Sigstore Rekor on older checkpoints) as described in
   [`docs/court-evidence.md`](../../../docs/court-evidence.md) §3, steps 4–6.
 
 The bundle format is specified in

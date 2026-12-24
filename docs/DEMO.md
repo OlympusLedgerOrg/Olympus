@@ -19,7 +19,7 @@ Either way, the story is the same: double-click start, ingest a file, verify it,
 
 This walkthrough is a local verification path, not a production certification. Automated GitHub CI is not treated as the release gate for this demo package.
 
-**Scope of this demo:** the walkthrough below exercises the commit / verify / proof-bundle loop only. The zero-knowledge proof system (`/zk/prove`, `/zk/verify`) and external anchoring (RFC 3161 / Sigstore Rekor / OpenTimestamps) are implemented in-tree and covered by the automated test suite, not by this desktop walkthrough. Fixed-image zkVM canonicalization receipt verification is covered by the Rust test suites in `src-tauri/src/zk/canonicalization.rs` and `verifiers/rust/src/canonicalization.rs`, which verify the committed `receipt-fixture.json`. Federation is off by default and not part of this walkthrough.
+**Scope of this demo:** the walkthrough below exercises the commit / verify / proof-bundle loop only. The zero-knowledge proof system (`/zk/prove`, `/zk/verify`) and external anchoring (RFC 3161 / OpenTimestamps) are implemented in-tree and covered by the automated test suite, not by this desktop walkthrough. Fixed-image zkVM canonicalization receipt verification is covered by the Rust test suites in `src-tauri/src/zk/canonicalization.rs` and `verifiers/rust/src/canonicalization.rs`, which verify the committed `receipt-fixture.json`. Federation is off by default and not part of this walkthrough.
 
 ## What Works Now
 

@@ -74,7 +74,7 @@ For training datasets:
 
 For documents:
 
-- **Proves a document existed** by a specific moment in time when external anchoring is configured (Bitcoin, a public transparency log, accredited timestamping); signer-claimed timestamps alone are labelled claimed-time
+- **Proves a document existed** by a specific moment in time when external anchoring is configured (Bitcoin, accredited timestamping); signer-claimed timestamps alone are labelled claimed-time
 - **Proves the document was not altered** because any change produces a different cryptographic proof
 - **Proves redactions were honest** without revealing the redacted content
 - **Keeps the original document local** so only the proof leaves your machine
