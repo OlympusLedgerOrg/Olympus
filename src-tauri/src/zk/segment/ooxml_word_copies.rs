@@ -105,6 +105,30 @@ pub(super) fn refuse_copies(
     }
 }
 
+/// Fail if a word is hidden while a stored character count stays readable: the count
+/// less the visible text is the hidden length.
+///
+/// Any hidden word asks for it, even one Office does not count (a header, a comment):
+/// what is counted differs between programs, and hiding the count costs nothing.
+pub(super) fn refuse_character_count(
+    info: &[WordInfo],
+    redacted: &HashSet<u32>,
+) -> Result<(), SegmentError> {
+    let is_count = |word: &WordInfo| word.kind == WordKind::CharacterCount;
+    let hides_text = (0u32..)
+        .zip(info)
+        .any(|(id, word)| redacted.contains(&id) && !is_count(word));
+    let ids: Vec<u32> = (0u32..)
+        .zip(info)
+        .filter(|(id, word)| is_count(word) && !redacted.contains(id))
+        .map(|(id, _)| id)
+        .collect();
+    if hides_text && !ids.is_empty() {
+        return Err(SegmentError::CharacterCount { ids });
+    }
+    Ok(())
+}
+
 /// What to look for: each hidden word, and each split word whole.
 fn needles(package: &Package, info: &[WordInfo], redacted: &HashSet<u32>) -> Needles {
     let mut needles = Needles::new();
@@ -117,7 +141,8 @@ fn needles(package: &Package, info: &[WordInfo], redacted: &HashSet<u32>) -> Nee
     let mut whole = String::new();
     let mut words = (0u32..).zip(package.iter_words()).zip(info).peekable();
     while let Some(((id, (part, (start, end, _))), word)) = words.next() {
-        if !redacted.contains(&id) {
+        // A count is no text: looking for its digits would refuse unrelated numbers.
+        if !redacted.contains(&id) || word.kind == WordKind::CharacterCount {
             continue;
         }
         let raw = String::from_utf8_lossy(&package.parts[part].1[start..end]);
@@ -149,7 +174,11 @@ fn add_xml_part(
     let info = package.classify_part(part, 0)?;
     hidden.open(label.to_owned());
     add_xml(hidden, payload, &package.words[part], |word| {
-        skip(word) || info[word].kind == WordKind::Ignored
+        skip(word)
+            || matches!(
+                info[word].kind,
+                WordKind::Ignored | WordKind::CharacterCount
+            )
     })
 }
 

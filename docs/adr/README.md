@@ -1,17 +1,17 @@
 # Architecture Decision Records
 
 Index of all ADRs in this directory. Numbering has gaps (some numbers were
-reserved by design discussions that never produced a committed record), and
-file naming switched from `NNNN-` to `ADR-NNNN-` at ADR-0009 — both prefixes
-are valid history; new ADRs use the `ADR-NNNN-` form.
+reserved by design discussions that never produced a committed record). Every
+file is named `ADR-NNNN-short-title.md`; ADR-0001 to ADR-0005 were renamed to
+that form on 2026-12-24.
 
 | ADR                                                                    | Title                                                                              | Status                                                       |
 | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| [ADR-0001](0001-incremental-tree-reconstruction.md)                    | Incremental / paginated tree reconstruction                                        | Superseded                                                   |
-| [ADR-0002](0002-mutation-testing-and-differential-fuzzing.md)          | Mutation testing + cross-implementation differential fuzzing                       | Superseded                                                   |
-| [ADR-0003](0003-parser-version-leaf-domain-separator.md)               | Parser-version binding in the leaf hash domain separator                           | Accepted                                                     |
-| [ADR-0004](0004-model-hash-leaf-domain-separator.md)                   | Model-hash binding in the leaf hash domain separator                               | Accepted                                                     |
-| [ADR-0005](0005-structured-leaf-prefix-shard-binding.md)               | Structured leaf prefix + shard-ID binding                                          | Accepted                                                     |
+| [ADR-0001](ADR-0001-incremental-tree-reconstruction.md)                    | Incremental / paginated tree reconstruction                                        | Superseded                                                   |
+| [ADR-0002](ADR-0002-mutation-testing-and-differential-fuzzing.md)          | Mutation testing + cross-implementation differential fuzzing                       | Superseded                                                   |
+| [ADR-0003](ADR-0003-parser-version-leaf-domain-separator.md)               | Parser-version binding in the leaf hash domain separator                           | Accepted                                                     |
+| [ADR-0004](ADR-0004-model-hash-leaf-domain-separator.md)                   | Model-hash binding in the leaf hash domain separator                               | Accepted                                                     |
+| [ADR-0005](ADR-0005-structured-leaf-prefix-shard-binding.md)               | Structured leaf prefix + shard-ID binding                                          | Accepted                                                     |
 | [ADR-0009](ADR-0009-poseidon-hash-suite.md)                            | Poseidon hash suite contract (poseidon-bn254-v1)                                   | Superseded by ADR-0045/ADR-0048 (Poseidon retired; historical body below unchanged) |
 | [ADR-0021](ADR-0021-smt-with-ct-operational-hardening.md)              | CD-HS-ST with CT-style operational hardening                                       | Accepted; implemented (2026-08-13)                           |
 | [ADR-0022](ADR-0022-smt-lazy-deep-node-storage.md)                     | Lazy deep-node storage for the persistent SMT                                      | Accepted, implemented                                        |
