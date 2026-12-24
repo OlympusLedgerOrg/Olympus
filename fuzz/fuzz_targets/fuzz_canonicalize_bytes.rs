@@ -287,6 +287,10 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let tail = u.take_rest();
+    // Two empty halves would spell the value the same way twice.
+    if tail.len() < 2 {
+        return;
+    }
     let (sa, sb) = tail.split_at(tail.len() / 2);
     let (mut a, mut b) = (String::new(), String::new());
     Style::new(sa).value(&value, &mut a);
@@ -309,29 +313,30 @@ fuzz_target!(|data: &[u8]| {
             .take(8)
             .collect();
         let mut style = Style::new(sa);
-        let canon: Vec<_> = nums
+        // Every spelling `number` writes is a valid literal with an exponent
+        // far inside i64, so each must canonicalize.
+        let canon: Vec<Vec<u8>> = nums
             .iter()
             .map(|n| {
                 let mut s = String::new();
                 style.number(n, &mut s);
                 canonicalize_bytes(s.as_bytes())
+                    .unwrap_or_else(|e| panic!("number {s:?} was refused: {e}"))
             })
             .collect();
         for i in 0..nums.len() {
             for j in i + 1..nums.len() {
-                if let (Ok(x), Ok(y)) = (&canon[i], &canon[j]) {
-                    // Zero is unsigned in canonical form (`-0` -> `0`).
-                    let (vi, vj) = (decimal_value(nums[i]), decimal_value(nums[j]));
-                    assert_eq!(
-                        x == y,
-                        vi == vj,
-                        "number injectivity: {:?} vs {:?} -> {:?} / {:?}",
-                        nums[i],
-                        nums[j],
-                        String::from_utf8_lossy(x),
-                        String::from_utf8_lossy(y)
-                    );
-                }
+                // Zero is unsigned in canonical form (`-0` -> `0`).
+                let (vi, vj) = (decimal_value(nums[i]), decimal_value(nums[j]));
+                assert_eq!(
+                    canon[i] == canon[j],
+                    vi == vj,
+                    "number injectivity: {:?} vs {:?} -> {:?} / {:?}",
+                    nums[i],
+                    nums[j],
+                    String::from_utf8_lossy(&canon[i]),
+                    String::from_utf8_lossy(&canon[j])
+                );
             }
         }
     }
