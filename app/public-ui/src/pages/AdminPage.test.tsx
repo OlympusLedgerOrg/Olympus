@@ -121,6 +121,9 @@ describe("<AdminPage>", () => {
     const [path, init] = mockedApiFetch.mock.calls[0];
     expect(path).toBe("/auth/admin/users");
     expect(init?.method).toBe("POST");
+    const headers = new Headers(init?.headers);
+    expect(headers.get("x-api-key")).toBe("admin-key");
+    expect(headers.has("x-admin-key")).toBe(false);
     const body = JSON.parse(String(init?.body));
     expect(body.email).toBe("user@example.com");
     expect(body.role).toBe("user");
