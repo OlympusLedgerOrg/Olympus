@@ -653,7 +653,7 @@ fn verify_prints_the_record_id_once() {
     assert!(!out.contains("train/train/"), "{out}");
 }
 
-// Values quoted by `docs/dataset-provenance.md` § "Reproducing the checks".
+// Values quoted by `docs/reference/dataset-provenance.md` § "Reproducing the checks".
 // Keep the fixture below byte-identical to that section's, or update both.
 const DOC_V1_ROOT: &str = "c9dc922a3d55a92a790eeda61f7ae499aa58ab91628139444d3a760bf57cc5ee";
 const DOC_V1_BLOB: &str = "964ec1bf36bb8617e3598c7e0e3f6c880fde08d79b21736b1381b3057a94945f";

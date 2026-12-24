@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Scoped cargo-audit ignores (cargo-audit-baseline.txt).
+ * Scoped cargo-audit ignores (supply-chain/cargo-audit-baseline.txt).
  *
  * Each baseline line is `RUSTSEC-YYYY-NNNN <lockfile> [<lockfile> ...]`: the
  * advisory is ignored only while auditing the lockfiles it names. A lockfile
@@ -31,7 +31,7 @@ import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
-export const BASELINE = "cargo-audit-baseline.txt";
+export const BASELINE = "supply-chain/cargo-audit-baseline.txt";
 export const SCOPED_FILE = "cargo-audit-ignore.txt";
 
 const ADVISORY_ID = /^RUSTSEC-\d{4}-\d{4}$/;

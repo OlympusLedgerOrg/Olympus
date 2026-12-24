@@ -1,5 +1,5 @@
 {
-  "comment": "The one list of paths the local model must not read. tools/agent-policy/policy.mjs merges `paths`, the globs expanded from `appNameMarkers`, and `closedRoots` into its deny set; tools/serena/bin/sync-ignores.mjs writes `paths` plus every closed-root file into .serena/project.yml. Add a path here once; both consumers follow. `closedRoots` is the structural half: the directory is denied as a whole and only the files named as safe are let through, so a new crypto file in it is refused without anyone editing this file. `appNameMarkers` catches crypto-named files outside a closed root.",
+  "comment": "The one list of paths the local model must not read. tools/agent-policy/policy.mjs merges `paths`, the globs expanded from `appNameMarkers`, and `closedRoots` into its deny set. Add a path here once and the policy follows. `closedRoots` is the structural half: the directory is denied as a whole and only the files named as safe are let through, so a new crypto file in it is refused without anyone editing this file. `appNameMarkers` catches crypto-named files outside a closed root.",
   "paths": [
     "crates/olympus-crypto/",
     "crates/olympus-manifest/",

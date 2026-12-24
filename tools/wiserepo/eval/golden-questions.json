@@ -16,7 +16,7 @@
   {
     "id": "dev-process-tree-wrapper",
     "question": "Which script wraps cargo tauri dev so the whole process tree is torn down when the launcher exits?",
-    "files": ["docs/development.md"],
+    "files": ["docs/guides/development.md"],
     "expect": ["scripts/dev.py"],
     "why": "An exact path that appears in one line of the guide, and the reason it exists (an orphaned embedded PostgreSQL holding the DB lock) is prose that no keyword in the question contains. One expectation only: scoring the reason as well would fail a correct answer that phrases the orphan differently."
   },
@@ -30,7 +30,7 @@
   {
     "id": "c2pa-treatment",
     "question": "What are C2PA manifests treated as in this repo, and what is implementation of the bridge waiting on?",
-    "files": ["docs/c2pa-bridge.md"],
+    "files": ["docs/reference/c2pa-bridge.md"],
     "expect": ["third-party provenance claims", "transparency receipt RFC"],
     "why": "A one-screen policy document whose whole point is the distinction it draws: C2PA manifests are third-party claims, never Olympus-native evidence. Both phrases are verbatim in the file, and neither is inferable from the question, so this scores reading rather than plausible-sounding summary."
   },

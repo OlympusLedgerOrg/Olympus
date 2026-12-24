@@ -13,7 +13,7 @@
   "$id": "https://olympus-protocol.org/schemas/checkpoint_bundle.json",
   "$schema": "http://json-schema.org/draft-07/schema#",
   "additionalProperties": false,
-  "description": "Checkpoint bundle schema olympus-checkpoint-bundle/v9: v8 minus the ed25519 block (ADR-0048 step 5 item 2). One SLH-DSA-SHA2-256s signature over the checkpoint digests, an external-anchor digest, an optional consistency proof and an optional witness block. Superseded v8/v7/v6 bundles are refused by name as UNANCHORED (exit 3), never VALID; an ed25519 block in a v9 bundle is an unknown field (MALFORMED, exit 2). Normative text: docs/checkpoint-bundle-schema.md. Integers the cryptography commits to are canonical decimal strings, never JSON numbers; hex is lowercase without 0x.",
+  "description": "Checkpoint bundle schema olympus-checkpoint-bundle/v9: v8 minus the ed25519 block (ADR-0048 step 5 item 2). One SLH-DSA-SHA2-256s signature over the checkpoint digests, an external-anchor digest, an optional consistency proof and an optional witness block. Superseded v8/v7/v6 bundles are refused by name as UNANCHORED (exit 3), never VALID; an ed25519 block in a v9 bundle is an unknown field (MALFORMED, exit 2). Normative text: docs/reference/checkpoint-bundle-schema.md. Integers the cryptography commits to are canonical decimal strings, never JSON numbers; hex is lowercase without 0x.",
   "if": {
     "properties": { "anchoring": { "const": "anchored" } }
   },

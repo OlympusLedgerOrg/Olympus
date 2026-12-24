@@ -308,7 +308,7 @@ const CredentialsPage: React.FC = () => {
           `and roster in COPY JSON (none when quorum is absent), and check the\n` +
           `SLH-DSA-SHA2-256s signature over OLY:SBT:PQ:ISSUE:V2. That covers\n` +
           `the issuer signature only; quorum approvals and revocation are\n` +
-          `separate checks (docs/sbt-deployment.md).`,
+          `separate checks (docs/guides/sbt-deployment.md).`,
       );
     } catch (e) {
       setError(errMsg(e));

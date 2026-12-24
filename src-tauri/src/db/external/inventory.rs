@@ -31,7 +31,7 @@ use sqlx::postgres::PgConnection;
 ///   of inventory objects.
 /// - `0059_redaction_blind_secret_registry` adds the
 ///   single-active-redaction-blind-secret partial index
-///   (`purpose = 'redaction_blind_secret'`, docs/key-rotation.md — redaction
+///   (`purpose = 'redaction_blind_secret'`, docs/guides/key-rotation.md — redaction
 ///   blind-secret rotation registry) — 675 inventory rows before, 676 after.
 /// - `0060_own_checkpoints_smt_root_attestation` (ADR-0044) adds four nullable
 ///   columns to `own_checkpoints` (`blake3_smt_root`, `blake3_smt_sig_r8x`,

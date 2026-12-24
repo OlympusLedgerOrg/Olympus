@@ -99,7 +99,7 @@ impl TorHandle {
 /// for the lifetime of the running service, so the new onion address
 /// only appears after a re-bootstrap. Peers that pinned the old onion
 /// must be re-registered with the new address — see
-/// `docs/federation.md` for the full procedure.
+/// `docs/guides/federation.md` for the full procedure.
 pub fn wipe_hidden_service_keys(state_dir: &Path) -> Result<usize, std::io::Error> {
     let state = state_dir.join("state");
     let keystore = state.join("keystore");

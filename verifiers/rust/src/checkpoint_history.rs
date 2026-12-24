@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Offline reader of a published checkpoint history: a local copy of the
-//! `olympus-checkpoints` archive. `docs/checkpoint-history.md` is the format.
+//! `olympus-checkpoints` archive. `docs/reference/checkpoint-history.md` is the format.
 //!
 //! It shows that one signer's published checkpoints form one append-only line
 //! per shard. It cannot show that the signer published every checkpoint, or that

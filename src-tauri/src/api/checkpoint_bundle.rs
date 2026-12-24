@@ -1,6 +1,6 @@
 //! Admin-gated `GET /api/admin/checkpoints/{id}/bundle`: emit the checkpoint
-//! bundle JSON documented in `docs/checkpoint-bundle-schema.md` and referenced
-//! by `docs/court-evidence.md` §3.
+//! bundle JSON documented in `docs/reference/checkpoint-bundle-schema.md` and referenced
+//! by `docs/reference/court-evidence.md` §3.
 //!
 //! Schema v9 (checkpoint format 3, ADR-0048 step 5 item 2): v8 minus the
 //! `ed25519` block. A checkpoint covers one shard's BLAKE3 snapshot tree
@@ -64,7 +64,7 @@ pub const BUNDLE_SCHEMA: &str = "olympus-checkpoint-bundle/v9";
 
 // ── Response schema (v9) ──────────────────────────────────────────────────────
 //
-// Mirrors `docs/checkpoint-bundle-schema.md`. Field names are stable wire
+// Mirrors `docs/reference/checkpoint-bundle-schema.md`. Field names are stable wire
 // format; renaming any of them is a schema bump. They match
 // `verifiers/test_vectors/checkpoint_v6_vectors.json`.
 
@@ -354,7 +354,7 @@ fn assemble_checkpoint_bundle(
             value_hex: hex::encode(row.anchor_hash),
             recompute_doc: "BLAKE3(OLY:CHECKPOINT_ANCHOR:V3 || pq_message || \
                             lp(signature)), where pq_message is the 32-byte message the \
-                            SLH-DSA signature signs. See docs/checkpoint-bundle-schema.md.",
+                            SLH-DSA signature signs. See docs/reference/checkpoint-bundle-schema.md.",
         },
         consistency,
         witness: witness_block(witness),

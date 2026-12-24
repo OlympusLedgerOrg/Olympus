@@ -30,7 +30,7 @@ and no document may claim unanchored append-only.
 **Current scope.** ADR-0050 raises the depth to 32 and the proof bound
 to 64 hashes. ADR-0051 adds the v8 witness verdicts to the consistency
 rules below. A satisfied quorum cannot promote an UNANCHORED bundle.
-See the [bundle schema](../checkpoint-bundle-schema.md) for precedence.
+See the [bundle schema](../reference/checkpoint-bundle-schema.md) for precedence.
 
 For the depth-20 BLAKE3 snapshot tree (ADR-0048 step 4), the proof that
 the size-`n` tree extends the size-`m` tree (`0 <= m <= n <= 2^20`) is
@@ -115,7 +115,7 @@ while the checkpoint itself still needs its signature under the pin.
   policy also classifies a signed contradiction of the operator's pin
   at the same size as `proven_equivocation`, even if the pin was entered
   manually and no earlier signed row exists (see D3 and
-  [federation H-12](../federation.md)). That local freeze alone does
+  [federation H-12](../guides/federation.md)). That local freeze alone does
   not establish a pair of signed statements.
 - **Claimed time:** `signed_at` is signer-claimed time. It never
   orders acceptance (tree size against the anchor does), and verdicts

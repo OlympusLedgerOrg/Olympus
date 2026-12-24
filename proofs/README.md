@@ -47,4 +47,4 @@ ADR-0045 step 7. No proof Olympus serves or checks needs a trusted setup:
 - [ADR-0045 leave Groth16](../docs/adr/ADR-0045-leave-groth16.md)
 - [ADR-0040 RISC Zero canonicalization receipts](../docs/adr/ADR-0040-risc-zero-canonicalization-receipts.md)
 - [ADR-0030 redaction signed Merkle replay](../docs/adr/ADR-0030-redaction-signed-merkle-drop-groth16.md)
-- [Court evidence runbook](../docs/court-evidence.md)
+- [Court evidence runbook](../docs/reference/court-evidence.md)

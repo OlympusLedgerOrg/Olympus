@@ -144,7 +144,7 @@ export function getRedactionManifest(
   );
 }
 
-/** One entry in `RedactionIssuerKeyResponse.history` (docs/key-rotation.md). */
+/** One entry in `RedactionIssuerKeyResponse.history` (docs/guides/key-rotation.md). */
 export interface RedactionIssuerKeyHistoryEntry {
   ed25519PubkeyHex: string;
   /** RFC 3339 timestamp, or null if unbounded (the earliest recorded key). */

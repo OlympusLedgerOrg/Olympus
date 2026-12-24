@@ -1,0 +1,284 @@
+# Key rotation runbook
+
+This is the operational procedure for rotating each long-lived Olympus secret in **v0.10.x, as
+the code works today**. It documents what is currently possible, what each rotation breaks, and
+the exact order of operations that avoids the known traps. There is no Baby Jubjub authority
+key any more (migration `0082`, see the retired-key section below); credential issuer keys are
+SLH-DSA key-ID pins that carry role-scoped grants and validity windows (an
+[ADR-0041](../adr/ADR-0041-role-separated-trust-list-rotation.md) subset — see the
+role-scoped coordinator section below). Signed trust-list snapshots and quorum rotation per
+ADR-0041 remain roadmap work — see [ROADMAP.md](../ROADMAP.md).
+
+Security assumptions behind every procedure here are the ones stated in
+[threat-model.md](../threat-model.md), in particular its non-protections: key compromise itself is
+outside the protocol's guarantees, and **v0.10 has no in-band revocation** — historical
+verification of old-key signatures rests entirely on the operator-configured trusted-issuer
+windows and on out-of-band notice to relying parties. Rotation limits future exposure; it does
+not retroactively distrust anything a compromised key already signed within its window.
+
+Read [court-evidence.md §6.1](../reference/court-evidence.md#61-bundle-byte-identity-and-checkpoint-key-rotation)
+if you export checkpoint bundles for legal use — it explains why historical export survives
+rotation (per-row pinned keys) and what escrow still buys you.
+
+## Key inventory
+
+| Key                              | Purpose                                                                 | Persistence                                                                                                | Rotation today                                                                    |
+| -------------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Development seed (`node_dev_seed`) | Dev/test only: derives the credential and redaction SLH-DSA keys, ingest key and blind secret when unset | Database row (insert-only, migration `0082`); none in production | Not rotated: a new seed comes with a fresh development database |
+| `OLYMPUS_INGEST_SIGNING_KEY`     | Ed25519 ingest signing                                | Env var only; Olympus never persists it — operator escrow in a secret manager is the required durable copy | Manual procedure below                                                            |
+| `OLYMPUS_ANCHOR_SIGN_KEY` (retired) | Was Ed25519 anchoring/receipt signing; **signs nothing** since the checkpoint PQ cutover | If set, ignored with a loud startup warning; a pre-cutover `<app-data>/keys/anchor-ed25519.key` is inert, warned about, and never auto-deleted | Unset it; the operator may delete the retired file. The ingest key is never an anchor-signer fallback |
+| `OLYMPUS_ADMIN_KEY`              | `x-admin-key` break-glass admin header                                  | Env var                                                                                                    | Restart with new value                                                            |
+| `OLYMPUS_REDACTION_BLIND_SECRET` | Redaction blinding salt                                                 | Env var, or derived from the development seed (dev only)                                                  | **Avoid rotating** — detected + gated via `OLYMPUS_BLIND_SECRET_ROTATION=confirm` (see below) |
+| Ceremony coordinator key         | Signed Groth16 ceremony manifests (retired, ADR-0045)                   | Offline, operator-held                                                                                     | No longer gates anything; bound or delete its issuer entry                        |
+| API keys                         | HTTP caller authentication                                              | `api_keys` table (BLAKE3 hash)                                                                             | Supported: issue new + revoke old                                                 |
+| Account Ed25519 signing keys     | User/operator payload signing                                           | `account_signing_keys` (public keys only)                                                                  | Supported: register + revoke with `replaced_by_key_id`                            |
+| Federation onion identity        | Tor hidden-service address                                              | Arti key files                                                                                             | Supported: `POST /federation/identity/rotate` ([federation.md §3](federation.md)) |
+| Checkpoint PQ key (`OLYMPUS_CHECKPOINT_PQ_KEY_FILE`) | SLH-DSA-SHA2-256s checkpoint/quorum/persistence signing | Env-named file, else desktop-provisioned `<app-data>/keys/checkpoint-pq.key`; 128-byte raw, owner-only (below) | Generate successor + re-pin (below); never auto-regenerated |
+| Credential PQ key (`OLYMPUS_CREDENTIAL_PQ_KEY_FILE`) | SLH-DSA-SHA2-256s credential issue/revoke/quorum signing | 128-byte raw key file, owner-only (below) | Generate successor + re-pin (below) |
+
+API keys, account signing keys and the federation onion identity already have complete in-band
+flows and are only summarised here. The PQ rows are covered in their own section below; the
+rest of this document covers the remaining keys.
+
+## Retired: the Baby Jubjub authority key
+
+Migration `0082` (ADR-0048) removed the Baby Jubjub authority key, its registry rows and the
+`OLYMPUS_AUTHORITY_ROTATION` restart-time rotation. It no longer signs anything: credentials are
+signed by the credential PQ key, checkpoints by the checkpoint PQ key (both below), and API keys
+are minted from fresh randomness. If `OLYMPUS_BJJ_AUTHORITY_KEY` or `OLYMPUS_AUTHORITY_ROTATION`
+is still set, bootstrap logs a warning and ignores it: unset both. The desktop's OS keychain
+entry for it (account `bjj_authority_key`) is no longer read and can be deleted.
+
+The retired keys' public history (key ID, coordinates, validity window, revocation time and
+successor link; never a private byte) stays in the read-only `retired_bjj_authority_keys` table
+for audit. Escrowed old private keys sign nothing new; keep them only if your retention policy
+requires it for material signed before the cutover, which no current verifier accepts.
+
+### On suspected compromise of a credential or checkpoint key
+
+Stop using the key, switch to a successor and re-pin as described in the PQ section below, and
+publish an out-of-band revocation notice. **There is no in-band revocation mechanism for
+compromised old keys in v0.10** — a relying party that does not receive your notice will
+continue to accept old-key signatures within the window you configured. See
+[court-evidence.md §6.1](../reference/court-evidence.md).
+
+## Rotating the Ed25519 ingest signing key
+
+Olympus never persists this key (no database row, no keychain entry — memory only, zeroized on
+shutdown), so the escrowed copy in your secret manager **is** the key: losing it is
+unrecoverable, and rotating it means replacing that escrowed value. Note the retention split:
+the old **private** key needs no retention after rotation (nothing re-signs under it), but the
+old **public** key must stay available to bundle verifiers — via each bundle's embedded
+`signer_pubkey` plus your out-of-band distribution — which is a different mechanism from the
+credential-key pin retention described below.
+
+Set the new `OLYMPUS_INGEST_SIGNING_KEY` and restart. Consequences to handle:
+
+- **Checkpoints:** unaffected. Checkpoints are SLH-DSA-signed; new rows write NULL Ed25519
+  columns and no checkpoint path resolves the ingest key as a signer.
+- **Historical Ed25519 redactions only:** `GET /redaction/issuer-key` (`src-tauri/src/api/redaction/issuer_key.rs`)
+  now serves history, not just the current key. Every ingest signing pubkey this instance
+  successfully _registers_ is recorded in `account_signing_keys` (`purpose = 'ingest_signing'`,
+  migration 0057) by `bootstrap::ensure_ingest_signing_key`, which runs automatically at startup
+  whenever the resolved key changes — no confirmation flag needed, since the ingest key was
+  never protected against accidental swap to begin with (see below). The response's `history`
+  array lists every registered key with its `validFrom`/`validUntil` window, so a verifier who
+  only has the live endpoint (not an out-of-band archive) can still resolve which key signed an
+  older bundle. This history is a discovery aid, not an independent trust pin. Registration is logged-and-non-fatal on failure, so `history` is not a guaranteed-
+  complete record: it is empty (not an error) on installs with no DB pool or that haven't
+  restarted since upgrading to this registry, and even the _current_ key can be absent from it if
+  its own startup registration call hit a transient error — treat any gap (missing entry, or an
+  empty array) as "unknown", never as "no prior keys existed" or "this cannot be the active key",
+  and still archive old keys out-of-band as a durability backstop.
+- **Anchoring:** unaffected by ingest rotation. Desktop first-operator setup provisions only
+  the checkpoint PQ key under `<app-data>/keys/` (0600, no overwrite) when no environment key
+  is configured. There is no Ed25519 anchor signer any more (checkpoint PQ cutover; Olympus is not PQ-only overall): new checkpoints
+  write NULL Ed25519 columns, `OLYMPUS_ANCHOR_SIGN_KEY` is ignored with a loud warning, a
+  pre-cutover `anchor-ed25519.key` is inert and never auto-deleted, and the ingest key never
+  falls back as an anchor signer. Rekor submission is likewise off: no dedicated Rekor signing
+  key configuration exists, so `OLYMPUS_ANCHOR_REKOR_URL` is ignored with a warning rather than
+  borrowing the retired anchor or ingest key; re-enabling Rekor requires a deliberate dedicated
+  optional Rekor key config.
+- Legacy note: rows flagged `snapshot_sig_legacy` (pre-BJJ Ed25519 snapshot signatures,
+  migration `0034`) are permanently `Pending` and unaffected by any rotation.
+
+## Rotating `OLYMPUS_ADMIN_KEY`
+
+Generate a new value (≥ 32 chars; the production preflight rejects placeholder-like values),
+update the environment, restart. There is no overlap window — the old value stops working at
+restart, so coordinate with anyone holding the old key. The comparison is constant-time and the
+key is never persisted, so no database or keychain step exists. ADR-0036 signed-request
+enforcement is a separate factor and is unaffected.
+
+## Recovering a lost or expired admin key
+
+The first operator's API key expires 90 days after setup unless it is replaced. Replace it while it
+still works: `POST /admin/users/{user_id}/keys` mints another admin key, and wherever signed admin
+requests are required (always in production) that call needs an
+[ADR-0036](../adr/ADR-0036-network-security-and-request-envelopes.md) envelope. `POST /auth/keys` and
+`POST /auth/reissue-key` never grant `admin`.
+
+If the admin API key has expired or is lost, or the operator signing key bound to it is lost, use
+the break-glass route. It needs two secrets: `OLYMPUS_ADMIN_KEY` and the password of an account
+whose role is `admin`. Neither is enough alone. It also revokes every other API key of that account,
+so that a lost key cannot be used to revoke its replacement.
+
+```bash
+# recover.json: {"email":"you@example.org","password":"your account password"}
+curl -sS -X POST http://127.0.0.1:3737/auth/recovery/admin-key \
+  -H "x-admin-key: $OLYMPUS_ADMIN_KEY" -H 'content-type: application/json' \
+  -d @recover.json
+```
+
+1. Save `api_key` from the response; it is shown once and expires after 90 days. Delete
+   `recover.json`.
+2. Generate a **new** Ed25519 key and enroll it with the recovered API key at
+   `POST /key/operator/enroll`. A public key that was enrolled before is refused with `409`. Until
+   this step is done, the recovered key cannot make a signed admin request.
+3. Replace the key in anything else that used one of this account's old keys, such as a script or a
+   service: those keys stopped working too. Create new ones at `POST /auth/reissue-key`. A key made at
+   `POST /auth/keys` would work too, but it expires and is revoked with the recovered key.
+
+Recovery cannot help if the admin account's password is also lost, or if no account has the `admin`
+role: production has no other route for either case.
+
+## Avoid rotating `OLYMPUS_REDACTION_BLIND_SECRET`
+
+This value is a deterministic salt, not a signing key: the per-object redaction blinding (BLAKE3 hiding leaves, ADR-0048; Pedersen commitments are retired) for
+every object-level redaction is derived from `(secret, content_hash, obj_id)`
+(`state::resolve_redaction_blind_secret`), so it must reproduce byte-identically across restarts
+and re-ingests. **Rotating it makes every blinding computed under the prior secret permanently
+unreproducible** — there is no way to recover them afterward. If it is explicitly set, protect it
+like a root key; in development it is derived from the development seed instead.
+
+Unlike the ingest signing key above, a change here is not silently adopted. At startup, if a pool
+is available and `OLYMPUS_ENV=production`, `bootstrap::ensure_redaction_blind_secret_fingerprint`
+(migration `0059`) compares a domain-separated BLAKE3 **fingerprint** of the resolved secret
+against the fingerprint recorded in `account_signing_keys`
+(`purpose = 'redaction_blind_secret'`) for the active row:
+
+- **No active row yet** (first boot with this registry, or a fresh database): the fingerprint is
+  recorded unbounded (`valid_from = NULL`), same as every pre-registry secret.
+- **Fingerprint matches**: normal restart, no-op.
+- **Fingerprint differs**: refused by default. The mismatched secret is **discarded** —
+  `redaction_blind_secret` is left `None` for this process, so object-redaction ingest/issue
+  fail closed with `503` instead of silently producing blindings the registry has no record of.
+  A structured `tracing::error!` names the old `key_id` and points at this section.
+
+To perform a deliberate rotation anyway (e.g. after a suspected compromise, accepting that old
+blindings become unreproducible): set the new `OLYMPUS_REDACTION_BLIND_SECRET`, restart once with
+`OLYMPUS_BLIND_SECRET_ROTATION=confirm`, confirm the `tracing::warn!` "REDACTION BLIND SECRET
+ROTATED" line, then **unset the confirm flag** before the next restart — leaving it set would
+silently authorise a future accidental swap. The registry keeps both fingerprints (append-only,
+`valid_until` windowed on the old row), but that is a detection record, not a recovery
+mechanism — it cannot reconstruct the old secret or its blindings.
+
+Only a domain-separated **fingerprint** (`state::fingerprint_redaction_blind_secret`) is ever
+stored — never the secret itself, encrypted or otherwise. This tracking is production-only (gated
+on `OLYMPUS_ENV=production` and a DB pool); a dev install with no pool, or `OLYMPUS_ENV` unset,
+gets no rotation detection, matching the lower stakes of the dev-derived fallback secret.
+
+## Ceremony coordinator keys (retired)
+
+Ceremony manifests were verified at startup against a coordinator key's trusted-issuer entry,
+which made retiring that key a trap for legacy (schema ≤ 2) manifests. ADR-0045 step 6 removed
+the Groth16 stack and every manifest check with it, so a coordinator key no longer gates
+anything: bound or delete its issuer entry like any other retired key.
+Nothing reads `OLYMPUS_CEREMONY_COORDINATOR_KEY` since ADR-0045 step 7 deleted the setup scripts. The `ceremony_coordinator` role tag is
+still accepted in trusted-issuer entries because it is part of the ADR-0041 trust-list wire
+format, and an entry restricted to it still grants no credential or checkpoint trust.
+
+## External PostgreSQL credentials
+
+See [external-postgresql-roles.md](../reference/external-postgresql-roles.md#credential-rotation) for
+rotating the `olympus_runtime` / `olympus_migrator` role passwords.
+
+## Post-quantum signing keys (checkpoint, credential and redaction)
+
+The checkpoint, credential and redaction roles each hold a persistent
+SLH-DSA-SHA2-256s key in a 128-byte raw key file named by
+`OLYMPUS_CHECKPOINT_PQ_KEY_FILE` / `OLYMPUS_CREDENTIAL_PQ_KEY_FILE` /
+`OLYMPUS_REDACTION_PQ_KEY_FILE`. The redaction key signs V5 redaction bundles
+(ADR-0048 step 5). In production both redaction issuance routes return `503`
+without it; the ingest key is never a fallback. Distribute the issuer public
+key independently to auditors as their pin; `GET /redaction/issuer-key` is
+for discovery. No bundle carries an authoritative issuer public key.
+Generate each role's key separately — never copy one role's file to
+another, and never reuse fixture or random bytes:
+
+Build the operator tool from the repository root (it is not bundled in the desktop
+installer), then generate each key:
+
+```bash
+cargo build --locked --release --bin olympus-pq-keygen
+./target/release/olympus-pq-keygen --purpose checkpoint --out /path/to/checkpoint-pq.key
+./target/release/olympus-pq-keygen --purpose credential --out /path/to/credential-pq.key
+./target/release/olympus-pq-keygen --purpose redaction --out /path/to/redaction-pq.key
+# Windows: .\target\release\olympus-pq-keygen.exe (same arguments)
+```
+
+The command draws FIPS 205 seeds from the OS CSPRNG, creates the file
+owner-only (Unix `0600`, Windows owner-only DACL), refuses to overwrite,
+proves the encoded private/public halves are consistent with a sign/verify
+self-test before writing and on readback, and prints only the public key and key
+ID for pinning in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` /
+`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS` / `OLYMPUS_REDACTION_PQ_TRUSTED_KEYS`. If provisioning fails after creating a Unix
+file, the tool leaves the path untouched rather than risk deleting a replacement.
+Inspect the reported output before retrying or choose a new path.
+
+At load, Olympus refuses a PQ key file that is a symlink/reparse point,
+has multiple hard links, is not exactly 128 bytes, is group/world
+accessible or owned by another user (Unix), or whose Windows DACL grants
+access beyond owner/SYSTEM/Administrators. It also refuses the same
+path, file, bytes, or public key serving two PQ roles, and key material
+embedding an ingest or blind secret **when that secret is configured
+through its environment variable**. Secrets resolved only from the OS keychain,
+database, or a derivation path are not visible to this check; that residual is
+closed by the Phase 1 custody store, not by Phase 0 file hardening. Refusals name the
+remediation; Olympus never auto-chmods a secret file. Existing files
+that fail these checks must be fixed (`chmod 600`, correct owner/ACL) or
+regenerated and re-pinned — there is no silent acceptance.
+
+**Rotation:** generate a successor file, pin its public key alongside the
+old one with a validity window, switch the env path, restart, then bound
+the old pin's window where consumers enforce it. After an ADR-0041 genesis the
+trust list replaces the checkpoint and credential pins: grant the successor in
+the next renewal and carry the old key's window forward, closed at the switch,
+so what it signed still verifies. A later list cannot restore a window that a
+renewal left out ([court-evidence.md §6.1](../reference/court-evidence.md#61-bundle-byte-identity-and-checkpoint-key-rotation)).
+**Compromise:** stop using
+the compromised signer, switch its configured file to the successor, and
+restart. Publish an out-of-band notice and remove the compromised pin from
+every trust store that must reject its signatures; in a trust list, drop the
+key from the next renewal instead of closing its window. The persistence-challenge
+path checks `valid_until` against the checkpoint time, but snapshot-evidence
+verification resolves the pin by key ID without checking that cutoff.
+Setting a cutoff alone does not revoke the pin for those readers; removing
+it can also make legitimate older evidence under that key unverifiable.
+**Escrow:** both key
+files (and retired predecessors) are part of key custody below — losing
+one means that role cannot sign new material until a successor is pinned,
+and nothing can re-sign history under the lost key.
+
+
+## Key custody and backups
+
+Pair PostgreSQL backups with separate, access-controlled escrow for the
+active ingest signing key, redaction blind secret, and all three active PQ
+signing keys: checkpoint, credential (also the revocation authority), and
+redaction. The ingest key and blind secret may be database-seed-derived in
+development. The ceremony coordinator key no longer needs escrow because
+nothing verifies its signatures since ADR-0045. Keep the trusted **public**
+key history needed to verify past evidence; retired private keys are not
+required for historical verification.
+
+Preserve the newest protected `revocation-epoch.pin` independently of the
+database backup (see `OLYMPUS_REVOCATION_PIN_FILE` and
+[ADR-0052](../adr/ADR-0052-revocation-epochs.md)). When restoring PostgreSQL, do
+not replace that pin with an older copy from the same snapshot. Keep an
+independent off-host copy or trusted head evidence so a whole-machine
+rollback does not erase the only freshness record. If the database is
+older than the retained pin, leave the pin in place and restore a database
+that contains the pinned history. For a head whose signer was withdrawn, use
+the [ADR-0052 recovery procedure](../adr/ADR-0052-revocation-epochs.md#recover-a-committed-head-after-signer-withdrawal)
+only with independently retained evidence.
