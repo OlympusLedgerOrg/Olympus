@@ -151,7 +151,7 @@ export default function RecordDetailPage() {
 
   return (
     <div className="home">
-      <BackLink />
+      <BackLink contentHash={data.content_hash} />
 
       <header className="page-head">
         <h1>Record</h1>
