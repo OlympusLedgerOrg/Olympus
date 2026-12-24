@@ -79,7 +79,7 @@ re-verify the cryptography on the opposing party's own hardware.
 > | -------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 > | RFC 3161       | `OLYMPUS_ANCHOR_RFC3161_URL`                                                                                                   |
 > | Sigstore Rekor | `OLYMPUS_ANCHOR_REKOR_URL`                                                                                                     |
-> | OpenTimestamps | `OLYMPUS_ANCHOR_OTS_CALENDARS` **and** an operator-reviewed Bitcoin Core header export in `OLYMPUS_ANCHOR_OTS_BITCOIN_HEADERS` |
+> | OpenTimestamps | `OLYMPUS_ANCHOR_OTS_CALENDARS`; marking receipts verified also needs a Bitcoin Core header export in `OLYMPUS_ANCHOR_OTS_BITCOIN_HEADERS` |
 >
 > If none are set, the anchor cron logs `anchor cron: no
 OLYMPUS_ANCHOR_* URLs configured; starting producer-only mode` and
@@ -106,7 +106,7 @@ OLYMPUS_ANCHOR_* URLs configured; starting producer-only mode` and
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **RFC 3161 TSA**   | Submission, strict message-imprint + nonce checks, CMS signature and ESS signer-certificate verification, and X.509 chain validation with the timestamp-signing certificate purpose at token `genTime`. Windows requires operator-reviewed PEM/DER roots listed in `OLYMPUS_ANCHOR_RFC3161_TRUST_ROOTS` and does not use the current-user ROOT store; Unix retains system roots and can add the same pinned roots. Invalid receipts are not stored.                                                                                                                                                                                                                                                                                                                                                                                                                                       | `openssl ts -verify` against the TSA cert chain remains the independent expert-witness cross-check on a separate verification host; the Windows application verifier itself has no OpenSSL dependency. |
 | **Sigstore Rekor** | Submission, response shape parse, **signedEntryTimestamp ECDSA-P-256 verification** (audit M-A2 — refuses unsigned-by-log receipts). The log key is resolved from the vendored Sigstore trust root (`src-tauri/vendor/sigstore/trusted_root.json`) by the entry's own `logID`, checked against that key's validity window at the entry's `integratedTime`; `OLYMPUS_ANCHOR_REKOR_PUBKEY_PEM` overrides it and remains the way to point at a private Rekor. If neither resolves, production refuses to store the receipt and dev stores it with `metadata.set_verified=false` plus a warning. Receipt responses are capped at 10 MiB and error diagnostics at 8 KiB.                                                                                                                                                                                                                       | `rekor-cli get --uuid <UUID>` to confirm the entry is still in the log + verifiable inclusion proof                                                                                                    |
-| **OpenTimestamps** | Submission (pending receipt) + **periodic upgrade cron** (default 6h). Durable leases deduplicate submissions by kind/hash/target and rotate pending upgrades through bounded backoff instead of retrying the same oldest rows. The cron parses and merges the exact commitment-rooted receipt tree, then looks up the terminal height in the operator-pinned mainnet header manifest. It recomputes the 80-byte header hash, enforces the mainnet proof-of-work target bound, verifies the header's own proof of work, and requires the OTS terminal message to equal the header's raw Merkle-root field. Only then does it insert an immutable successor with `bitcoin_attestation_verified=true` and a non-NULL `verified_at`; absent, stale, malformed, or mismatching header data leaves the receipt pending. Receipt responses are capped at 10 MiB and error diagnostics at 8 KiB. | `ots verify <receipt>` against an independently maintained Bitcoin Core node remains the recommended independent reproduction.                                                                         |
+| **OpenTimestamps** | Submission (pending receipt) + **periodic upgrade cron** (first run a minute after startup, then every 6h by default). Durable leases deduplicate submissions by kind/hash/target and rotate pending upgrades through bounded backoff instead of retrying the same oldest rows. The cron parses and merges the exact commitment-rooted receipt tree and inserts an immutable `phase=upgraded` successor that embeds the Bitcoin attestation, with `verified_at` still NULL; this step needs no header manifest. A second step looks up the terminal height in the operator-pinned mainnet header manifest. It recomputes the 80-byte header hash, enforces the mainnet proof-of-work target bound, verifies the header's own proof of work, and requires the OTS terminal message to equal the header's raw Merkle-root field. Only then does it insert a further immutable successor with `bitcoin_attestation_verified=true` and a non-NULL `verified_at`; absent, stale, malformed, or mismatching header data leaves the receipt upgraded but unverified. Receipt responses are capped at 10 MiB and error diagnostics at 8 KiB. | `ots verify <receipt>` against an independently maintained Bitcoin Core node remains the recommended independent reproduction.                                                                         |
 
 The trusted-header manifest is bounded to 16 MiB, reloaded on each upgrade tick,
 and has this strict schema:
@@ -127,14 +127,16 @@ and has this strict schema:
 
 Export each entry from an operator-controlled, fully validating Bitcoin Core
 node after the required confirmation depth. Entries must be strictly increasing
-by height. Atomically replace the manifest when new OTS heights become
-available; Olympus reloads and revalidates it before leasing pending receipts.
+by height. [`scripts/export_bitcoin_headers.py`](../scripts/export_bitcoin_headers.py)
+writes the file this way. Atomically replace the manifest when new OTS heights
+become available; Olympus reloads and revalidates it before each verification
+run. A manifest that is missing or invalid at startup is ignored until restart.
 
 **Operator checklist before relying on the bundle in court:**
 
 - [ ] At least one `OLYMPUS_ANCHOR_*` URL is set. (Without any, the bundle is producer-only — no court evidence.)
 - [ ] Rekor rows show `metadata.set_verified=true`. For the public-good log this needs no configuration — the key comes from the vendored Sigstore trust root. `OLYMPUS_ANCHOR_REKOR_PUBKEY_PEM` is required only for a private Rekor instance, which by definition is not in that root.
-- [ ] `OLYMPUS_ANCHOR_OTS_BITCOIN_HEADERS` points to a current manifest exported from an independently controlled, fully validating Bitcoin Core node. A calendar URL without this manifest can create pending receipts but cannot create verified successors.
+- [ ] `OLYMPUS_ANCHOR_OTS_BITCOIN_HEADERS` points to a current manifest exported from an independently controlled, fully validating Bitcoin Core node. A calendar URL without this manifest can create pending and upgraded receipts but cannot create verified successors.
 - [ ] At least one anchor cron tick has elapsed since each receipt was submitted (otherwise the OTS row may still be pending).
 - [ ] RFC 3161 rows show `metadata.nonce_echo_verified=true`, `metadata.cms_signature_verified=true`, and `metadata.certificate_chain_verified=true`; Rekor rows show `metadata.set_verified=true`. For OTS, require `metadata.phase='upgraded'`, `metadata.bitcoin_attestation_verified=true`, `metadata.bitcoin_header_pow_verified=true`, `metadata.bitcoin_header_merkle_root_verified=true`, and a non-NULL `verified_at`.
 - [ ] Each row in `anchor_receipts` has a non-NULL `checkpoint_id` joining back to an `own_checkpoints` row (PR #1165 closure). A NULL `checkpoint_id` is a pre-#1165 row whose audit trail cannot be reconstructed from the bundle alone.
@@ -351,9 +353,11 @@ snapshot_size, snapshot_path)` for rows that pre-dated the
      preserves the pending receipt and inserts a linked, versioned successor
      containing the Bitcoin-anchored blob and `phase: upgraded` metadata; it
      does not replace the pending row's evidence in place. The successor's
-     `verified_at` remains NULL and its metadata explicitly says the Bitcoin
-     attestation is unverified; only an independent Bitcoin-aware verifier can
-     establish the chain claim. On the pending row, only OTS retry counters,
+     `verified_at` is NULL: its Bitcoin attestation is not yet checked. If it
+     matches an operator-pinned block header, a further successor records
+     `bitcoin_attestation_verified: true` and a non-NULL `verified_at`. That
+     check trusts the operator's header export, so a relying party still runs
+     its own Bitcoin-aware verifier. On the pending row, only OTS retry counters,
      timestamps, bounded error summaries, and lease fields may mutate. Those
      operational fields do not alter receipt identity or claim that Bitcoin
      verification succeeded. Original RFC 3161 / Rekor blobs are likewise
