@@ -19,6 +19,11 @@ All notable changes to the Olympus protocol are documented in this file.
   Rust, JavaScript and in-app verifiers read the new shared
   `verifiers/test_vectors/ooxml_word_v4_vectors.json`; older verifiers refuse the
   format.
+- **Notice for password-protected PDFs.** Adding an encrypted PDF on the
+  commit page or the verify screen now says, before it is recorded, that it
+  can be recorded and verified but not redacted, and that redacting it means
+  adding an unlocked copy as a new record. Olympus does not ask for the
+  password, and what it accepts is unchanged.
 - **Redacted PDFs carry their own proof.** `POST /redaction/redact` takes
   `embed_proof` and appends the V5 bundle to a redacted PDF; the response says
   so in `proofEmbedded`. The desktop app always asks for it, and Verify and

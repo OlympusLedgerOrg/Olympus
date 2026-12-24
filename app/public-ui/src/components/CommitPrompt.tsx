@@ -1,6 +1,8 @@
 import type { CommitStage } from "../hooks/useFileCommit";
+import LockedPdfNotice from "./LockedPdfNotice";
 
 interface CommitPromptProps {
+  file: File | null;
   apiKey: string;
   setApiKey: (v: string) => void;
   commitStage: CommitStage;
@@ -12,6 +14,7 @@ interface CommitPromptProps {
 }
 
 export default function CommitPrompt({
+  file,
   apiKey,
   setApiKey,
   commitStage,
@@ -46,6 +49,8 @@ export default function CommitPrompt({
       >
         COMMIT THIS FILE TO THE LEDGER
       </div>
+
+      <LockedPdfNotice file={file} />
 
       <div style={{ marginBottom: "0.75rem" }}>
         <label
