@@ -94,7 +94,7 @@ pub(super) fn refuse_copies(
         }
     }
 
-    let found = hidden.index.find(&needles);
+    let found = hidden.index.find(&needles)?;
     match found.first_key_value() {
         None => Ok(()),
         Some((&id, &place)) => Err(SegmentError::RedactedTextInPackage {

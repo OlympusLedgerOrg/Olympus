@@ -54,7 +54,7 @@ use super::{
     decode_content_stream, find, is_ws, scan_literal_string, show_string_groups, ContentObj,
     WordKind,
 };
-use crate::zk::segment::text_copies::{tokens, CopyIndex};
+use crate::zk::segment::text_copies::{tokens, CopyIndex, TooMuchWork};
 
 /// A redacted word whose text also appears outside the word leaves.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -368,7 +368,7 @@ fn collect_needles(
     fonts: &mut FontTable<'_>,
     remaining: &mut usize,
     needles: &mut Needles,
-) {
+) -> Result<(), TooMuchWork> {
     let segment_at = |offset: usize| co.word_at(offset).map(|index| base + index as u32);
     let is_redacted = |&(start, end, _): &(usize, usize, WordKind)| {
         let first = co.words.partition_point(|&(_, e, _)| e <= start);
@@ -389,6 +389,7 @@ fn collect_needles(
     for line in groups.chunk_by(|_, next| next.continues) {
         if !line.iter().any(|g| g.strings.iter().any(&is_redacted)) {
             // Nothing to look up, but it separates the lines around it.
+            fonts.work.charge(readings.len())?;
             for reading in readings.iter_mut().chain([&mut raw]) {
                 reading.extend([REVEALED, LINE_END]);
             }
@@ -424,7 +425,7 @@ fn collect_needles(
                     .iter()
                     .map(|&(b, at)| (Some(char::from(b)), at))
                     .collect();
-                let text = fonts.readings(co.obj_id, name, &bytes, remaining);
+                let text = fonts.readings(co.obj_id, name, &bytes, remaining)?;
                 if text.one_byte_codes {
                     raw.extend(shown(&as_text));
                 }
@@ -438,8 +439,10 @@ fn collect_needles(
             readings.resize(choices, Vec::new());
         }
         for (k, reading) in readings.iter_mut().enumerate() {
+            fonts.work.charge(1)?;
             for options in &line_readings {
                 if let Some(option) = options.get(k.min(options.len().saturating_sub(1))) {
+                    fonts.work.charge(option.len())?;
                     reading.extend_from_slice(option);
                 }
             }
@@ -461,6 +464,7 @@ fn collect_needles(
             reader.end_letters();
         }
     }
+    Ok(())
 }
 
 /// Ends a word whether or not gaps count as spaces.
@@ -486,9 +490,9 @@ pub(crate) fn redacted_text_leaks(
     bodies: &BTreeMap<u32, (u16, Vec<u8>)>,
     redacted: &HashSet<u32>,
     remaining: &mut usize,
-) -> RedactedText {
+) -> Result<RedactedText, TooMuchWork> {
     if redacted.is_empty() {
-        return RedactedText::default();
+        return Ok(RedactedText::default());
     }
     let mut hay = Haystack::default();
     let content_ids: HashSet<u32> = objs.iter().map(|co| co.obj_id).collect();
@@ -519,21 +523,21 @@ pub(crate) fn redacted_text_leaks(
     }
 
     if hay.0.is_empty() {
-        return RedactedText::default(); // no text anywhere that could be a copy
+        return Ok(RedactedText::default()); // no text anywhere that could be a copy
     }
 
     let mut needles = Needles::default();
     let mut fonts = FontTable::new(bodies);
     let mut base = 0u32;
     for co in objs {
-        collect_needles(co, base, redacted, &mut fonts, remaining, &mut needles);
+        collect_needles(co, base, redacted, &mut fonts, remaining, &mut needles)?;
         base += co.words.len() as u32;
     }
 
-    RedactedText {
+    Ok(RedactedText {
         copies: hay
             .0
-            .find(&needles.texts)
+            .find(&needles.texts)?
             .into_iter()
             .map(|(segment_id, object_id)| TextLeak {
                 segment_id,
@@ -541,7 +545,7 @@ pub(crate) fn redacted_text_leaks(
             })
             .collect(),
         unreadable: needles.unreadable.into_iter().collect(),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -636,6 +640,7 @@ pub(super) mod tests {
             &redact.iter().copied().collect(),
             &mut remaining,
         )
+        .unwrap()
     }
 
     const PAGE: &[u8] =

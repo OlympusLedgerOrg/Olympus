@@ -53,7 +53,7 @@ use serde::Serialize;
 
 use crate::zk::pdf_describe::resolve_pages;
 use crate::zk::pdf_page_objects::{page_frames, PageFrame};
-use crate::zk::pdf_placement::{dict_value, Placement, MAX_PARENT_DEPTH};
+use crate::zk::pdf_placement::{FontDicts, Placement};
 use crate::zk::pdf_syntax::{
     balanced_dict, decoded_stream, dict_region, find, int_after, is_delim, is_ws, name_after,
     reals_after, refs_after, skip_ws, value_after,
@@ -129,6 +129,7 @@ pub(crate) struct PageWalk<'a> {
     page_ids: BTreeMap<u32, u32>,
     /// Pages mostly share their fonts, so each font and each `/Font` dictionary (by its
     /// place in the document) is read once.
+    font_dicts: FontDicts<'a>,
     metrics: HashMap<u32, Option<Rc<FontMetrics>>>,
     fonts: HashMap<*const u8, Rc<PageFonts>>,
 }
@@ -169,13 +170,14 @@ impl<'a> PageWalk<'a> {
             dicts,
             frames,
             page_ids,
+            font_dicts: FontDicts::default(),
             metrics: HashMap::new(),
             fonts: HashMap::new(),
         }
     }
 
     fn page_fonts(&mut self, page_id: u32) -> Rc<PageFonts> {
-        let Some(font_dict) = page_font_dict(page_id, &self.dicts) else {
+        let Some(font_dict) = self.font_dicts.of_page(page_id, &self.dicts) else {
             return Rc::default();
         };
         if let Some(fonts) = self.fonts.get(&font_dict.as_ptr()) {
@@ -944,29 +946,6 @@ fn name_refs(dict: &[u8]) -> Vec<(Vec<u8>, u32)> {
         i += 1;
     }
     out
-}
-
-/// The `/Font` dictionary of the resources visible to one page.
-///
-/// `/Resources` may be inherited from an ancestor `/Pages` node — the spec
-/// allows it, and producers share one font table that way — so this walks the
-/// `/Parent` chain as `pdf_placement::media_box` does. The nearest `/Resources`
-/// wins: resource dictionaries do not merge, so a page that declares its own
-/// resources without `/Font` has no fonts, exactly as a viewer reads it.
-fn page_font_dict<'a>(page_id: u32, dicts: &BTreeMap<u32, &'a [u8]>) -> Option<&'a [u8]> {
-    let mut id = page_id;
-    let mut seen = HashSet::new();
-    for _ in 0..MAX_PARENT_DEPTH {
-        if !seen.insert(id) {
-            return None; // cyclic /Parent chain
-        }
-        let dict = *dicts.get(&id)?;
-        if let Some(resources) = dict_value(dict, b"/Resources", dicts) {
-            return dict_value(resources, b"/Font", dicts);
-        }
-        id = *refs_after(dict, b"/Parent").first()?;
-    }
-    None
 }
 
 // ── Text state ────────────────────────────────────────────────────────────────

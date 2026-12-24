@@ -405,7 +405,7 @@ fn markup_copies(
     if pieces > 1 {
         add(&joined, &joined_ids);
     }
-    for (id, line) in index.find(&needles) {
+    for (id, line) in index.find(&needles)? {
         found.entry(id).or_insert(line);
     }
     Ok(found)
