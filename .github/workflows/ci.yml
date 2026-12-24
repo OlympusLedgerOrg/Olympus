@@ -201,7 +201,6 @@ jobs:
               - 'pnpm-workspace.yaml'
               - 'scripts/inventory-postgres-runtime.py'
               - 'pg-embed-local/src/pg_fetch.rs'
-              - 'cargo-audit-baseline.txt'
               - '**/cargo-audit-ignore.txt'
               - 'deny.toml'
               - 'supply-chain/**'
@@ -509,7 +508,7 @@ jobs:
       # app/public-ui and tools/wiserepo (see repo-tooling and the frontend
       # jobs); add a JS Semgrep pack later if a real gap shows up.
       #
-      # Four rule IDs are excluded, triaged the same way cargo-audit-baseline.txt
+      # Four rule IDs are excluded, triaged the same way supply-chain/cargo-audit-baseline.txt
       # and .gitleaks-baseline.json triage known noise in this repo -- run
       # against the real tree before excluding anything, not reflexively:
       #   * rust.lang.security.unsafe-usage.unsafe-usage (146 of 153 raw
@@ -1939,7 +1938,7 @@ jobs:
           # change-filter already triggers this job on any `**/Cargo.lock`
           # edit — so audit what we trigger on.
           #
-          # Ignores are SCOPED: each cargo-audit-baseline.txt line names the
+          # Ignores are SCOPED: each supply-chain/cargo-audit-baseline.txt line names the
           # lockfiles it applies to, and a lockfile may carry a
           # `cargo-audit-ignore.txt` beside it whose entries apply to that
           # lockfile only (the RISC Zero guest builds on `rustc 1.88.0-dev` and
