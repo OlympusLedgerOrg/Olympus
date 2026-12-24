@@ -75,7 +75,7 @@ textrun-segmenter = [  ]
 # both offline verifiers refused the tag BY NAME because their span-derivation
 # arms, and the signed bundles that prove them, had not landed. They have now,
 # against vectors generated from the real producer
-# (`verifiers/test_vectors/xml_word_v4_vectors.json`).
+# (`verifiers/test_vectors/xml_word_vectors.json`).
 #
 # Turning it on changes one thing: a UTF-8 `<?xml` upload commits at word
 # granularity instead of `text-line`, and only when the ingest call site can
@@ -91,7 +91,7 @@ xml-segmenter = [  ]
 # Office word redaction (`zk::segment::ooxml_word`,
 # `docs/rfcs/0000-ooxml-word-partition.md`). Default-on: the three verifiers accept
 # `ooxml-word` against vectors from this producer
-# (`verifiers/test_vectors/ooxml_word_v4_vectors.json`). An Office file the word
+# (`verifiers/test_vectors/ooxml_word_vectors.json`). An Office file the word
 # segmenter cannot take falls back to `ooxml-part`. Uses the `xml-word` tokenizer.
 ooxml-word-segmenter = [ "xml-segmenter" ]
 federation = [
@@ -405,7 +405,7 @@ tempfile = "3"
 # member. Dev-only, so it never enters the shipped runtime graph.
 #
 # `default-features = false` drops the verifier's `cli` feature: the gate needs
-# the library (`redaction::verify_bundle_v5`), never the
+# the library (`redaction::verify_bundle`), never the
 # argument parser its CLI binary uses. With defaults on, clap + its ANSI stack
 # landed here as 13 crates `cargo vet` demanded attestations for.
 olympus-verifier = { path = "../verifiers/rust", default-features = false }

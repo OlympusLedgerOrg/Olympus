@@ -6,7 +6,7 @@
 //! This is the control the V6 audit carried as `I-01` — "the producer→verifier
 //! round-trip gate still does not exist". Until this file, nothing anywhere fed
 //! the output of the shipping redaction producer into
-//! `olympus_verifier::redaction::verify_bundle_v5`. The offline verifiers were
+//! `olympus_verifier::redaction::verify_bundle`. The offline verifiers were
 //! exercised only against the V3 `redaction_vectors.json` fixture (retired in
 //! ADR-0048 step 8), which a generator in `olympus-crypto` emitted — a *second*
 //! implementation that hand-rolled its own containers and could not call the
@@ -27,7 +27,7 @@
 //!     `perform_redaction` in production — is **accepted** by the offline
 //!     verifier with the fold check on; and
 //!   * mutating what the bundle claims to bind makes the verifier **reject with
-//!     the specific reason**. Acceptance alone would pass if `verify_bundle_v5`
+//!     the specific reason**. Acceptance alone would pass if `verify_bundle`
 //!     were replaced by `Ok(())`, so the negative controls are what give the
 //!     positive one meaning.
 
@@ -47,7 +47,7 @@ use olympus_tauri_lib::zk::segment::{
 use olympus_tauri_lib::zk::segment::ooxml_word_text::describe_segments;
 
 use olympus_verifier::redaction::{
-    verify_bundle_v5, Bundle, BundleVersion, PqIssuerSignature, RejectReason, Segment,
+    verify_bundle, Bundle, PqIssuerSignature, RejectReason, Segment,
 };
 
 /// Arbitrary but fixed — the blind secret only has to be the *same* value at
@@ -69,7 +69,6 @@ fn to_verifier_bundle(v5: &V5Bundle, artifact: &[u8]) -> Bundle {
     assert_eq!(value["version"], 5, "the producer mints V5 bundles");
     assert!(value.get("signature_hex").is_none(), "no Ed25519 fallback");
     Bundle {
-        version: BundleVersion::V5,
         original_root: v5.original_root.clone(),
         format: v5.format.clone(),
         segment_count: u64::from(v5.segment_count),
@@ -90,7 +89,6 @@ fn to_verifier_bundle(v5: &V5Bundle, artifact: &[u8]) -> Bundle {
             })
             .collect(),
         nullifier: v5.nullifier.clone(),
-        signature_hex: String::new(),
         slh_dsa: Some(PqIssuerSignature {
             suite: v5.slh_dsa.suite.clone(),
             key_id_hex: v5.slh_dsa.key_id_hex.clone(),
@@ -131,7 +129,7 @@ fn produce_from(
 }
 
 fn verify(bundle: &Bundle) -> Result<(), RejectReason> {
-    verify_bundle_v5(bundle, &[issuer_pin()], true)
+    verify_bundle(bundle, &[issuer_pin()], true)
 }
 
 /// A minimal valid traditional-xref PDF with correct byte offsets.
@@ -354,7 +352,7 @@ fn a_bundle_signed_by_another_key_is_rejected() {
     );
     for pins in [&[][..], &[other][..]] {
         assert_eq!(
-            verify_bundle_v5(&bundle, pins, true),
+            verify_bundle(&bundle, pins, true),
             Err(RejectReason("slh_dsa key_id not pinned"))
         );
     }

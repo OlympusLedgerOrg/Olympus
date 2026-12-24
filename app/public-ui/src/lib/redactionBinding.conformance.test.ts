@@ -1,37 +1,38 @@
 /**
- * Cross-language conformance for the **ADR-0048 V4 redaction bundle** (the
- * in-app offline recipient verifier). V5 has its own suite in
- * `redactionBindingV5.conformance.test.ts`.
+ * Cross-language conformance for the **ADR-0048 redaction commitment and
+ * segment table** (the in-app offline recipient verifier). The signed V5
+ * bundle has its own suite in `redactionBindingV5.conformance.test.ts`.
  *
  * Mirrors the authoritative JS reference `verifiers/javascript/test_redaction.js`
  * in Vitest, driving the SAME shared vectors, which the canonical Rust producer
- * emits: `redaction_formats_v4_vectors.json` (text-line, pdf-object,
- * pdf-xref-stream, ooxml-part), `redaction_textrun_v4_vectors.json`,
- * `xml_word_v4_vectors.json` and the encoder vectors in
- * `redaction_v4_vectors.json`. If ANY side changes (a domain tag, the leaf or
- * fold rule, the table or payload byte layout, a segmenter), the vectors diverge
- * and these assertions fail — that's the point. Drift between desktop, web, and
- * reference auditors would silently invalidate every redaction audit.
+ * emits: the unsigned tables in `redaction_formats_vectors.json` (text-line,
+ * pdf-object, pdf-xref-stream, ooxml-part), `redaction_textrun_vectors.json`,
+ * `xml_word_vectors.json` and `ooxml_word_vectors.json`, and the encoder
+ * vectors in `redaction_v4_vectors.json`. `verifyTable` runs every check but
+ * the signature on them; the V5 suite checks the signatures over the same
+ * tables. If ANY side changes (a domain tag, the leaf or fold rule, the table
+ * byte layout, a segmenter), the vectors diverge and these assertions fail —
+ * that's the point. Drift between desktop, web, and reference auditors would
+ * silently invalidate every redaction audit.
  */
 import { describe, it, expect } from "vitest";
 // Vite `?raw` import — works in vitest and satisfies `tsc -b` via the
 // `vite/client` ambient module types (no node types in tsconfig.app.json).
-import formatsVectorsRaw from "../../../../verifiers/test_vectors/redaction_formats_v4_vectors.json?raw";
-import textrunVectorsRaw from "../../../../verifiers/test_vectors/redaction_textrun_v4_vectors.json?raw";
-import ooxmlWordVectorsRaw from "../../../../verifiers/test_vectors/ooxml_word_v4_vectors.json?raw";
-import xmlWordVectorsRaw from "../../../../verifiers/test_vectors/xml_word_v4_vectors.json?raw";
-import v4VectorsRaw from "../../../../verifiers/test_vectors/redaction_v4_vectors.json?raw";
+import formatsVectorsRaw from "../../../../verifiers/test_vectors/redaction_formats_vectors.json?raw";
+import textrunVectorsRaw from "../../../../verifiers/test_vectors/redaction_textrun_vectors.json?raw";
+import ooxmlWordVectorsRaw from "../../../../verifiers/test_vectors/ooxml_word_vectors.json?raw";
+import xmlWordVectorsRaw from "../../../../verifiers/test_vectors/xml_word_vectors.json?raw";
+import commitmentVectorsRaw from "../../../../verifiers/test_vectors/redaction_v4_vectors.json?raw";
+import v5VectorsRaw from "../../../../verifiers/test_vectors/redaction_v5_bundle_vectors.json?raw";
 
 import {
   BN254_R,
   MAX_REDACTION_SEGMENTS,
-  DOMAIN_TAGS_V4,
-  verifyRedactionBundle,
-  verifyV4,
-  v4RevealedLeaf,
-  v4FoldRoot,
+  DOMAIN_TAGS,
+  verifyTable,
+  revealedLeaf,
+  foldRoot,
   tableHash,
-  signingPayload,
   nullifier,
   validRecipient,
   validHex32,
@@ -45,17 +46,12 @@ import {
   type RedactionBundle,
   type RedactionSegment,
 } from "./redactionBinding";
-import { ed25519 } from "@noble/curves/ed25519.js";
 import { blake3 } from "@noble/hashes/blake3.js";
 
 interface FormatsVectors {
-  version: number;
-  issuer_ed25519_pubkey_hex: string;
   cases: Array<{ name: string; bundle: RedactionBundle }>;
 }
 interface TextrunVectors {
-  version: number;
-  issuer_ed25519_pubkey_hex: string;
   bundle: RedactionBundle;
   none_redacted_bundle: RedactionBundle;
   word_count: number;
@@ -63,14 +59,13 @@ interface TextrunVectors {
 interface XmlWordVectors {
   format: string;
   redacted_token_hex: string;
-  issuer_ed25519_pubkey_hex: string;
   cases: Array<{ name: string; bundle?: RedactionBundle | null }>;
   negatives: {
     tampered_markup_bundle: RedactionBundle;
     skeleton_redacted_bundle: RedactionBundle;
   };
 }
-interface V4SharedBundle {
+interface SharedBundle {
   note: string;
   format: string;
   original_root: string;
@@ -85,12 +80,11 @@ interface V4SharedBundle {
     blinding?: string;
   }>;
   table_hash: string;
-  signing_message_hex: string;
   nullifier: string;
 }
-interface V4Vectors {
+interface CommitmentVectors {
   domains: Record<string, string>;
-  bundles: V4SharedBundle[];
+  bundles: SharedBundle[];
   folds: Array<{ n: number; leaves: string[]; root: string }>;
   count_forgeries: Array<{ note: string; anchored_root: string; leaves: string[] }>;
   openings: Array<{ segment_id: number; bytes_hex: string; blinding: string; leaf: string }>;
@@ -99,13 +93,8 @@ interface V4Vectors {
 const formats: FormatsVectors = JSON.parse(formatsVectorsRaw);
 const td: TextrunVectors = JSON.parse(textrunVectorsRaw);
 const xd: XmlWordVectors = JSON.parse(xmlWordVectorsRaw);
-const v4d: V4Vectors = JSON.parse(v4VectorsRaw);
+const cd: CommitmentVectors = JSON.parse(commitmentVectorsRaw);
 
-const ISSUER = formats.issuer_ed25519_pubkey_hex;
-const ISSUER_PK = hexToBytes(ISSUER);
-// The generator's signing key, for the cases below that must be re-signed
-// after an edit.
-const ISSUER_SK = new Uint8Array(32).fill(0x42);
 const FORMATS = ["text-line", "pdf-object", "pdf-xref-stream", "ooxml-part"] as const;
 
 /** A redaction row as a retired V3 bundle shaped it, to test that it is refused. */
@@ -114,7 +103,7 @@ type LegacyRow = RedactionSegment & { blinding_decimal?: string };
 const clone = (b: RedactionBundle): RedactionBundle =>
   JSON.parse(JSON.stringify(b)) as RedactionBundle;
 
-/** A copy of the producer's bundle for one byte-span format. */
+/** A copy of the producer's table for one byte-span format. */
 function formatBundle(name: string): RedactionBundle {
   const c = formats.cases.find((x) => x.name === name);
   if (!c) throw new Error(`missing ${name} case`);
@@ -140,22 +129,32 @@ function find(hay: Uint8Array, needle: string): number {
 }
 
 /**
- * Re-sign a V4 bundle with `sk` after an edit: recompute the table, payload,
- * Ed25519 signature and nullifier. The leaves and the root are left as they are.
+ * Recompute the nullifier after a test edits a table, so the check under test
+ * is the only one that can fail. The leaves and the root are left as they are.
  */
-function resign(bundle: RedactionBundle, sk: Uint8Array): RedactionBundle {
+function refreshNullifier(bundle: RedactionBundle): RedactionBundle {
   const b = clone(bundle);
   const th = tableHash(b.segments);
-  const payload = signingPayload(b.original_root, b.format, b.segment_count, b.recipient_id, th, 4);
-  b.signature_hex = bytesToHex(ed25519.sign(payload, sk));
   b.nullifier = bytesToHex(nullifier(hexToBytes(b.original_root), th, b.recipient_id));
   return b;
 }
 
-describe("redactionBinding V4: per-format producer bundles", () => {
-  it("pins the issuer key and covers every byte-span format", () => {
-    expect(formats.version).toBe(4);
-    expect(bytesToHex(ed25519.getPublicKey(ISSUER_SK))).toBe(ISSUER);
+/** `verifyTable` over the given artifact bytes, as `{ ok, reason }`. */
+function audit(
+  b: RedactionBundle,
+  artifactBytes: Uint8Array,
+  format: string,
+): { ok: boolean; reason?: string } {
+  try {
+    verifyTable(b, format, { artifactBytes });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+describe("redactionBinding: per-format producer tables", () => {
+  it("covers every byte-span format", () => {
     expect(formats.cases.map((c) => c.name)).toEqual([...FORMATS]);
   });
 
@@ -163,12 +162,12 @@ describe("redactionBinding V4: per-format producer bundles", () => {
     it(`${fmt} verifies end to end`, () => {
       const b = formatBundle(fmt);
       expect(b.format).toBe(fmt);
-      const r = verifyRedactionBundle(b, artifactOf(b), ISSUER, fmt);
+      const r = audit(b, artifactOf(b), fmt);
       expect(r.ok, r.reason).toBe(true);
     });
   }
 
-  it("rejects overwritten redacted bytes under an unchanged signed table", () => {
+  it("rejects overwritten redacted bytes under an unchanged table", () => {
     const b = formatBundle("text-line");
     const artifact = artifactOf(b);
     const redacted = b.segments.find((s) => s.redacted);
@@ -176,25 +175,23 @@ describe("redactionBinding V4: per-format producer bundles", () => {
     const replacement = new TextEncoder().encode("SECRET DATA");
     expect(replacement.length).toBe(redacted!.artifact_length);
     artifact.set(replacement, redacted!.artifact_offset);
-    const r = verifyRedactionBundle(b, artifact, ISSUER, "text-line");
+    const r = audit(b, artifact, "text-line");
     expect(r.ok).toBe(false);
     expect(r.reason).toMatch(/redacted text bytes not destroyed/);
   });
 
   it("rejects empty and non-tiling text artifacts", () => {
     const b = formatBundle("text-line");
-    expect(verifyRedactionBundle(b, new Uint8Array(), ISSUER, "text-line").reason).toMatch(
-      /empty text artifact/,
-    );
+    expect(audit(b, new Uint8Array(), "text-line").reason).toMatch(/empty text artifact/);
 
     const shifted = clone(b);
     shifted.segments[0].artifact_offset = 1;
-    expect(verifyRedactionBundle(shifted, artifactOf(b), ISSUER, "text-line").reason).toMatch(
+    expect(audit(shifted, artifactOf(b), "text-line").reason).toMatch(
       /artifact bytes not fully covered/,
     );
   });
 
-  it("rejects hidden bytes appended after an otherwise valid signed artifact", () => {
+  it("rejects hidden bytes appended after an otherwise valid artifact", () => {
     const expected = {
       "text-line": /artifact bytes not fully covered/,
       "pdf-object": /hidden bytes after pdf EOF/,
@@ -206,7 +203,7 @@ describe("redactionBinding V4: per-format producer bundles", () => {
       const appended = new Uint8Array(artifact.length + 6);
       appended.set(artifact);
       appended.set(new TextEncoder().encode("HIDDEN"), artifact.length);
-      const r = verifyRedactionBundle(b, appended, ISSUER, fmt);
+      const r = audit(b, appended, fmt);
       expect(r.ok, fmt).toBe(false);
       expect(r.reason, fmt).toMatch(expected[fmt]);
     }
@@ -221,18 +218,18 @@ describe("redactionBinding V4: per-format producer bundles", () => {
     for (const whitespace of [0x20, 0x09, 0x0d, 0x0a, 0x0c]) {
       const artifact = original.slice();
       artifact[marker + 1] = whitespace;
-      const result = verifyRedactionBundle(b, artifact, ISSUER, "pdf-object");
+      const result = audit(b, artifact, "pdf-object");
       expect(result.reason ?? "").not.toMatch(/malformed pdf object/);
 
       const afterKeyword = original.slice();
       afterKeyword[marker + "1 0 obj".length] = whitespace;
-      const keywordResult = verifyRedactionBundle(b, afterKeyword, ISSUER, "pdf-object");
+      const keywordResult = audit(b, afterKeyword, "pdf-object");
       expect(keywordResult.reason ?? "").not.toMatch(/malformed pdf object/);
     }
 
     const artifact = original.slice();
     artifact[marker + 1] = 0xa0;
-    const result = verifyRedactionBundle(b, artifact, ISSUER, "pdf-object");
+    const result = audit(b, artifact, "pdf-object");
     expect(result.ok).toBe(false);
     expect(result.reason).toMatch(/malformed pdf object/);
   });
@@ -240,7 +237,7 @@ describe("redactionBinding V4: per-format producer bundles", () => {
   it("rejects hidden bytes after the PDF EOF, a tampered trailer and a wrong ooxml label", () => {
     const pdf = formatBundle("pdf-object");
     pdf.artifact_hex += bytesToHex(new TextEncoder().encode("hidden-after-eof"));
-    expect(() => verifyV4(pdf, ISSUER_PK, pdf.format)).toThrow(/hidden bytes after pdf EOF/);
+    expect(() => verifyTable(pdf, pdf.format)).toThrow(/hidden bytes after pdf EOF/);
 
     const trailer = formatBundle("pdf-object");
     const art = artifactOf(trailer);
@@ -248,13 +245,13 @@ describe("redactionBinding V4: per-format producer bundles", () => {
     expect(root).toBeGreaterThanOrEqual(0);
     art[root + "/Root ".length] ^= 0x01;
     trailer.artifact_hex = bytesToHex(art);
-    expect(() => verifyV4(trailer, ISSUER_PK, trailer.format)).toThrow(
+    expect(() => verifyTable(trailer, trailer.format)).toThrow(
       /non-canonical pdf container|pdf root/,
     );
 
     const ooxml = formatBundle("ooxml-part");
     ooxml.segments[0].label = "word/document.xml";
-    expect(() => verifyV4(ooxml, ISSUER_PK, ooxml.format)).toThrow(/label|signature/);
+    expect(() => verifyTable(ooxml, ooxml.format)).toThrow(/label/);
   });
 
   it("rejects a tampered ooxml central directory and hidden bytes after the EOCD", () => {
@@ -264,22 +261,17 @@ describe("redactionBinding V4: per-format producer bundles", () => {
     expect(at).toBeGreaterThanOrEqual(0);
     art[at + 16] ^= 0x01;
     central.artifact_hex = bytesToHex(art);
-    expect(() => verifyV4(central, ISSUER_PK, central.format)).toThrow(
-      /non-canonical ooxml zip entry/,
-    );
+    expect(() => verifyTable(central, central.format)).toThrow(/non-canonical ooxml zip entry/);
 
     const hidden = formatBundle("ooxml-part");
     hidden.artifact_hex += bytesToHex(new TextEncoder().encode("hidden-after-eocd"));
-    expect(() => verifyV4(hidden, ISSUER_PK, hidden.format)).toThrow(
-      /hidden bytes after ooxml EOCD/,
-    );
+    expect(() => verifyTable(hidden, hidden.format)).toThrow(/hidden bytes after ooxml EOCD/);
   });
 });
 
-describe("redactionBinding V4: structural and canonical-form rejects", () => {
+describe("redactionBinding: structural and canonical-form rejects", () => {
   const stub = (n: number, segments: RedactionSegment[]) =>
     ({
-      version: 4,
       format: "text-line",
       segment_count: n,
       segments,
@@ -289,59 +281,46 @@ describe("redactionBinding V4: structural and canonical-form rejects", () => {
 
   it("N=0, N=1 and over the cap reject on the declared count before allocating leaves", () => {
     const base = formatBundle("text-line");
-    expect(() => verifyV4(stub(0, []), ISSUER_PK, "text-line")).toThrow(/N out of/);
-    expect(() => verifyV4(stub(1, base.segments.slice(0, 1)), ISSUER_PK, "text-line")).toThrow(
+    expect(() => verifyTable(stub(0, []), "text-line")).toThrow(/N out of/);
+    expect(() => verifyTable(stub(1, base.segments.slice(0, 1)), "text-line")).toThrow(/N out of/);
+    expect(() => verifyTable(stub(Number(MAX_REDACTION_SEGMENTS) + 1, []), "text-line")).toThrow(
       /N out of/,
     );
-    expect(() =>
-      verifyV4(stub(Number(MAX_REDACTION_SEGMENTS) + 1, []), ISSUER_PK, "text-line"),
-    ).toThrow(/N out of/);
   });
 
   it("rejects when bundle.format disagrees with the verifier format", () => {
-    // A valid text-line bundle must not verify when audited as pdf-object:
+    // A valid text-line table must not verify when audited as pdf-object:
     // the signed payload + displayed metadata would otherwise diverge.
     const b = formatBundle("text-line");
-    const r = verifyRedactionBundle(b, artifactOf(b), ISSUER, "pdf-object");
+    const r = audit(b, artifactOf(b), "pdf-object");
     expect(r.ok).toBe(false);
     expect(r.reason).toMatch(/format mismatch/);
   });
 
-  it("a flipped partition flag fails, and the stale signature fails over the new table", () => {
-    // The destroyed-bytes check fires first in the full verifier, so check the
-    // signature directly as well.
+  it("a flipped partition flag fails, and the stale nullifier fails over the new table", () => {
+    // The destroyed-bytes check fires first in the full check, so check the
+    // nullifier directly with the fold off as well. (The V5 suite checks that
+    // the stale signature fails too.)
     const b = formatBundle("text-line");
     const s = b.segments.find((seg) => !seg.redacted)!;
     s.redacted = true;
     s.leaf_hex = s.blinding_hex;
     delete s.blinding_hex;
-    expect(() => verifyV4(b, ISSUER_PK, "text-line")).toThrow(
-      /signature invalid|bytes not destroyed/,
-    );
-    const payload = signingPayload(
-      b.original_root,
-      b.format,
-      b.segment_count,
-      b.recipient_id,
-      tableHash(b.segments),
-      4,
-    );
-    expect(ed25519.verify(hexToBytes(b.signature_hex!), payload, ISSUER_PK)).toBe(false);
+    expect(() => verifyTable(b, "text-line")).toThrow(/bytes not destroyed/);
+    expect(() => verifyTable(b, "text-line", { verifyFold: false })).toThrow(/nullifier mismatch/);
   });
 
   it("recipient_id is a canonical decimal below r: r and a leading zero reject, r-1 verifies", () => {
     const base = formatBundle("text-line");
     const atR = clone(base);
     atR.recipient_id = BN254_R.toString();
-    expect(() => verifyV4(resign(atR, ISSUER_SK), ISSUER_PK, "text-line")).toThrow(/recipient_id/);
+    expect(() => verifyTable(refreshNullifier(atR), "text-line")).toThrow(/recipient_id/);
     const belowR = clone(base);
     belowR.recipient_id = (BN254_R - 1n).toString();
-    expect(() => verifyV4(resign(belowR, ISSUER_SK), ISSUER_PK, "text-line")).not.toThrow();
+    expect(() => verifyTable(refreshNullifier(belowR), "text-line")).not.toThrow();
     const leadingZero = clone(base);
     leadingZero.recipient_id = "0" + base.recipient_id;
-    expect(() => verifyV4(resign(leadingZero, ISSUER_SK), ISSUER_PK, "text-line")).toThrow(
-      /recipient_id/,
-    );
+    expect(() => verifyTable(refreshNullifier(leadingZero), "text-line")).toThrow(/recipient_id/);
   });
 
   it("the canonical-form validators do not silently mod-reduce", () => {
@@ -357,9 +336,9 @@ describe("redactionBinding V4: structural and canonical-form rejects", () => {
     const reject = (mutate: (b: RedactionBundle) => void, pattern: RegExp) => {
       const b = formatBundle("text-line");
       mutate(b);
-      expect(() => verifyV4(b, ISSUER_PK, b.format)).toThrow(pattern);
+      expect(() => verifyTable(b, b.format)).toThrow(pattern);
     };
-    it("swapped segments", () => reject((b) => b.segments.reverse(), /ids|signature|segment/));
+    it("swapped segments", () => reject((b) => b.segments.reverse(), /ids|segment/));
     it("duplicate ids", () => reject((b) => (b.segments[1].segment_id = 0), /ids/));
     it("a moved offset", () =>
       reject((b) => (b.segments[0].artifact_offset += 1), /artifact-derived span|fully covered/));
@@ -372,14 +351,13 @@ describe("redactionBinding V4: structural and canonical-form rejects", () => {
         (b) => (b.artifact_hex += bytesToHex(new TextEncoder().encode("hidden\n"))),
         /segment count|covered|span|fold/,
       ));
-    it("a substituted parser", () =>
-      reject((b) => (b.format = "pdf-object"), /pdf|signature|unknown/));
-    it("a replayed signature", () => reject((b) => (b.recipient_id = "42"), /signature|recipient/));
+    it("a substituted parser", () => reject((b) => (b.format = "pdf-object"), /pdf|unknown/));
+    it("a replayed recipient", () => reject((b) => (b.recipient_id = "42"), /nullifier mismatch/));
     it("a truncated bundle", () =>
       reject((b) => {
         b.segments.pop();
         b.segment_count -= 1;
-      }, /N out|segment_count|covered|signature/));
+      }, /N out|segment_count|covered/));
   });
 
   it("rejects non-canonical integer encodings and malformed revealed-content inputs", () => {
@@ -403,7 +381,7 @@ describe("redactionBinding V4: structural and canonical-form rejects", () => {
     expect(Array.from(u64be(0))).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
     expect(Array.from(u64be(0n))).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
 
-    expect(() => v4FoldRoot([new Uint8Array(32)])).toThrow(/N out of/);
+    expect(() => foldRoot([new Uint8Array(32)])).toThrow(/N out of/);
     expect(() => revealedContentBytes("unknown", new Uint8Array(), "")).toThrow(/unknown format/);
     expect(() =>
       revealedContentBytes("pdf-xref-stream", new TextEncoder().encode("obj only"), ""),
@@ -421,11 +399,10 @@ describe("redactionBinding V4: structural and canonical-form rejects", () => {
  * `original_root` and every assertion below fails.
  */
 describe("pdf-textrun conformance", () => {
-  const vk = hexToBytes(td.issuer_ed25519_pubkey_hex);
-  const verifyText = (b: RedactionBundle) => verifyV4(b, vk, "pdf-textrun");
+  const verifyText = (b: RedactionBundle) => verifyTable(b, "pdf-textrun");
 
-  it("is a V4 vector set", () => {
-    expect(td.version).toBe(4);
+  it("is an unsigned table set", () => {
+    expect(td.bundle.version).toBeUndefined();
   });
 
   it("verifies the producer's redacted bundle", () => {
@@ -511,17 +488,16 @@ describe("pdf-textrun conformance", () => {
 });
 
 /**
- * `xml-word` (RFC-0002), against signed bundles generated by the real producer
+ * `xml-word` (RFC-0002), against tables generated by the real producer
  * (`src-tauri/examples/gen_xml_word_vectors.rs`). The tokenizer, span table and
  * skeleton preimage must agree byte-for-byte or the fold will not reach
  * `original_root`.
  */
 describe("xml-word conformance", () => {
-  const vk = hexToBytes(xd.issuer_ed25519_pubkey_hex);
-  const verifyXml = (b: RedactionBundle) => verifyV4(b, vk, "xml-word");
+  const verifyXml = (b: RedactionBundle) => verifyTable(b, "xml-word");
   const signedCases = xd.cases.filter((c) => c.bundle);
 
-  it("pins the format and destruction token and carries at least two signed bundles", () => {
+  it("pins the format and destruction token and carries at least two tables", () => {
     expect(xd.format).toBe("xml-word");
     expect(xd.redacted_token_hex).toBe(bytesToHex(new TextEncoder().encode("REDACTED")));
     expect(signedCases.length).toBeGreaterThanOrEqual(2);
@@ -564,18 +540,16 @@ describe("xml-word conformance", () => {
 });
 
 /**
- * `ooxml-word`, against signed bundles from the real producer
+ * `ooxml-word`, against tables from the real producer
  * (`src-tauri/examples/gen_ooxml_word_vectors.rs`). Each negative names the reason
  * every verifier must give.
  */
 describe("ooxml-word conformance", () => {
   const od = JSON.parse(ooxmlWordVectorsRaw) as {
-    issuer_ed25519_pubkey_hex: string;
     cases: Array<{ name: string; bundle: RedactionBundle }>;
     negatives: Array<{ name: string; reason: string; bundle: RedactionBundle }>;
   };
-  const vk = hexToBytes(od.issuer_ed25519_pubkey_hex);
-  const verifyOffice = (b: RedactionBundle) => verifyV4(b, vk, "ooxml-word");
+  const verifyOffice = (b: RedactionBundle) => verifyTable(b, "ooxml-word");
 
   it("carries two documents and a workbook", () => {
     expect(od.cases.length).toBe(3);
@@ -583,7 +557,7 @@ describe("ooxml-word conformance", () => {
   });
 
   for (const c of od.cases) {
-    it(`verifies the producer-signed bundle: ${c.name}`, () => {
+    it(`verifies the producer table: ${c.name}`, () => {
       expect(() => verifyOffice(c.bundle)).not.toThrow();
     });
   }
@@ -595,45 +569,32 @@ describe("ooxml-word conformance", () => {
   }
 });
 
-describe("redactionBinding V4: shared encoder vectors and mixed versions", () => {
-  const sk = new Uint8Array(32).fill(0x24);
-  const vk = ed25519.getPublicKey(sk);
-  const vkHex = bytesToHex(vk);
-
-  it("pins the V4 domain tags against the shared vectors", () => {
-    for (const k of [
-      "content",
-      "commit",
-      "leaf",
-      "node",
-      "root",
-      "bundle",
-      "table",
-      "nullifier",
-    ] as const) {
-      expect(v4d.domains[k], k).toBe(DOMAIN_TAGS_V4[k]);
+describe("redactionBinding: shared commitment vectors and every format's table", () => {
+  it("pins the commitment and table domain tags against the shared vectors", () => {
+    for (const k of ["content", "commit", "leaf", "node", "root", "table", "nullifier"] as const) {
+      expect(cd.domains[k], k).toBe(DOMAIN_TAGS[k]);
     }
   });
 
-  it("reproduces the shared V4 openings and folds", () => {
-    for (const o of v4d.openings) {
-      const leaf = v4RevealedLeaf(o.segment_id, hexToBytes(o.bytes_hex), hexToBytes(o.blinding));
+  it("reproduces the shared openings and folds", () => {
+    for (const o of cd.openings) {
+      const leaf = revealedLeaf(o.segment_id, hexToBytes(o.bytes_hex), hexToBytes(o.blinding));
       expect(bytesToHex(leaf)).toBe(o.leaf);
     }
-    for (const f of v4d.folds) {
-      expect(bytesToHex(v4FoldRoot(f.leaves.map(hexToBytes)))).toBe(f.root);
+    for (const f of cd.folds) {
+      expect(bytesToHex(foldRoot(f.leaves.map(hexToBytes)))).toBe(f.root);
     }
   });
 
   it("never folds a leaf set for one segment count to another's root (C1-P3-4)", () => {
-    expect(v4d.count_forgeries).toHaveLength(2);
-    for (const f of v4d.count_forgeries) {
-      expect(bytesToHex(v4FoldRoot(f.leaves.map(hexToBytes))), f.note).not.toBe(f.anchored_root);
+    expect(cd.count_forgeries).toHaveLength(2);
+    for (const f of cd.count_forgeries) {
+      expect(bytesToHex(foldRoot(f.leaves.map(hexToBytes))), f.note).not.toBe(f.anchored_root);
     }
   });
 
-  it("reproduces the shared V4 table hash, payload and nullifier", () => {
-    for (const vb of v4d.bundles) {
+  it("reproduces the shared table hash and nullifier", () => {
+    for (const vb of cd.bundles) {
       const segs: RedactionSegment[] = vb.segments.map((r) => ({
         segment_id: r.segment_id,
         redacted: r.redacted,
@@ -644,15 +605,6 @@ describe("redactionBinding V4: shared encoder vectors and mixed versions", () =>
       }));
       const th = tableHash(segs);
       expect(bytesToHex(th), vb.note).toBe(vb.table_hash);
-      const payload = signingPayload(
-        vb.original_root,
-        vb.format,
-        segs.length,
-        vb.recipient_id,
-        th,
-        4,
-      );
-      expect(bytesToHex(payload), vb.note).toBe(vb.signing_message_hex);
       expect(
         bytesToHex(nullifier(hexToBytes(vb.original_root), th, vb.recipient_id)),
         vb.note,
@@ -660,29 +612,43 @@ describe("redactionBinding V4: shared encoder vectors and mixed versions", () =>
     }
   });
 
-  // Every producer bundle, re-signed with another test key, verifies through
-  // the version-aware entry point: the table, payload and nullifier this file
-  // recomputes must match what the verifier checks.
-  const resigned = formats.cases
-    .map((c) => c.bundle)
-    .concat([td.bundle, xd.cases.find((c) => c.bundle)!.bundle!])
-    .map((b) => resign(b, sk));
+  // One producer table per format, in the order the V5 vectors sign them.
+  const od = JSON.parse(ooxmlWordVectorsRaw) as { cases: Array<{ bundle: RedactionBundle }> };
+  const tables = [
+    td.bundle,
+    xd.cases.find((c) => c.bundle)!.bundle!,
+    ...formats.cases.map((c) => c.bundle),
+    od.cases[0].bundle,
+  ];
 
-  describe("every format verifies re-signed through the version-aware entry point", () => {
-    for (const b of resigned) {
+  describe("every format's table verifies", () => {
+    for (const b of tables) {
       it(b.format, () => {
-        const r = verifyRedactionBundle(b, artifactOf(b), vkHex, b.format);
+        const r = audit(b, artifactOf(b), b.format);
         expect(r.ok, r.reason).toBe(true);
       });
     }
   });
 
-  describe("refuses tampering, retired V3 bundles and other versions", () => {
-    const base = () => clone(resigned.find((b) => b.format === "text-line")!);
+  it("each signed V5 case signs exactly the producer's table for its format", () => {
+    const v5 = JSON.parse(v5VectorsRaw) as {
+      cases: Array<{ name: string; bundle: RedactionBundle }>;
+    };
+    expect(v5.cases).toHaveLength(tables.length);
+    v5.cases.forEach((c, i) => {
+      const { version, slh_dsa, ...table } = c.bundle;
+      expect(version, c.name).toBe(5);
+      expect(slh_dsa, c.name).toBeDefined();
+      expect(table, c.name).toEqual(tables[i]);
+    });
+  });
+
+  describe("refuses tampered openings", () => {
+    const base = () => formatBundle("text-line");
     const revealedIdx = (b: RedactionBundle) => b.segments.findIndex((s) => !s.redacted);
     const hiddenIdx = (b: RedactionBundle) => b.segments.findIndex((s) => s.redacted);
     const reject = (b: RedactionBundle, pattern: RegExp) => {
-      const r = verifyRedactionBundle(b, artifactOf(b), vkHex, b.format);
+      const r = audit(b, artifactOf(b), b.format);
       expect(r.ok).toBe(false);
       expect(r.reason).toMatch(pattern);
     };
@@ -697,10 +663,10 @@ describe("redactionBinding V4: shared encoder vectors and mixed versions", () =>
       b.segments[hiddenIdx(b)].leaf_hex = "01".repeat(32);
       reject(b, /fold != original_root/);
     });
-    it("a decimal blinding on a V4 row", () => {
+    it("a retired decimal blinding on a revealed row", () => {
       const b = base();
       (b.segments[revealedIdx(b)] as LegacyRow).blinding_decimal = "1";
-      reject(b, /V4 seg carries blinding_decimal/);
+      reject(b, /revealed seg carries blinding_decimal/);
     });
     it("an uppercase blinding", () => {
       const b = base();
@@ -717,45 +683,10 @@ describe("redactionBinding V4: shared encoder vectors and mixed versions", () =>
       b.segments[hiddenIdx(b)].blinding_hex = "00".repeat(32);
       reject(b, /redacted seg carries blinding/);
     });
-    it("a signature over the V5 payload domain", () => {
-      // V4 table hash, signed under the V5 payload domain: only the domain is
-      // wrong.
-      const b = base();
-      const payload = signingPayload(
-        b.original_root,
-        b.format,
-        b.segment_count,
-        b.recipient_id,
-        tableHash(b.segments),
-        5,
-      );
-      b.signature_hex = bytesToHex(ed25519.sign(payload, sk));
-      reject(b, /Ed25519 signature invalid/);
-    });
-    it("a bundle stating no version, as a retired V3 bundle did", () => {
-      const b = base();
-      delete b.version;
-      reject(b, /unsupported bundle version undefined/);
-    });
-    it("a bundle stating version 3", () => {
-      const b = base();
-      b.version = 3;
-      reject(b, /unsupported bundle version 3/);
-    });
-    it("an unknown version", () => {
-      const b = base();
-      b.version = 6;
-      reject(b, /unsupported bundle version 6/);
-    });
-    it("a bundle stating version 3, passed straight to the V4 verifier", () => {
-      const b = base();
-      b.version = 3;
-      expect(() => verifyV4(b, vk, b.format)).toThrow(/bundle version mismatch/);
-    });
   });
 });
 
-describe("redactionBinding V4: table hash of a large Office bundle", () => {
+describe("redactionBinding: table hash of a large Office bundle", () => {
   // A 25,000-word document with four package parts: 25,004 segments, six
   // table entries each. Spreading ~150,000 entries into one call overflows
   // the stack, which the verifier would report as a failed verification.
@@ -777,7 +708,7 @@ describe("redactionBinding V4: table hash of a large Office bundle", () => {
       } as RedactionSegment);
     }
     const ref = blake3.create();
-    ref.update(enc.encode(DOMAIN_TAGS_V4.table));
+    ref.update(enc.encode(DOMAIN_TAGS.table));
     for (const s of segments) {
       ref.update(u32be(s.segment_id));
       ref.update(new Uint8Array([s.redacted ? 1 : 0]));

@@ -2,8 +2,8 @@
 
 /**
  * Rust-to-browser conformance for the **ADR-0048 step 5 V5 redaction bundle**:
- * V4's commitment, table and nullifier, the payload under the `:V5` domain and
- * an SLH-DSA-SHA2-256s issuer signature in place of Ed25519.
+ * the producer's segment table and nullifier, the payload under the `:V5`
+ * domain and an SLH-DSA-SHA2-256s issuer signature.
  *
  * Drives the shared `redaction_v5_bundle_vectors.json` (written by the Rust
  * producer, also run by `verifiers/javascript/test_redaction.js` and the
@@ -19,11 +19,11 @@ import {
   REDACTION_PQ_SUITE,
   bytesToHex,
   hexToBytes,
+  nullifier,
   redactionPqKeyId,
   signingPayload,
   tableHash,
   verifyRedactionBundle,
-  verifyV4,
   verifyV5,
   type RedactionBundle,
 } from "./redactionBinding";
@@ -76,7 +76,7 @@ describe("redactionBinding V5: ADR-0048 step 5 SLH-DSA conformance", CRYPTO_SUIT
     ]);
   });
 
-  it("reproduces each case's table hash and V5 payload, keeping V4's table", () => {
+  it("reproduces each case's table hash and V5 payload", () => {
     for (const c of v5.cases) {
       const b = c.bundle;
       const th = tableHash(b.segments);
@@ -87,7 +87,6 @@ describe("redactionBinding V5: ADR-0048 step 5 SLH-DSA conformance", CRYPTO_SUIT
         b.segment_count,
         b.recipient_id,
         th,
-        5,
       );
       expect(bytesToHex(payload), c.name).toBe(c.payload_hex);
     }
@@ -103,9 +102,9 @@ describe("redactionBinding V5: ADR-0048 step 5 SLH-DSA conformance", CRYPTO_SUIT
     const c = v5.cases[0];
     const artifact = hexToBytes(c.bundle.artifact_hex);
     expect(
-      verifyRedactionBundle(c.bundle, artifact, "", c.bundle.format, [v5.issuer_public_key_hex]),
+      verifyRedactionBundle(c.bundle, artifact, c.bundle.format, [v5.issuer_public_key_hex]),
     ).toEqual({ ok: true });
-    const unpinned = verifyRedactionBundle(c.bundle, artifact, "", c.bundle.format);
+    const unpinned = verifyRedactionBundle(c.bundle, artifact, c.bundle.format, []);
     expect(unpinned.ok).toBe(false);
     expect(unpinned.reason).toMatch(/slh_dsa key_id not pinned/);
   });
@@ -119,20 +118,24 @@ describe("redactionBinding V5: ADR-0048 step 5 SLH-DSA conformance", CRYPTO_SUIT
     expect(() => verifyV5(base, ["ab".repeat(32)], base.format)).toThrow(/must be 64 bytes/);
   });
 
-  it("keeps V4 and V5 apart", () => {
-    const base = v5.cases[1].bundle;
-    expect(() => verifyV4(base, new Uint8Array(32), base.format)).toThrow(
-      /V5 bundle needs pinned SLH-DSA keys/,
-    );
+  it("refuses every other version, the retired V3 and V4 included", () => {
     expect(() => verifyPinned(mutate((b) => (b.version = 4)))).toThrow(/not a V5 bundle/);
+    const c = v5.cases[1];
+    const artifact = hexToBytes(c.bundle.artifact_hex);
+    for (const version of [undefined, 3, 4, 6]) {
+      const b = mutate((x) => {
+        if (version === undefined) delete x.version;
+        else x.version = version;
+      });
+      const r = verifyRedactionBundle(b, artifact, b.format, [PIN]);
+      expect(r.ok, String(version)).toBe(false);
+      expect(r.reason).toBe("unsupported bundle version " + String(version));
+    }
   });
 
   it("rejects a malformed signature block", () => {
     expect(() => verifyPinned(mutate((b) => delete b.slh_dsa))).toThrow(
       /V5 bundle missing slh_dsa/,
-    );
-    expect(() => verifyPinned(mutate((b) => (b.signature_hex = "00".repeat(64))))).toThrow(
-      /V5 bundle carries an Ed25519 signature_hex/,
     );
     expect(() => verifyPinned(mutate((b) => (b.slh_dsa!.suite = "ed25519")))).toThrow(
       /unsupported slh_dsa suite/,
@@ -160,6 +163,14 @@ describe("redactionBinding V5: ADR-0048 step 5 SLH-DSA conformance", CRYPTO_SUIT
     expect(() => verifyPinned(mutate((b) => (b.nullifier = "0".repeat(64))))).toThrow(
       /nullifier mismatch/,
     );
+    // Re-addressed to another recipient with the nullifier recomputed to match:
+    // only the signature can catch it.
+    const replay = mutate((b) => {
+      b.recipient_id = "99999";
+      const th = tableHash(b.segments);
+      b.nullifier = bytesToHex(nullifier(hexToBytes(b.original_root), th, b.recipient_id));
+    });
+    expect(() => verifyPinned(replay)).toThrow(/SLH-DSA signature invalid/);
     // A flipped flag changes the table hash; the fold catches it first, so
     // check the signature alone with the fold off.
     const flipped = mutate((b) => {

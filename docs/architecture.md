@@ -317,8 +317,8 @@ failed.
 The `redaction_validity` circuit was removed earlier (ADR-0030): redaction
 is a signed Merkle fold, not a SNARK. Current V5 bundles carry an
 SLH-DSA-SHA2-256s signature over a variable-depth BLAKE3 fold of
-per-segment hiding leaves (ADR-0048 steps 5 and 7); Ed25519 appears only
-in historical V4 bundle verification.
+per-segment hiding leaves (ADR-0048 steps 5 and 7). The Ed25519-signed V4
+bundle is retired, and no verifier accepts it.
 
 RISC Zero receipt verification is cross-platform and remains available in the
 native Windows desktop. Local receipt generation is compiled only with the

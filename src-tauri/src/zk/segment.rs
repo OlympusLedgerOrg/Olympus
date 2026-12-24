@@ -1318,7 +1318,7 @@ impl SegmentManifest {
     }
 }
 
-/// The variable-depth commitment fold the V4 redaction bundle proves over
+/// The variable-depth commitment fold the V5 redaction bundle proves over
 /// (ADR-0030 §1 shape, ADR-0048 step 7 hashes).
 ///
 /// Pads the `N` real leaves (already in ascending `segment_id` order) up to

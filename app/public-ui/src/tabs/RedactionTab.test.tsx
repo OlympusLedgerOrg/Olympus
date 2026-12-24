@@ -10,7 +10,7 @@ type RedactionTabProps = ComponentProps<typeof RedactionTab>;
 
 function bundle(overrides: Partial<RedactionBundle> = {}): RedactionBundle {
   return {
-    version: 4,
+    version: 5,
     original_root: "ab".repeat(32),
     format: "text-line",
     segment_count: 2,
@@ -32,7 +32,11 @@ function bundle(overrides: Partial<RedactionBundle> = {}): RedactionBundle {
       },
     ],
     nullifier: "ef".repeat(32),
-    signature_hex: "00".repeat(64),
+    slh_dsa: {
+      suite: "slh-dsa-sha2-256s",
+      key_id_hex: "d9".repeat(32),
+      signature_hex: "00".repeat(29_792),
+    },
     ...overrides,
   };
 }
@@ -93,9 +97,9 @@ describe("<RedactionTab>", () => {
   it("wires the issuer pubkey input", () => {
     const { props } = setup();
     fireEvent.change(screen.getByLabelText("Issuer public key"), {
-      target: { value: "aa".repeat(32) },
+      target: { value: "aa".repeat(64) },
     });
-    expect(props.onIssuerPubkey).toHaveBeenCalledWith("aa".repeat(32));
+    expect(props.onIssuerPubkey).toHaveBeenCalledWith("aa".repeat(64));
   });
 
   it("disables AUDIT_REDACTION until file + bundle + issuer key are all present", () => {
@@ -117,7 +121,7 @@ describe("<RedactionTab>", () => {
       fileHash: "ff".repeat(32),
       bundleName: "b.json",
       parsed: bundle(),
-      issuerPubkeyHex: "aa".repeat(32),
+      issuerPubkeyHex: "aa".repeat(64),
     });
     expect(screen.getByRole("button", { name: /AUDIT_REDACTION/i })).toBeEnabled();
   });
@@ -144,7 +148,7 @@ describe("<RedactionTab>", () => {
       fileHash: "ff".repeat(32),
       bundleName: "b.json",
       parsed: bundle(),
-      issuerPubkeyHex: "aa".repeat(32),
+      issuerPubkeyHex: "aa".repeat(64),
     });
     await userEvent.click(screen.getByRole("button", { name: /AUDIT_REDACTION/i }));
     expect(props.onAudit).toHaveBeenCalled();

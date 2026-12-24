@@ -21,15 +21,17 @@ const mockedHashFile = vi.mocked(hashFile);
 const mockedVerify = vi.mocked(verifyRedactionBundle);
 const mockedIssuerKey = vi.mocked(getRedactionIssuerKey);
 
-const ISSUER = "aa".repeat(32);
+/** A 64-byte SLH-DSA issuer public key, as hex. */
+const ISSUER = "aa".repeat(64);
+const PQ_KEY_ID = "d9".repeat(32);
 
 function makeFile(name = "redacted.txt", content = "data") {
   return new File([content], name, { type: "text/plain" });
 }
 
-function v4Bundle(overrides: Record<string, unknown> = {}) {
+function v5Bundle(overrides: Record<string, unknown> = {}) {
   return {
-    version: 4,
+    version: 5,
     original_root: "ab".repeat(32),
     format: "text-line",
     segment_count: 2,
@@ -51,44 +53,30 @@ function v4Bundle(overrides: Record<string, unknown> = {}) {
       },
     ],
     nullifier: "ef".repeat(32),
-    signature_hex: "00".repeat(64),
-    ...overrides,
-  };
-}
-
-const PQ_KEY_ID = "d9".repeat(32);
-
-/** V5 overrides for `v4Bundle`: an slh_dsa block, no Ed25519 signature. */
-function v5Overrides(): Record<string, unknown> {
-  return {
-    version: 5,
-    signature_hex: undefined,
-    segments: [
-      {
-        segment_id: 0,
-        redacted: false,
-        artifact_offset: 0,
-        artifact_length: 4,
-        blinding_hex: "07".repeat(32),
-      },
-      {
-        segment_id: 1,
-        redacted: true,
-        artifact_offset: 4,
-        artifact_length: 0,
-        leaf_hex: "cd".repeat(32),
-      },
-    ],
     slh_dsa: {
       suite: "slh-dsa-sha2-256s",
       key_id_hex: PQ_KEY_ID,
       signature_hex: "00".repeat(29_792),
     },
+    ...overrides,
+  };
+}
+
+/** This instance's redaction issuer keys: `current` is its signing key. */
+function issuerKeys(current: string | null, pinned: { keyIdHex: string; publicKeyHex: string }[]) {
+  return {
+    ed25519PubkeyHex: "",
+    history: [],
+    slhDsa:
+      current === null
+        ? null
+        : { suite: "slh-dsa-sha2-256s", keyIdHex: "99".repeat(32), publicKeyHex: current },
+    slhDsaTrustedKeys: pinned.map((k) => ({ suite: "slh-dsa-sha2-256s", ...k })),
   };
 }
 
 function makeBundleFile(overrides: Record<string, unknown> = {}, name = "bundle.json") {
-  return new File([JSON.stringify(v4Bundle(overrides))], name, { type: "application/json" });
+  return new File([JSON.stringify(v5Bundle(overrides))], name, { type: "application/json" });
 }
 
 beforeEach(() => {
@@ -122,7 +110,7 @@ describe("useRedactionAudit", () => {
 
   it("auto-fills the issuer key from the instance on mount", async () => {
     mockedIssuerKey.mockReset();
-    mockedIssuerKey.mockResolvedValue({ ed25519PubkeyHex: ISSUER, history: [] });
+    mockedIssuerKey.mockResolvedValue(issuerKeys(ISSUER, []));
     const { result } = renderHook(() => useRedactionAudit());
     await waitFor(() => {
       expect(result.current.issuerPubkeyHex).toBe(ISSUER);
@@ -132,7 +120,7 @@ describe("useRedactionAudit", () => {
 
   it("does not clobber a user-supplied key that arrives before the auto-fill", async () => {
     // Issuer-key fetch resolves with a different value after user input.
-    let resolveIssuerKey: (value: { ed25519PubkeyHex: string; history: [] }) => void;
+    let resolveIssuerKey: (value: ReturnType<typeof issuerKeys>) => void;
     mockedIssuerKey.mockReset();
     mockedIssuerKey.mockReturnValue(
       new Promise((resolve) => {
@@ -141,15 +129,15 @@ describe("useRedactionAudit", () => {
     );
     const { result } = renderHook(() => useRedactionAudit());
     act(() => {
-      result.current.setIssuerPubkey("bb".repeat(32));
+      result.current.setIssuerPubkey("bb".repeat(64));
     });
     // Now resolve the auto-fill with a different issuer key
     act(() => {
-      resolveIssuerKey({ ed25519PubkeyHex: "cc".repeat(32), history: [] });
+      resolveIssuerKey(issuerKeys("cc".repeat(64), []));
     });
     await waitFor(() => {
       // User-supplied value should not be clobbered by the delayed auto-fill
-      expect(result.current.issuerPubkeyHex).toBe("bb".repeat(32));
+      expect(result.current.issuerPubkeyHex).toBe("bb".repeat(64));
       expect(result.current.issuerKeyAutofilled).toBe(false);
     });
   });
@@ -171,17 +159,12 @@ describe("useRedactionAudit", () => {
   });
 
   it("reads the bundle out of a PDF that carries it, and audits the PDF without it", async () => {
-    mockedIssuerKey.mockResolvedValue({
-      ed25519PubkeyHex: ISSUER,
-      history: [],
-      slhDsa: null,
-      slhDsaTrustedKeys: [
-        { suite: "slh-dsa-sha2-256s", keyIdHex: PQ_KEY_ID, publicKeyHex: "ee".repeat(64) },
-      ],
-    });
+    mockedIssuerKey.mockResolvedValue(
+      issuerKeys(ISSUER, [{ keyIdHex: PQ_KEY_ID, publicKeyHex: "ee".repeat(64) }]),
+    );
     const { result } = renderHook(() => useRedactionAudit());
     await waitFor(() => expect(result.current.issuerPubkeyHex).toBe(ISSUER));
-    await act(() => result.current.onFile(carrierFile(v4Bundle(v5Overrides()))));
+    await act(() => result.current.onFile(carrierFile(v5Bundle())));
     expect(result.current.stage).toBe("ready");
     expect(result.current.bundleName).toBe("read from the PDF");
     expect(result.current.issuerPubkeyHex).toBe("ee".repeat(64));
@@ -201,7 +184,7 @@ describe("useRedactionAudit", () => {
     await act(() =>
       result.current.onBundleFile(makeBundleFile({ recipient_id: "7" }, "mine.json")),
     );
-    await act(() => result.current.onFile(carrierFile(v4Bundle(v5Overrides()))));
+    await act(() => result.current.onFile(carrierFile(v5Bundle())));
     expect(result.current.bundleName).toBe("mine.json");
     expect(result.current.parsed?.recipient_id).toBe("7");
   });
@@ -239,13 +222,13 @@ describe("useRedactionAudit", () => {
     expect(result.current.parsed?.format).toBe("xml-word");
   });
 
-  it("rejects a bundle missing the signature", async () => {
+  it("rejects a bundle without an slh_dsa block", async () => {
     const { result } = renderHook(() => useRedactionAudit());
     await act(async () => {
-      await result.current.onBundleFile(makeBundleFile({ signature_hex: undefined }));
+      await result.current.onBundleFile(makeBundleFile({ slh_dsa: undefined }));
     });
     expect(result.current.stage).toBe("error");
-    expect(result.current.error).toMatch(/signature_hex/);
+    expect(result.current.error).toMatch(/slh_dsa/);
   });
 
   it("audit short-circuits when no bundle is loaded", async () => {
@@ -269,7 +252,7 @@ describe("useRedactionAudit", () => {
       await result.current.audit();
     });
     expect(result.current.stage).toBe("error");
-    expect(result.current.error).toMatch(/Ed25519 public key/);
+    expect(result.current.error).toMatch(/SLH-DSA public key/);
     expect(mockedVerify).not.toHaveBeenCalled();
   });
 
@@ -292,32 +275,21 @@ describe("useRedactionAudit", () => {
     expect(mockedVerify).toHaveBeenCalledWith(
       expect.objectContaining({ format: "text-line" }),
       expect.any(Uint8Array),
-      ISSUER,
       "text-line",
-      [],
+      [ISSUER],
     );
   });
 
-  it("passes a V4 bundle's version through to the verifier", async () => {
+  it("rejects a retired V4 bundle", async () => {
     const { result } = renderHook(() => useRedactionAudit());
     await act(async () => {
-      await result.current.onFile(makeFile());
+      await result.current.onBundleFile(
+        makeBundleFile({ version: 4, slh_dsa: undefined, signature_hex: "00".repeat(64) }),
+      );
     });
-    await act(async () => {
-      await result.current.onBundleFile(makeBundleFile({ version: 4 }));
-    });
-    act(() => result.current.setIssuerPubkey(ISSUER));
-    await act(async () => {
-      await result.current.audit();
-    });
-    await waitFor(() => expect(result.current.stage).toBe("done"));
-    expect(mockedVerify).toHaveBeenCalledWith(
-      expect.objectContaining({ version: 4, format: "text-line" }),
-      expect.any(Uint8Array),
-      ISSUER,
-      "text-line",
-      [],
-    );
+    expect(result.current.stage).toBe("error");
+    expect(result.current.error).toMatch(/retired V4 redaction bundle/);
+    expect(result.current.parsed).toBeNull();
   });
 
   it("rejects a retired V3 bundle, which states no version or 3", async () => {
@@ -385,11 +357,12 @@ describe("useRedactionAudit", () => {
       await result.current.onFile(makeFile());
     });
     await act(async () => {
-      await result.current.onBundleFile(makeBundleFile(v5Overrides()));
+      await result.current.onBundleFile(makeBundleFile({ signature_hex: "00".repeat(64) }));
     });
     expect(result.current.error).toBeNull();
     expect(result.current.parsed?.slh_dsa?.key_id_hex).toBe(PQ_KEY_ID);
-    expect(result.current.parsed?.signature_hex).toBeUndefined();
+    // A stray field the bundle carries is not passed on.
+    expect(result.current.parsed).not.toHaveProperty("signature_hex");
     act(() => result.current.setIssuerPubkey(pq));
     await act(async () => {
       await result.current.audit();
@@ -398,91 +371,49 @@ describe("useRedactionAudit", () => {
     expect(mockedVerify).toHaveBeenCalledWith(
       expect.objectContaining({ version: 5, format: "text-line" }),
       expect.any(Uint8Array),
-      pq,
       "text-line",
       [pq],
     );
   });
 
-  it("rejects a V5 bundle without an slh_dsa block", async () => {
-    const { result } = renderHook(() => useRedactionAudit());
-    await act(async () => {
-      await result.current.onBundleFile(makeBundleFile({ ...v5Overrides(), slh_dsa: undefined }));
-    });
-    expect(result.current.stage).toBe("error");
-    expect(result.current.error).toMatch(/slh_dsa/);
-  });
-
-  it("rejects a V5 bundle whose signature_hex is present but not a string", async () => {
-    const { result } = renderHook(() => useRedactionAudit());
-    await act(async () => {
-      await result.current.onBundleFile(makeBundleFile({ ...v5Overrides(), signature_hex: null }));
-    });
-    expect(result.current.stage).toBe("error");
-    expect(result.current.error).toMatch(/signature_hex/);
-    expect(result.current.parsed).toBeNull();
-  });
-
-  it("asks for the SLH-DSA key when a V5 bundle has no key", async () => {
-    const { result } = renderHook(() => useRedactionAudit());
-    await act(async () => {
-      await result.current.onFile(makeFile());
-    });
-    await act(async () => {
-      await result.current.onBundleFile(makeBundleFile(v5Overrides()));
-    });
-    await act(async () => {
-      await result.current.audit();
-    });
-    expect(result.current.error).toMatch(/SLH-DSA public key/);
-    expect(mockedVerify).not.toHaveBeenCalled();
-  });
-
   it("auto-fills the pinned SLH-DSA key a V5 bundle names", async () => {
     const pinned = "12".repeat(64);
     mockedIssuerKey.mockReset();
-    mockedIssuerKey.mockResolvedValue({
-      ed25519PubkeyHex: ISSUER,
-      history: [],
-      slhDsa: {
-        suite: "slh-dsa-sha2-256s",
-        keyIdHex: "99".repeat(32),
-        publicKeyHex: "34".repeat(64),
-      },
-      slhDsaTrustedKeys: [
-        { suite: "slh-dsa-sha2-256s", keyIdHex: PQ_KEY_ID, publicKeyHex: pinned },
-        { suite: "slh-dsa-sha2-256s", keyIdHex: "99".repeat(32), publicKeyHex: "34".repeat(64) },
-      ],
-    });
+    const current = "34".repeat(64);
+    mockedIssuerKey.mockResolvedValue(
+      issuerKeys(current, [
+        { keyIdHex: PQ_KEY_ID, publicKeyHex: pinned },
+        { keyIdHex: "99".repeat(32), publicKeyHex: current },
+      ]),
+    );
     const { result } = renderHook(() => useRedactionAudit());
-    await waitFor(() => expect(result.current.issuerPubkeyHex).toBe(ISSUER));
+    await waitFor(() => expect(result.current.issuerPubkeyHex).toBe(current));
     await act(async () => {
-      await result.current.onBundleFile(makeBundleFile(v5Overrides()));
+      await result.current.onBundleFile(makeBundleFile());
     });
     expect(result.current.issuerPubkeyHex).toBe(pinned);
     expect(result.current.issuerKeyAutofilled).toBe(true);
-    // A V4 bundle loaded next swaps the Ed25519 key back in.
+    // A bundle naming a key this instance does not pin gets its current key,
+    // which the verifier then refuses as not pinned.
+    const other = v5Bundle().slh_dsa;
     await act(async () => {
-      await result.current.onBundleFile(makeBundleFile({ version: 4 }));
+      await result.current.onBundleFile(
+        makeBundleFile({ slh_dsa: { ...other, key_id_hex: "77".repeat(32) } }),
+      );
     });
-    expect(result.current.issuerPubkeyHex).toBe(ISSUER);
+    expect(result.current.issuerPubkeyHex).toBe(current);
   });
 
   it("never replaces a typed key when a V5 bundle loads", async () => {
     mockedIssuerKey.mockReset();
-    mockedIssuerKey.mockResolvedValue({
-      ed25519PubkeyHex: ISSUER,
-      history: [],
-      slhDsa: null,
-      slhDsaTrustedKeys: [
-        { suite: "slh-dsa-sha2-256s", keyIdHex: PQ_KEY_ID, publicKeyHex: "12".repeat(64) },
-      ],
-    });
+    mockedIssuerKey.mockResolvedValue(
+      issuerKeys(ISSUER, [{ keyIdHex: PQ_KEY_ID, publicKeyHex: "12".repeat(64) }]),
+    );
     const { result } = renderHook(() => useRedactionAudit());
     await waitFor(() => expect(result.current.issuerPubkeyHex).toBe(ISSUER));
     act(() => result.current.setIssuerPubkey("56".repeat(64)));
     await act(async () => {
-      await result.current.onBundleFile(makeBundleFile(v5Overrides()));
+      await result.current.onBundleFile(makeBundleFile());
     });
     expect(result.current.issuerPubkeyHex).toBe("56".repeat(64));
     expect(result.current.issuerKeyAutofilled).toBe(false);
