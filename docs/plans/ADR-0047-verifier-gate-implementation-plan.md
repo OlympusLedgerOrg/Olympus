@@ -1,6 +1,7 @@
 # Implementation plan — the ADR-0047 verifier gate
 
-> **Status:** draft — **blocked** until ADR-0047 is accepted. No code here.
+> **Status:** draft. ADR-0047 was accepted on 2026-12-06, so this plan is no
+> longer blocked on it. No code here yet.
 > **Authority:** [ADR-0047](../adr/ADR-0047-post-quantum-requirements-per-artifact-class.md)
 > §4 and §5, and the [gate brief](ADR-0047-verifier-gate-brief.md). Where this
 > plan and those disagree, they win.

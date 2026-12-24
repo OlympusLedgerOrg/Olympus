@@ -303,6 +303,13 @@ pub enum SegmentError {
          picture, an embedded object or macros); hide segment {id} as well"
     )]
     UnsearchablePart { id: u32, label: String },
+    /// The stored character count of an Office file, less the visible text, is the
+    /// length of the hidden text.
+    #[error(
+        "the document properties store how many characters the document has, which \
+         gives away the length of the hidden text; hide segment(s) {ids:?} as well"
+    )]
+    CharacterCount { ids: Vec<u32> },
 }
 
 // ── structural-object guard (PDF) ─────────────────────────────────────────────

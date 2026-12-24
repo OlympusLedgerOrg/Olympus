@@ -46,6 +46,7 @@ const FORMAT_TAGS = new Set([
   "ooxml-part",
   "pdf-textrun",
   "xml-word",
+  "ooxml-word",
 ]);
 
 /**
@@ -85,7 +86,7 @@ export function parseRedactionBundle(raw: unknown): RedactionBundle {
   if (typeof format !== "string" || !FORMAT_TAGS.has(format)) {
     throw new Error(
       "Bundle is missing a valid 'format' tag (one of: pdf-object, " +
-        "pdf-xref-stream, pdf-textrun, text-line, ooxml-part, xml-word).",
+        "pdf-xref-stream, pdf-textrun, text-line, ooxml-part, xml-word, ooxml-word).",
     );
   }
   if (typeof obj.original_root !== "string") {

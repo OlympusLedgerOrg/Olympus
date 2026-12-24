@@ -34,7 +34,19 @@ use super::types::{
 /// the same `cfg`s that gate the match arms below, so the message can never
 /// advertise a format this build does not actually handle.
 fn supported_formats() -> &'static str {
-    #[cfg(all(feature = "textrun-segmenter", feature = "xml-segmenter"))]
+    #[cfg(all(
+        feature = "textrun-segmenter",
+        feature = "xml-segmenter",
+        feature = "ooxml-word-segmenter"
+    ))]
+    {
+        "pdf-object, pdf-xref-stream, pdf-textrun, xml-word, ooxml-word"
+    }
+    #[cfg(all(
+        feature = "textrun-segmenter",
+        feature = "xml-segmenter",
+        not(feature = "ooxml-word-segmenter")
+    ))]
     {
         "pdf-object, pdf-xref-stream, pdf-textrun, xml-word"
     }
@@ -42,7 +54,19 @@ fn supported_formats() -> &'static str {
     {
         "pdf-object, pdf-xref-stream, pdf-textrun"
     }
-    #[cfg(all(not(feature = "textrun-segmenter"), feature = "xml-segmenter"))]
+    #[cfg(all(
+        not(feature = "textrun-segmenter"),
+        feature = "xml-segmenter",
+        feature = "ooxml-word-segmenter"
+    ))]
+    {
+        "pdf-object, pdf-xref-stream, xml-word, ooxml-word"
+    }
+    #[cfg(all(
+        not(feature = "textrun-segmenter"),
+        feature = "xml-segmenter",
+        not(feature = "ooxml-word-segmenter")
+    ))]
     {
         "pdf-object, pdf-xref-stream, xml-word"
     }
@@ -95,7 +119,7 @@ pub(crate) async fn describe_redaction(
     // because its leaf set is a partition of the artifact, not one leaf per
     // object. Each is described through the same extraction its segmenter
     // committed with, so the described set is the committed set. The remaining
-    // formats (text-line, OOXML) have no PDF structure to classify; fail closed
+    // formats (text-line, OOXML parts) have no PDF structure to classify; fail closed
     // with a clear message rather than mislabel.
     // The parse runs on the blocking pool under a concurrency cap (V8 audit P1):
     // it is CPU work on caller-chosen bytes and must never pin a runtime worker.
@@ -143,6 +167,18 @@ pub(crate) async fn describe_redaction(
                             &format!("could not describe segments: {e}"),
                         )
                     })?,
+                ),
+                #[cfg(feature = "ooxml-word-segmenter")]
+                SegmentFormat::OoxmlWord => (
+                    Vec::new(),
+                    crate::zk::segment::ooxml_word_text::describe_segments(&original).map_err(
+                        |e| {
+                            err(
+                                StatusCode::UNPROCESSABLE_ENTITY,
+                                &format!("could not describe segments: {e}"),
+                            )
+                        },
+                    )?,
                 ),
                 _ => {
                     return Err(err(

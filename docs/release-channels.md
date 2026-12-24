@@ -1,8 +1,16 @@
-> **ARCHIVED (2026-12-09).** Shipped 2026-08-15. The plan describes the live
-> `preview` channel and is kept as its design rationale; the Groth16 ceremony it
-> shipped was retired by ADR-0045.
+# `preview` release channel
 
-# Plan (for review): `preview` release channel
+> This began as the plan for the channel and is now its design reference: code
+> comments cite its sections (§D1, §D2, §9). It shipped on 2026-08-15; the
+> Groth16 ceremony it shipped was retired by ADR-0045.
+>
+> Its file, line, function and test citations describe the code as it stood
+> when the channel shipped. Several of those files were deleted or split later
+> (`src-tauri/src/startup.rs` became the `startup/` module; the Groth16
+> ceremony code, `proofs/setup_circuits.sh` and `build-week-demo.yml` were
+> removed), so citations to them are plain text and only resolve in git
+> history from before those changes. The sections that code comments cite
+> (D1, D2, §4, §9, §10) still describe the live channel.
 
 **Status:** Shipped 2026-08-15. All four PRs from §12 landed as
 [#1648](https://github.com/OlympusLedgerOrg/Olympus/pull/1648); the first tag
@@ -22,7 +30,7 @@ it ran self-skips, so the step would report a pass while asserting nothing, and
 **Update 2026-12-08:** `.github/workflows/build-week-demo.yml`, cited below as
 the precedent for this channel's tag validation, prerelease-publish condition
 and `targetCommitish != GITHUB_SHA` refusal, has been removed with the rest of
-the Build Week judge demo (see `docs/archive/build-week-2026/README.md`). The
+the Build Week judge demo (its documents are in git history). The
 patterns it set still live in `tauri-preview.yml`, which is where to read them
 now; the line-numbered citations to that workflow below resolve only in git
 history.
@@ -60,10 +68,10 @@ visible in the filename, the installed app name, and the window title.
 
 ## 1. What I read, and what is actually true
 
-Files read: [`.github/workflows/tauri-release.yml`](../../.github/workflows/tauri-release.yml),
+Files read: [`.github/workflows/tauri-release.yml`](../.github/workflows/tauri-release.yml),
 `.github/actions/zk-ceremony-artifacts/action.yml`,
-[`scripts/release-assets.mjs`](../../scripts/release-assets.mjs),
-[`src-tauri/src/startup.rs`](../../src-tauri/src/startup.rs) (`verify_ceremony_manifests`
+[`scripts/release-assets.mjs`](../scripts/release-assets.mjs),
+`src-tauri/src/startup.rs` (`verify_ceremony_manifests`
 lives here now, not `main.rs`), plus `src-tauri/src/env.rs`, `src-tauri/src/main.rs`,
 `src-tauri/tauri.conf.json`, `proofs/setup_circuits.sh`,
 `.github/workflows/build-week-demo.yml`, `scripts/release-assets.test.mjs`,
@@ -74,26 +82,26 @@ lives here now, not `main.rs`), plus `src-tauri/src/env.rs`, `src-tauri/src/main
 This is not preview-specific. It is equally true of a signed production tag build,
 and it invalidates the acceptance criterion for every channel until it is fixed.
 
-- [`src-tauri/src/env.rs:31`](../../src-tauri/src/env.rs:31) — `is_production()`
+- [`src-tauri/src/env.rs:31`](../src-tauri/src/env.rs:31) — `is_production()`
   fails closed: `OlympusEnv::Unset => true`. Unset, empty, and unrecognised
   `OLYMPUS_ENV` all mean production. This is deliberate and documented
-  ([`docs/quickstart.md:44`](../quickstart.md:44)).
+  ([`docs/quickstart.md:44`](quickstart.md:44)).
 - The desktop binary never sets `OLYMPUS_ENV`. There is no dotenv loader in
   `src-tauri/src`, and `tauri.conf.json` sets no environment.
-- [`src-tauri/src/main.rs:69`](../../src-tauri/src/main.rs:69) calls
+- [`src-tauri/src/main.rs:69`](../src-tauri/src/main.rs:69) calls
   `run_preflight_checks` unconditionally in the Tauri `setup` hook, which calls
   `production_runtime_config_errors()`
-  ([`startup.rs:683`](../../src-tauri/src/startup.rs:683)).
+  (`startup.rs:683`).
 - In production that function requires **all four** of `OLYMPUS_ADMIN_KEY`,
   `OLYMPUS_BJJ_AUTHORITY_KEY`, `OLYMPUS_INGEST_SIGNING_KEY`,
   `OLYMPUS_REDACTION_BLIND_SECRET`
-  ([`startup.rs:18-35`](../../src-tauri/src/startup.rs:18),
-  [`:122-131`](../../src-tauri/src/startup.rs:122)) and `std::process::exit(2)`s if
-  any is missing ([`startup.rs:689-702`](../../src-tauri/src/startup.rs:689)).
+  (`startup.rs:18-35`,
+  `:122-131`) and `std::process::exit(2)`s if
+  any is missing (`startup.rs:689-702`).
 
 The repo's own test asserts exactly this behaviour:
 `prod_runtime_config_missing_env_fails_closed`
-([`startup.rs:1787`](../../src-tauri/src/startup.rs:1787)) — unset `OLYMPUS_ENV`
+(`startup.rs:1787`) — unset `OLYMPUS_ENV`
 must produce the `OLYMPUS_ADMIN_KEY` / `OLYMPUS_BJJ_AUTHORITY_KEY` errors.
 
 **Consequence:** a stranger double-clicks the MSI, the app installs, the process
@@ -109,20 +117,20 @@ This is why the plan contains a Rust change and is not purely a CI change.
 `OLYMPUS_ENV=production` still refuses to start on a dev ceremony:
 
 - `apply_extra_prod_gates` gate A-4
-  ([`startup.rs:541-557`](../../src-tauri/src/startup.rs:541)) pushes a hard
+  (`startup.rs:541-557`) pushes a hard
   reason when `manifest.ceremony_id.starts_with("olympus-dev-")` and `is_prod`.
-- Gate A-2/H-04 ([`startup.rs:459-473`](../../src-tauri/src/startup.rs:459))
+- Gate A-2/H-04 (`startup.rs:459-473`)
   additionally requires `MIN_PROD_CONTRIBUTORS = 3` *authenticated* contributors,
   and treats a missing/malformed `OLYMPUS_CEREMONY_TRUSTED_CONTRIBUTORS_JSON` as a
   hard failure in production.
-- Gate A-3 ([`startup.rs:497-539`](../../src-tauri/src/startup.rs:497)) rejects a
+- Gate A-3 (`startup.rs:497-539`) rejects a
   coordinator pubkey equal to the runtime bootstrap pubkey — which is what a
   single-contributor `setup_circuits.sh` ceremony produces by default.
 - Any hard reason becomes an `Err` in `ManifestCheck`, increments
   `real_failures`, and `exit(2)`s
-  ([`startup.rs:985-993`](../../src-tauri/src/startup.rs:985)).
+  (`startup.rs:985-993`).
 - Existing unit test: `extra_prod_gates_prod_refuses_dev_ceremony_id`
-  ([`startup.rs:1696`](../../src-tauri/src/startup.rs:1696)) — and it asserts
+  (`startup.rs:1696`) — and it asserts
   *why* (`err.contains("A-4")`), not merely that it errored.
 
 **The trap.** A naive acceptance test — "run the preview binary with
@@ -134,8 +142,8 @@ reach bootstrap. See §9.
 
 **Second-order note (out of scope, worth recording):**
 `verify_ceremony_manifests` is called inside `if let Some(br) = bjj_result`
-([`startup.rs:825`](../../src-tauri/src/startup.rs:825),
-[`:943`](../../src-tauri/src/startup.rs:943)). If the database never comes up,
+(`startup.rs:825`,
+`:943`). If the database never comes up,
 `bjj_result` is `None` and the ceremony gate is skipped entirely. Production
 startup with a dead DB therefore does not exercise A-2/A-3/A-4. Not a preview
 problem; flagging it because it shapes how the test in §9 must be written.
@@ -146,15 +154,15 @@ More is already channel-aware than the brief assumes:
 
 | Behaviour | Already non-tag-safe? | Evidence |
 |---|---|---|
-| Dev ceremony generation on dispatch | Yes | [`tauri-release.yml:93-95`](../../.github/workflows/tauri-release.yml:93) |
-| 3-contributor minimum skipped off-tag | Yes | [`:152-166`](../../.github/workflows/tauri-release.yml:152) |
-| Windows cert import | Tag-only, no throw off-tag | [`:363`](../../.github/workflows/tauri-release.yml:363) |
-| macOS `APPLE_*` resolve to `''` off-tag | Yes, documented | [`:456-468`](../../.github/workflows/tauri-release.yml:456) |
-| SBOM generation | Ungated — runs on dispatch | [`:583-598`](../../.github/workflows/tauri-release.yml:583) |
-| `attest-build-provenance` | **Ungated** | [`:702-706`](../../.github/workflows/tauri-release.yml:702) |
-| `attest-sbom` ×2 | **Ungated** | [`:707-717`](../../.github/workflows/tauri-release.yml:707) |
-| `release-assets.mjs stage` | Ungated | [`:600-613`](../../.github/workflows/tauri-release.yml:600) |
-| GitHub release create/upload/verify/publish | Tag-only | [`:622`](../../.github/workflows/tauri-release.yml:622), [`:673`](../../.github/workflows/tauri-release.yml:673), [`:687`](../../.github/workflows/tauri-release.yml:687), [`:719`](../../.github/workflows/tauri-release.yml:719) |
+| Dev ceremony generation on dispatch | Yes | [`tauri-release.yml:93-95`](../.github/workflows/tauri-release.yml:93) |
+| 3-contributor minimum skipped off-tag | Yes | [`:152-166`](../.github/workflows/tauri-release.yml:152) |
+| Windows cert import | Tag-only, no throw off-tag | [`:363`](../.github/workflows/tauri-release.yml:363) |
+| macOS `APPLE_*` resolve to `''` off-tag | Yes, documented | [`:456-468`](../.github/workflows/tauri-release.yml:456) |
+| SBOM generation | Ungated — runs on dispatch | [`:583-598`](../.github/workflows/tauri-release.yml:583) |
+| `attest-build-provenance` | **Ungated** | [`:702-706`](../.github/workflows/tauri-release.yml:702) |
+| `attest-sbom` ×2 | **Ungated** | [`:707-717`](../.github/workflows/tauri-release.yml:707) |
+| `release-assets.mjs stage` | Ungated | [`:600-613`](../.github/workflows/tauri-release.yml:600) |
+| GitHub release create/upload/verify/publish | Tag-only | [`:622`](../.github/workflows/tauri-release.yml:622), [`:673`](../.github/workflows/tauri-release.yml:673), [`:687`](../.github/workflows/tauri-release.yml:687), [`:719`](../.github/workflows/tauri-release.yml:719) |
 
 So constraint 5 (SBOM + attestation on preview) is *already* proven to work off-tag
 — the attestation steps have no `if:` at all. The only genuinely missing piece on
@@ -163,7 +171,7 @@ artifacts instead of a public prerelease. That is precisely the reachability gap
 in the brief.
 
 There is also working prior art for public prerelease publication in this repo:
-[`build-week-demo.yml:143-190`](../../.github/workflows/build-week-demo.yml:143)
+`build-week-demo.yml:143-190`
 already creates a `--prerelease` GitHub release with checksums, and refuses to
 refresh a release whose `targetCommitish` differs from `GITHUB_SHA`. Reuse that
 refusal check.
@@ -200,7 +208,7 @@ will drift. Mitigate three ways:
 
 1. **Do not duplicate the preflight test suite.** `tauri-release.yml`'s
    `preflight` job runs the full workspace/nextest/doctest battery
-   ([`:171-201`](../../.github/workflows/tauri-release.yml:171),
+   ([`:171-201`](../.github/workflows/tauri-release.yml:171),
    `timeout-minutes: 180`). Preview builds do not need it: `ci.yml` already gates
    the same commit. The preview preflight runs only what packaging depends on —
    dev ceremony generation, `verify_ceremony_bundle` **without**
@@ -260,10 +268,14 @@ Semantics (the whole change to `env.rs`):
 | `OLYMPUS_ENV` | `stable` channel | `preview` channel |
 |---|---|---|
 | `production` / `prod` | production | **production** (unchanged) |
-| `development` / `dev` / `test` | development | development |
-| unset / empty / unrecognised / non-UTF-8 | **production** (unchanged) | development |
+| `development` / `dev` | development | development |
+| `test` | test | test |
+| unset / empty / unrecognised / non-UTF-8 | **production** (unchanged) | **preview** |
 
-Only the last row differs, and only for preview binaries. Constraint 3 is
+Only the last row differs, and only for preview binaries. (As shipped, that cell
+was development; `env.rs` now resolves it to a separate `preview` mode, which
+keeps dev key derivation, signed-admin relaxation, unverified Rekor receipts and
+trust fallback production-enforced — see `EnvironmentMode::enforces_production_gates`.) Constraint 3 is
 preserved verbatim: an explicit `OLYMPUS_ENV=production` on a preview binary is
 still production, still hits A-4, still `exit(2)`s. The "fail closed on garbage"
 property is retained for stable builds exactly as written.
@@ -281,7 +293,7 @@ Guards that keep this honest:
 
 Preview installers must self-identify in the filename. `release-assets.mjs`
 derives asset names as `` `${target}--${sourceName}` ``
-([`release-assets.mjs:207`](../../scripts/release-assets.mjs:207)), where
+([`release-assets.mjs:207`](../scripts/release-assets.mjs:207)), where
 `sourceName` comes from Tauri's bundler, which builds it from `productName` and
 `version` in `tauri.conf.json`.
 
@@ -297,9 +309,9 @@ derives asset names as `` `${target}--${sourceName}` ``
 ```
 
 This uses the overlay pattern already proven in this repo for Windows signing
-([`tauri-release.yml:436-448`](../../.github/workflows/tauri-release.yml:436)
+([`tauri-release.yml:436-448`](../.github/workflows/tauri-release.yml:436)
 writes `tauri.windows-signing.conf.json` and
-[`:473`](../../.github/workflows/tauri-release.yml:473) passes it via `--config`),
+[`:473`](../.github/workflows/tauri-release.yml:473) passes it via `--config`),
 so the mechanism is not novel here.
 
 It buys four things at once:
@@ -375,19 +387,19 @@ permissions:
 | **`guard`** (first job) | none | Fails if `startsWith(github.ref, 'refs/tags/v')` — a `v*` tag must never reach this workflow — or if a tag ref is not `preview-v*`. Also resolves and validates the preview tag. Channel *containment* is enforced by `scripts/check-preview-channel.mjs` in `pnpm tooling:check`, not here. |
 | `preview-preflight` → committed-ceremony tripwire | none | §10: fails once the real ceremony lands. Runs **before** `zk-ceremony-artifacts`. |
 | `preview-preflight` → `zk-ceremony-artifacts` | none | Always; this workflow has no other artifact source. |
-| `preview-preflight` → ceremony-id **positive** assertion | none | §5: every manifest's `ceremony_id` **must** start with `olympus-dev-`. Mirror-image of [`tauri-release.yml:130`](../../.github/workflows/tauri-release.yml:130). |
+| `preview-preflight` → ceremony-id **positive** assertion | none | §5: every manifest's `ceremony_id` **must** start with `olympus-dev-`. Mirror-image of [`tauri-release.yml:130`](../.github/workflows/tauri-release.yml:130). |
 | `preview-preflight` → `verify_ceremony_bundle` | none | Run **without** `--minimum-authenticated-contributors`. The flag is production-only by construction. |
 | `build` matrix | none | Same four targets. `OLYMPUS_RELEASE_CHANNEL=preview` and `OLYMPUS_PREVIEW_TAG` in this job's `env:` — **job-scoped, not workflow-scoped**. At workflow level it would also stamp the preflight's test binary, and the preflight runs the tests that assert the *stable* default; they would fail on the channel they exist to protect. |
 | Windows cert import | **omitted entirely** | Not present in the file → cannot throw. Constraint 6 by absence, not by condition. |
 | Windows signature verification | **omitted entirely** | Nothing to verify. |
-| `tauri-action` `APPLE_*` | literal `''` | Same mechanism as [`:456-468`](../../.github/workflows/tauri-release.yml:456); tauri-action skips `security import` on empty and emits an unsigned bundle. |
+| `tauri-action` `APPLE_*` | literal `''` | Same mechanism as [`:456-468`](../.github/workflows/tauri-release.yml:456); tauri-action skips `security import` on empty and emits an unsigned bundle. |
 | `tauri-action` `args` | `--target … --config src-tauri/tauri.preview.conf.json` | D3 overlay. Never the Windows signing overlay. |
 | `provenance` → SBOMs | none | Constraint 5. |
 | `provenance` → `release-assets.mjs stage` | none | Unmodified; §4. |
 | `provenance` → `attest-build-provenance` | none | Constraint 5. |
 | `provenance` → `attest-sbom` ×2 | none | Constraint 5. |
-| `provenance` → publish prerelease | `startsWith(github.ref,'refs/tags/preview-v') \|\| inputs.publish` | Tag push publishes; dispatch publishes only on explicit opt-in, matching [`build-week-demo.yml:145`](../../.github/workflows/build-week-demo.yml:145). |
-| publish step body | — | `gh release create --prerelease --target "$GITHUB_SHA"`, and the `targetCommitish != GITHUB_SHA` refusal from [`build-week-demo.yml:174-178`](../../.github/workflows/build-week-demo.yml:174). |
+| `provenance` → publish prerelease | `startsWith(github.ref,'refs/tags/preview-v') \|\| inputs.publish` | Tag push publishes; dispatch publishes only on explicit opt-in, matching `build-week-demo.yml:145`. |
+| publish step body | — | `gh release create --prerelease --target "$GITHUB_SHA"`, and the `targetCommitish != GITHUB_SHA` refusal from `build-week-demo.yml:174-178`. |
 
 `--prerelease` matters beyond cosmetics: GitHub never promotes a prerelease to
 "Latest release", so `/releases/latest` and every tool that follows it keep
@@ -401,19 +413,19 @@ pointing at nothing (or, later, at the real v1) rather than at a preview.
 
 - `stageReleaseAssets` validates the tag with exactly `if (!tag) throw new
   Error("release tag/ref must not be empty")`
-  ([`:189`](../../scripts/release-assets.mjs:189)). Otherwise it is an opaque
+  ([`:189`](../scripts/release-assets.mjs:189)). Otherwise it is an opaque
   string written into `manifest.releaseTag` and compared on the way back out
-  ([`:269-273`](../../scripts/release-assets.mjs:269)).
-- `TARGETS` ([`:23-52`](../../scripts/release-assets.mjs:23)) is keyed on Rust
+  ([`:269-273`](../scripts/release-assets.mjs:269)).
+- `TARGETS` ([`:23-52`](../scripts/release-assets.mjs:23)) is keyed on Rust
   target triple. Signing state is not part of the contract, and unsigned MSI /
   NSIS / DMG / deb / AppImage / rpm are all still produced, so
   `validateInstallerCoverage`'s "exactly one of each required type" holds.
-- `safeAssetName` ([`:124-139`](../../scripts/release-assets.mjs:124)) rejects
+- `safeAssetName` ([`:124-139`](../scripts/release-assets.mjs:124)) rejects
   path separators and control characters. `Olympus Ledger Preview_0.10.0_x64_en-US.msi`
   contains a space, which is permitted — spaces are already present in today's
   `Olympus Ledger_…` names, so this is not new.
 - `release-assets.test.mjs` binds a fixture tag and asserts a mismatch throws
-  ([`:180-184`](../../scripts/release-assets.test.mjs:180)) — the tag is data, not
+  ([`:180-184`](../scripts/release-assets.test.mjs:180)) — the tag is data, not
   a validated format.
 
 **One thing to add, in the test file only:** a case staging and verifying under a
@@ -431,7 +443,7 @@ need a matching change for no verification gain.
 
 **`.github/actions/zk-ceremony-artifacts` is sufficient unmodified.**
 
-- [`proofs/setup_circuits.sh:590`](../../proofs/setup_circuits.sh:590) —
+- `proofs/setup_circuits.sh:590` —
   `CEREMONY_ID="${OLYMPUS_CEREMONY_ID:-olympus-dev-$(date -u +%Y-%m-%d)}"`. The
   default is already the `olympus-dev-` marker the A-4 gate keys on, so the action
   produces exactly the dev ceremony the preview channel wants, with no argument.
@@ -473,20 +485,20 @@ dominates the variance in §11's timing estimate.
 | Release badge | GitHub amber `Pre-release` | `--prerelease` |
 | Binary stamp | `RELEASE_CHANNEL=preview`, `PREVIEW_TAG=preview-v0.10.0-rc.1` | `build.rs` |
 
-**UI surface.** [`Layout.tsx:19`](../../app/public-ui/src/components/Layout.tsx:19)
+**UI surface.** [`Layout.tsx:19`](../app/public-ui/src/components/Layout.tsx:19)
 already defines `PRE_V1_NOTICE` and renders it at
-[`:191`](../../app/public-ui/src/components/Layout.tsx:191). That is the right
+[`:191`](../app/public-ui/src/components/Layout.tsx:191). That is the right
 home. Add a channel chip beside it, and extend the notice text when the channel is
 `preview`.
 
 Feed it from **one** source: the Rust const, exposed on the existing `/health`
-route ([`server/mod.rs:298`](../../src-tauri/src/server/mod.rs:298)) as
+route ([`server/mod.rs:298`](../src-tauri/src/server/mod.rs:298)) as
 `{"channel": "...", "preview_tag": "...", "commit": "..."}`. Do **not** also bake
 it into the frontend via a Vite define — two sources drift, and only the Rust one
 is bound to the binary that carries the ceremony artifacts.
 
 `/health` is shared with the Tor-facing router
-([`server/mod.rs:371`](../../src-tauri/src/server/mod.rs:371)), whose handler
+([`server/mod.rs:371`](../src-tauri/src/server/mod.rs:371)), whose handler
 comment notes it deliberately returns generic status only. Channel and short
 commit are already-public build metadata, so adding them is fine — but confirm
 against that handler's intent during review rather than assuming.
@@ -503,7 +515,7 @@ Constraint 6 is satisfied structurally: the cert import step does not exist in
 `tauri-preview.yml`, so there is nothing to throw. macOS `APPLE_*` are passed as
 literal `''`, which `tauri-action` already treats as "skip signing" — the
 behaviour is documented in the existing comment at
-[`tauri-release.yml:456-463`](../../.github/workflows/tauri-release.yml:456).
+[`tauri-release.yml:456-463`](../.github/workflows/tauri-release.yml:456).
 
 Draft release body (`.github/preview-release-body.md`, rendered with the tag and
 commit substituted):
@@ -571,9 +583,9 @@ neither alone is sufficient on current macOS: clearing quarantine handles the
 ## 8. README and landing-page copy
 
 Today `README.md` contains **no download link and no install section at all** —
-the word "download" does not appear. [`README.md:71`](../../README.md:71) says
+the word "download" does not appear. [`README.md:71`](../README.md:71) says
 "The desktop app is live", and the landing page's primary CTA
-([`docs/index.html:696`](../index.html:696)) is "Evidence workflow", pointing at
+([`docs/index.html:696`](index.html:696)) is "Evidence workflow", pointing at
 `docs/court-evidence.md`. Neither leads to a binary.
 
 Changes, all copy-only:
@@ -594,7 +606,7 @@ Preview builds are available for Windows, macOS, and Linux:
 > preview build are disposable.
 
 Production builds ship after the multi-party trusted-setup ceremony. See
-[`ROADMAP.md`](docs/ROADMAP.md).
+[`ROADMAP.md`](ROADMAP.md).
 ```
 
 **`README.md:71`** — "The desktop app is live." → "The desktop app is live and
@@ -603,13 +615,13 @@ gated on the ceremony." The current sentence is the one an evaluator acts on, an
 it currently over-promises relative to what is reachable.
 
 **`docs/index.html`** — add a second primary CTA in the hero beside "Evidence
-workflow" ([`:696`](../index.html:696)): `Download preview →`, with a small
+workflow" ([`:696`](index.html:696)): `Download preview →`, with a small
 `Pre-v1 · unsigned · not for production` caption **directly under the button**.
 Per the brief, the pre-v1 status must be stated at the download, not only in the
 README, so the caption is part of the button block, not a footnote.
 
 Also update the "Where to start" block
-([`:984`](../index.html:984)) so the developer path lists the download ahead of
+([`:984`](index.html:984)) so the developer path lists the download ahead of
 build-from-source.
 
 **Deliberately not changing:** the four-claims copy and the comparison table.
@@ -624,13 +636,13 @@ rejected, and a test must be able to fail if the property it names is removed.
 
 **T1 (unit, exists — cite, do not rewrite).**
 `extra_prod_gates_prod_refuses_dev_ceremony_id`
-([`startup.rs:1696`](../../src-tauri/src/startup.rs:1696)). Already asserts
+(`startup.rs:1696`). Already asserts
 `err.contains("A-4")`. Proves A-4 rejects `olympus-dev-*` under `is_prod`.
 
 **T2 (unit, new).** `preview_channel_keeps_explicit_production_production` —
 with the channel const forced to `preview`, `OLYMPUS_ENV=production` still yields
 `is_production() == true`. This is constraint 3 expressed directly. Use the
-existing `with_olympus_env` guard ([`env.rs:80`](../../src-tauri/src/env.rs:80))
+existing `with_olympus_env` guard ([`env.rs:80`](../src-tauri/src/env.rs:80))
 so the env mutation is serialised.
 
 **T3 (unit, new).** `release_channel_defaults_to_stable` — with
@@ -650,7 +662,7 @@ on every runner.
 **T5 (smoke, new).** Launch the packaged preview binary with
 `OLYMPUS_ENV=production` **and four valid production secrets set**, assert exit
 code 2 and that stderr contains the ceremony-manifest FATAL banner from
-[`startup.rs:987`](../../src-tauri/src/startup.rs:987). Without the four secrets
+`startup.rs:987`. Without the four secrets
 this test passes at the §1.1 gate and proves nothing — put that reason in a
 comment next to the fixture so nobody "simplifies" it later.
 
@@ -686,7 +698,7 @@ step of `preview-preflight` reads the **git-tracked** manifests
 ::error::Committed ceremony is no longer a development ceremony
 (document_existence: olympus-mainnet-2026Q4). The preview channel is obsolete —
 cut a v* tag and delete .github/workflows/tauri-preview.yml. See
-docs/archive/preview-release-channel.md §10.
+docs/release-channels.md §10.
 ```
 
 That turns "the ceremony landed" into an immediate, self-explaining CI failure on
@@ -722,7 +734,7 @@ together is the signal that retirement is due, not a regression to patch around.
 
 **Timing: warm ~25–40 minutes, cold 60–90.** The four-target Tauri matrix plus
 `cargo install tauri-cli`
-([`tauri-release.yml:354`](../../.github/workflows/tauri-release.yml:354)) is the
+([`tauri-release.yml:354`](../.github/workflows/tauri-release.yml:354)) is the
 floor. Cold means the first preview run, any `Cargo.lock` change, or a
 ceremony-cache key rotation. Per §11 D3 the 40-minute figure is a target, not a
 requirement, so no optimisation work is scheduled. If it later becomes annoying,

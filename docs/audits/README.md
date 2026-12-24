@@ -22,5 +22,6 @@ when the code changes; a later round supersedes an earlier one.
 | [External audit scope: core](core-external-audit-scope.md) | — | Draft scope brief; no auditor engaged. |
 | [External audit scope: dataset manifests](manifest-external-audit-scope.md) | — | Scope brief; engagement pending. |
 
-Earlier rounds (V1–V5) are frozen: V1–V4 are in [`archive/`](archive/); V5 is at
-`docs/SECURITY_AUDIT_REPORT_V5.md` or, once filed, in `archive/`.
+Earlier rounds are frozen. V5 is in [`archive/`](archive/SECURITY_AUDIT_REPORT_V5.md);
+V1–V4 were removed from the tree and are in git history. Frozen reports are never
+edited, so links inside them to V1–V4 resolve only in git history.

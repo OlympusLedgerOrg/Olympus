@@ -18,6 +18,7 @@ import { describe, it, expect } from "vitest";
 // `vite/client` ambient module types (no node types in tsconfig.app.json).
 import formatsVectorsRaw from "../../../../verifiers/test_vectors/redaction_formats_v4_vectors.json?raw";
 import textrunVectorsRaw from "../../../../verifiers/test_vectors/redaction_textrun_v4_vectors.json?raw";
+import ooxmlWordVectorsRaw from "../../../../verifiers/test_vectors/ooxml_word_v4_vectors.json?raw";
 import xmlWordVectorsRaw from "../../../../verifiers/test_vectors/xml_word_v4_vectors.json?raw";
 import v4VectorsRaw from "../../../../verifiers/test_vectors/redaction_v4_vectors.json?raw";
 
@@ -45,6 +46,7 @@ import {
   type RedactionSegment,
 } from "./redactionBinding";
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { blake3 } from "@noble/hashes/blake3.js";
 
 interface FormatsVectors {
   version: number;
@@ -404,13 +406,6 @@ describe("redactionBinding V4: structural and canonical-form rejects", () => {
     expect(() => v4FoldRoot([new Uint8Array(32)])).toThrow(/N out of/);
     expect(() => revealedContentBytes("unknown", new Uint8Array(), "")).toThrow(/unknown format/);
     expect(() =>
-      verifyV4(
-        { version: 4, format: "ooxml-word" } as RedactionBundle,
-        new Uint8Array(32),
-        "ooxml-word",
-      ),
-    ).toThrow("ooxml-word is not supported by this verifier");
-    expect(() =>
       revealedContentBytes("pdf-xref-stream", new TextEncoder().encode("obj only"), ""),
     ).toThrow(/framing not found/);
   });
@@ -566,6 +561,38 @@ describe("xml-word conformance", () => {
       /xml-word skeleton leaf marked redacted/,
     );
   });
+});
+
+/**
+ * `ooxml-word`, against signed bundles from the real producer
+ * (`src-tauri/examples/gen_ooxml_word_vectors.rs`). Each negative names the reason
+ * every verifier must give.
+ */
+describe("ooxml-word conformance", () => {
+  const od = JSON.parse(ooxmlWordVectorsRaw) as {
+    issuer_ed25519_pubkey_hex: string;
+    cases: Array<{ name: string; bundle: RedactionBundle }>;
+    negatives: Array<{ name: string; reason: string; bundle: RedactionBundle }>;
+  };
+  const vk = hexToBytes(od.issuer_ed25519_pubkey_hex);
+  const verifyOffice = (b: RedactionBundle) => verifyV4(b, vk, "ooxml-word");
+
+  it("carries two documents and a workbook", () => {
+    expect(od.cases.length).toBe(3);
+    expect(od.negatives.length).toBe(7);
+  });
+
+  for (const c of od.cases) {
+    it(`verifies the producer-signed bundle: ${c.name}`, () => {
+      expect(() => verifyOffice(c.bundle)).not.toThrow();
+    });
+  }
+
+  for (const n of od.negatives) {
+    it(`rejects ${n.name}`, () => {
+      expect(() => verifyOffice(n.bundle)).toThrow(n.reason);
+    });
+  }
 });
 
 describe("redactionBinding V4: shared encoder vectors and mixed versions", () => {
@@ -725,5 +752,41 @@ describe("redactionBinding V4: shared encoder vectors and mixed versions", () =>
       b.version = 3;
       expect(() => verifyV4(b, vk, b.format)).toThrow(/bundle version mismatch/);
     });
+  });
+});
+
+describe("redactionBinding V4: table hash of a large Office bundle", () => {
+  // A 25,000-word document with four package parts: 25,004 segments, six
+  // table entries each. Spreading ~150,000 entries into one call overflows
+  // the stack, which the verifier would report as a failed verification.
+  it("hashes 25,004 segments to the same digest as hashing each field in turn", () => {
+    const enc = new TextEncoder();
+    const lpBytes = (b: Uint8Array) => [u32be(b.length), b];
+    const segments: RedactionSegment[] = [];
+    for (let i = 0; i < 25_004; i++) {
+      const redacted = i % 7 === 0;
+      const hex = (i % 256).toString(16).padStart(2, "0").repeat(32);
+      segments.push({
+        segment_id: i,
+        redacted,
+        artifact_offset: i * 6,
+        artifact_length: 5,
+        label: i < 4 ? `word/part${i}.xml` : "w",
+        leaf_hex: redacted ? hex : undefined,
+        blinding_hex: redacted ? undefined : hex,
+      } as RedactionSegment);
+    }
+    const ref = blake3.create();
+    ref.update(enc.encode(DOMAIN_TAGS_V4.table));
+    for (const s of segments) {
+      ref.update(u32be(s.segment_id));
+      ref.update(new Uint8Array([s.redacted ? 1 : 0]));
+      ref.update(u64be(s.artifact_offset));
+      ref.update(u64be(s.artifact_length));
+      for (const b of lpBytes(enc.encode(s.label ?? ""))) ref.update(b);
+      const value = s.redacted ? s.leaf_hex : s.blinding_hex;
+      for (const b of lpBytes(enc.encode(value ?? ""))) ref.update(b);
+    }
+    expect(bytesToHex(tableHash(segments))).toBe(bytesToHex(ref.digest()));
   });
 });
