@@ -464,6 +464,21 @@ mod tests {
                 "{}",
                 segment.segment_id
             );
+            // One changed byte of a revealed word or part misses its leaf.
+            let mut altered = content;
+            altered[0] ^= 1;
+            let leaf = BLIND.leaf(
+                SegmentFormat::OoxmlWord,
+                content_hash.as_bytes(),
+                segment.segment_id,
+                &altered,
+            );
+            assert_ne!(
+                hex::encode(leaf),
+                segment.leaf_hex,
+                "{}",
+                segment.segment_id
+            );
         }
         assert!(!artifact.windows(5).any(|bytes| bytes == b"Smith"));
     }
