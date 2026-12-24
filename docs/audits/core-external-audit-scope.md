@@ -148,9 +148,8 @@ if a document or the UI claims otherwise.
 
 For the Olympus maintainer:
 
-- [ ] **Refresh the threat model.** It still describes an Ed25519 signature on each checkpoint
-      anchor, says the persistence challenge is not built, and names functions that no longer exist.
-      Until this is done, treat the code and accepted ADRs as authoritative.
+- [ ] Re-check the [threat model](../threat-model.md) against the tagged commit. It was last checked
+      on 2026-12-24.
 - [ ] Choose and tag a commit, and stop format changes in tier 1 until the audit ends.
 - [ ] Settle the three Proposed ADRs above.
 - [ ] List every open finding from earlier reviews. Share unpublished ones privately.
