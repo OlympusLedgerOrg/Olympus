@@ -217,6 +217,7 @@ export default function HomePage() {
                 fileHook.droppedFile &&
                 fileHook.commitStage !== "done" && (
                   <CommitPrompt
+                    file={fileHook.droppedFile}
                     apiKey={fileHook.apiKey}
                     setApiKey={fileHook.setApiKey}
                     commitStage={fileHook.commitStage}

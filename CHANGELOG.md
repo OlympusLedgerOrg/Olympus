@@ -6,6 +6,11 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Added
 
+- **Notice for password-protected PDFs.** Adding an encrypted PDF on the
+  commit page or the verify screen now says, before it is recorded, that it
+  can be recorded and verified but not redacted, and that redacting it means
+  adding an unlocked copy as a new record. Olympus does not ask for the
+  password, and what it accepts is unchanged.
 - **SLH-DSA-only signature envelope suite (ADR-0048 step 5).** The
   ADR-0035 envelope v3 gains `slh-dsa-sha2-256s`: one hedged
   SLH-DSA-SHA2-256s leg over the v3 message, signed with
@@ -195,7 +200,7 @@ All notable changes to the Olympus protocol are documented in this file.
     relationship. Wires the previously-dead-code `RedactionStagingTable`
     (in-memory, 15-minute TTL, already present for a prior PR) to HTTP.
   - `POST /redaction/commit` — re-validates the staging entry against the
-    *live* manifest (drift, expiry, warning-digest, blocking severity) and
+    _live_ manifest (drift, expiry, warning-digest, blocking severity) and
     produces the redacted artifact + V3 bundle via the same
     `perform_redaction` core `POST /redaction/redact` uses, so both paths
     are byte-identical for the same selection.
@@ -387,7 +392,7 @@ All notable changes to the Olympus protocol are documented in this file.
   verifier parameters digest moved with it (`ece5e9b8…` → `f57f355f…`). RISC
   Zero binds that digest into verification, so a receipt proven under 3.0.x
   fails with `receipt was produced for a version of the verifier with
-  parameters digest ece5e9b8…; expected f57f355f…` and its holder has to
+parameters digest ece5e9b8…; expected f57f355f…` and its holder has to
   re-prove from retained source bytes. Olympus persists neither the source nor
   the receipt (`canonicalizationReceipt` is a request payload,
   `src-tauri/src/api/zk/mod.rs`), so there is no data migration and no stored
