@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Conformance gate for the root `test_vectors/proofs/end_to_end.json`
+//! Conformance gate for `verifiers/test_vectors/end_to_end.json`
 //! golden file, a **legacy** pipeline vector published with no CI consumer, so
 //! nothing failed if it drifted from the implementations it claims to pin.
 //!
@@ -13,14 +13,14 @@
 //! current implementation** — they are frozen by the whole-file pin below, not
 //! re-derived. Regenerating the file is a deliberate act: update the pin.
 //!
-//! `test_vectors/federation_event_v1.json` used to be checked here too, with
+//! `verifiers/test_vectors/federation_event_v1.json` used to be checked here too, with
 //! this crate's Baby Jubjub EdDSA verifier. That verifier was retired in
 //! ADR-0048 step 8; the vector stays pinned by `olympus-crypto`'s own test
 //! until the Baby Jubjub crate goes.
 
 use olympus_verifier::{compute_blake3, merkle_leaf_hash, verify_merkle_proof, MerkleProof};
 
-const END_TO_END_PATH: &str = "../../test_vectors/proofs/end_to_end.json";
+const END_TO_END_PATH: &str = "../test_vectors/end_to_end.json";
 
 /// BLAKE3 of the committed `end_to_end.json` bytes. The `record_hash` and
 /// `ledger` fields inside are retired-Python legacy values that cannot be

@@ -99,7 +99,7 @@ identical outputs against these vectors:
 | JavaScript | `verifiers/javascript/test_conformance.js`   |
 
 A legacy end-to-end pipeline vector (canonicalization -> binary Merkle ->
-ledger -> proof) is published in `test_vectors/proofs/end_to_end.json` for
+ledger -> proof) is published in `verifiers/test_vectors/end_to_end.json` for
 older consumers. New ledger inclusion work should prefer the SMT/snapshot
 fixtures in `verifiers/test_vectors/vectors.json`.
 
