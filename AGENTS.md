@@ -110,9 +110,10 @@ members, and seven other Cargo workspaces that need `--manifest-path`
 
 **Two names that mislead.** Redaction is not a SNARK (ADR-0030): a V5 bundle is
 an SLH-DSA-SHA2-256s signature over a variable-depth BLAKE3 fold of hiding leaves
-(ADR-0048 steps 5 and 7; Baby Jubjub, Pedersen and Poseidon are gone), zero-filled in
-place by format-specific `Segmenter`s (`zk/segment/`) so non-redacted units stay
-byte-identical. The canonicalization composite is
+(ADR-0048 steps 5 and 7; Baby Jubjub, Pedersen and Poseidon are gone). Format-specific
+`Segmenter`s (`zk/segment/`) rebuild the file with each hidden unit replaced by a
+fixed-size token or an empty value (ADR-0034, never a same-length fill), and the
+units that stay visible keep their committed bytes. The canonicalization composite is
 `canonicalization_receipt_inclusion` (ADR-0045 step 5): a RISC Zero receipt plus
 BLAKE3 SMT membership under a signed shard root, with no SNARK. The
 `unified_canonicalization_inclusion_root*` identifiers are retired stems that

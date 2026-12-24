@@ -103,6 +103,10 @@ changes. This is a producer-only output change.
   visible (one token per hidden unit). Fixed-width hides *size*, not *existence*.
   Hiding existence/count is a different primitive (e.g. dropping units and
   re-folding) and is out of scope.
+- **Layout around a hidden word (added 2026-12-24).** The token hides the size of the
+  bytes it replaces. In the word formats added later, the bytes around a word are kept,
+  and they can still give its length away: PDF coordinates above all. See
+  [threat model T4b](../threat-model.md#t4b--what-a-hidden-word-can-still-give-away).
 - **Content hiding unchanged.** Redacted plaintext is overwritten/removed at the
   byte source; the existing "redacted plaintext must be ABSENT from the artifact"
   tests still hold. The redacted leaf stays a hiding Pedersen→Poseidon commitment.
