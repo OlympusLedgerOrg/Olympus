@@ -97,6 +97,7 @@ See [adr/README.md](adr/README.md) for the full index.
 ### Operational guides
 
 - **[Federation Runbook](federation.md)** — Multi-node setup, Tor hidden services, audit status
+- **[Incident response](incident-response.md)** — Leaked keys, bad releases, compromised dependencies or accounts
 - **[SBT Deployment](sbt-deployment.md)** — Native Soulbound Tokens, issuance, verification
 - **[Governance](governance.md)** — Decision-making, roles, security response
 
