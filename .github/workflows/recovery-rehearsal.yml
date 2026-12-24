@@ -3,8 +3,13 @@
 name: Isolated recovery rehearsal
 on:
   workflow_dispatch:
-  push:
-    branches: [rehearsal/backup-restore-dec19]
+  schedule:
+    - cron: "23 5 * * 1"
+  pull_request:
+    paths:
+      - scripts/recovery/isolated-drill.py
+      - scripts/recovery/verify-record.cjs
+      - .github/workflows/recovery-rehearsal.yml
 permissions:
   contents: read
 jobs:
