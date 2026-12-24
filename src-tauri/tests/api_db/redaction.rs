@@ -812,6 +812,36 @@ async fn redacting_a_page_word_hides_only_that_word() {
         serde_json::from_value(issued["bundle"].clone()).unwrap();
     assert_eq!(bundle.version, 5);
     assert_eq!(bundle.format, "pdf-textrun");
+    assert_eq!(issued["proofEmbedded"], false);
+
+    // On request the same artifact comes back carrying the bundle it returned.
+    let embedded = common::post_json_with_key(
+        &h.client,
+        &common::url(h, "/redaction/redact"),
+        &h.api_key,
+        &json!({
+            "original_base64": original_base64,
+            "redacted_obj_ids": [secret_id],
+            "recipient_id": "1",
+            "embed_proof": true,
+        }),
+    )
+    .await;
+    assert_eq!(embedded.status(), 200);
+    let embedded: Value = embedded.json().await.unwrap();
+    assert_eq!(embedded["proofEmbedded"], true);
+    let embedded_bundle: olympus_tauri_lib::api::redaction::bundle_v5::V5Bundle =
+        serde_json::from_value(embedded["bundle"].clone()).unwrap();
+    assert_eq!(
+        STANDARD
+            .decode(embedded["redactedBase64"].as_str().unwrap())
+            .unwrap(),
+        olympus_tauri_lib::api::redaction::embedded::embed_in_pdf(
+            &artifact,
+            &serde_json::to_vec(&embedded_bundle).unwrap(),
+        )
+        .unwrap()
+    );
     let segments = &bundle.segments;
 
     let text = String::from_utf8_lossy(&artifact);

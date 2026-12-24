@@ -97,7 +97,7 @@ export function describeVerdict(
     basis: "no record with this hash",
     headline: `This ${subject} is not in this ledger`,
     meaning:
-      "No record here has this exact hash. That does not show the file was changed: it may never have been committed, or may be in another ledger.",
+      "No record here has this exact hash. That does not show the file was changed: it may never have been committed, or may be in another ledger. A redacted copy has a different hash from its original: if the proof is not inside it, check it with its bundle under Audit a redaction.",
   };
 }
 

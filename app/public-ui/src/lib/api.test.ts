@@ -181,6 +181,7 @@ describe("POST wrappers", () => {
       original_base64: "Ym9keQ==",
       redacted_obj_ids: redactedObjIds,
       recipient_id: "1",
+      embed_proof: true,
     });
   });
 
@@ -214,6 +215,7 @@ describe("POST wrappers", () => {
       original_base64: "Zm9v",
       redacted_obj_ids: [5],
       recipient_id: "1",
+      embed_proof: true,
     });
   });
 

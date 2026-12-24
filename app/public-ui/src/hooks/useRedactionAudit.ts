@@ -22,6 +22,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { hashFile } from "../lib/blake3";
+import { endsWithProof, splitEmbeddedProof } from "../lib/embeddedProof";
 import { getRedactionIssuerKey, type RedactionIssuerKeyResponse } from "../lib/api";
 import {
   verifyRedactionBundle,
@@ -53,7 +54,7 @@ const FORMAT_TAGS = new Set([
  * `verifyRedactionBundle`; this only rejects obviously-malformed JSON early so
  * the operator gets a clear message before the audit runs.
  */
-function parseRedactionBundle(raw: unknown): RedactionBundle {
+export function parseRedactionBundle(raw: unknown): RedactionBundle {
   if (!raw || typeof raw !== "object") {
     throw new Error("Bundle must be a JSON object.");
   }
@@ -209,6 +210,8 @@ export function useRedactionAudit() {
   // Keep the dropped File handle so audit() can re-read its bytes without
   // holding ~MB of ArrayBuffer in component state.
   const fileRef = useRef<File | null>(null);
+  // Whether `parsedRef` came out of the selected PDF rather than a bundle file.
+  const bundleFromFileRef = useRef(false);
   const issuerKeyRef = useRef<string>("");
   // The `/redaction/issuer-key` response, and whether the field still holds a
   // value auto-filled from it (so loading a V5 bundle can swap in its key).
@@ -262,6 +265,7 @@ export function useRedactionAudit() {
     parsedRef.current = null;
     bundleErrorRef.current = null;
     fileRef.current = null;
+    bundleFromFileRef.current = false;
     issuerKeyRef.current = "";
     issuerAutofilledRef.current = false;
     fileReqId.current += 1;
@@ -270,94 +274,120 @@ export function useRedactionAudit() {
     setState(INITIAL);
   }, []);
 
-  const onFile = useCallback(async (file: File) => {
-    fileRef.current = file;
-    auditReqId.current += 1;
-    const myReq = ++fileReqId.current;
+  /** Take `parsed` as the loaded bundle and re-pick the auto-filled key for it. */
+  const loadBundle = useCallback((parsed: RedactionBundle) => {
+    parsedRef.current = parsed;
+    // Re-pick the auto-filled key for this bundle's version (and, for V5,
+    // its key ID). A key the auditor typed is never replaced.
+    const r = issuerResponseRef.current;
+    const refill =
+      r && (issuerAutofilledRef.current || issuerKeyRef.current.trim().length === 0)
+        ? autofillKey(r, parsed)
+        : null;
+    // An empty refill (a V5 bundle, but this instance has no SLH-DSA key)
+    // clears the field rather than leave an Ed25519 key in it.
+    if (refill !== null) {
+      issuerKeyRef.current = refill;
+      issuerAutofilledRef.current = refill.length > 0;
+    }
     setState((prev) => ({
       ...prev,
-      stage: "hashing",
-      fileName: file.name,
-      fileHash: null,
-      fileProgress: 0,
-      // A new file must not carry a stale verdict.
-      verified: null,
-      verifyReason: null,
-      error: bundleErrorRef.current,
+      parsed,
+      ...(refill !== null
+        ? { issuerPubkeyHex: refill, issuerKeyAutofilled: refill.length > 0 }
+        : {}),
+      stage: resolveStage(prev.fileHash, parsed, "idle"),
     }));
-    try {
-      const hash = await hashFile(file, (pct) => {
-        if (fileReqId.current === myReq) {
-          setState((prev) => ({ ...prev, fileProgress: pct }));
-        }
-      });
-      if (fileReqId.current !== myReq) return;
-      setState((prev) => ({
-        ...prev,
-        fileHash: hash,
-        fileProgress: 100,
-        stage: resolveStage(hash, parsedRef.current, "idle"),
-      }));
-    } catch (e) {
-      if (fileReqId.current !== myReq) return;
-      setState((prev) => ({
-        ...prev,
-        stage: "error",
-        error: e instanceof Error ? e.message : String(e),
-      }));
-    }
   }, []);
 
-  const onBundleFile = useCallback(async (file: File) => {
-    parsedRef.current = null;
-    bundleErrorRef.current = null;
-    auditReqId.current += 1;
-    const myReq = ++bundleReqId.current;
-    setState((prev) => ({
-      ...prev,
-      bundleName: file.name,
-      parsed: null,
-      verified: null,
-      verifyReason: null,
-      error: null,
-    }));
-    try {
-      const text = await file.text();
-      if (bundleReqId.current !== myReq) return;
-      const parsed = parseRedactionBundle(JSON.parse(text));
-      parsedRef.current = parsed;
-      // Re-pick the auto-filled key for this bundle's version (and, for V5,
-      // its key ID). A key the auditor typed is never replaced.
-      const r = issuerResponseRef.current;
-      const refill =
-        r && (issuerAutofilledRef.current || issuerKeyRef.current.trim().length === 0)
-          ? autofillKey(r, parsed)
-          : null;
-      // An empty refill (a V5 bundle, but this instance has no SLH-DSA key)
-      // clears the field rather than leave an Ed25519 key in it.
-      if (refill !== null) {
-        issuerKeyRef.current = refill;
-        issuerAutofilledRef.current = refill.length > 0;
+  const onFile = useCallback(
+    async (file: File) => {
+      fileRef.current = file;
+      // A bundle read out of the previous PDF belongs to that PDF.
+      const dropBundle = bundleFromFileRef.current;
+      if (dropBundle) {
+        bundleFromFileRef.current = false;
+        parsedRef.current = null;
       }
+      auditReqId.current += 1;
+      const myReq = ++fileReqId.current;
       setState((prev) => ({
         ...prev,
-        parsed,
-        ...(refill !== null
-          ? { issuerPubkeyHex: refill, issuerKeyAutofilled: refill.length > 0 }
-          : {}),
-        stage: resolveStage(prev.fileHash, parsed, "idle"),
+        stage: "hashing",
+        fileName: file.name,
+        fileHash: null,
+        fileProgress: 0,
+        ...(dropBundle ? { parsed: null, bundleName: null } : {}),
+        // A new file must not carry a stale verdict.
+        verified: null,
+        verifyReason: null,
+        error: bundleErrorRef.current,
       }));
-    } catch (e) {
-      if (bundleReqId.current !== myReq) return;
-      const message = e instanceof Error ? e.message : String(e);
-      bundleErrorRef.current = message;
+      try {
+        const hash = await hashFile(file, (pct) => {
+          if (fileReqId.current === myReq) {
+            setState((prev) => ({ ...prev, fileProgress: pct }));
+          }
+        });
+        if (fileReqId.current !== myReq) return;
+        setState((prev) => ({
+          ...prev,
+          fileHash: hash,
+          fileProgress: 100,
+          stage: resolveStage(hash, parsedRef.current, "idle"),
+        }));
+        // The PDF may carry its own bundle. One the auditor picked takes precedence.
+        if (parsedRef.current || bundleErrorRef.current || !(await endsWithProof(file))) return;
+        const proof = splitEmbeddedProof(new Uint8Array(await file.arrayBuffer()));
+        if (fileReqId.current !== myReq || parsedRef.current || bundleErrorRef.current) return;
+        if (!proof) return;
+        loadBundle(parseRedactionBundle(proof.bundle));
+        bundleFromFileRef.current = true;
+        setState((prev) => ({ ...prev, bundleName: "read from the PDF" }));
+      } catch (e) {
+        if (fileReqId.current !== myReq) return;
+        setState((prev) => ({
+          ...prev,
+          stage: "error",
+          error: e instanceof Error ? e.message : String(e),
+        }));
+      }
+    },
+    [loadBundle],
+  );
+
+  const onBundleFile = useCallback(
+    async (file: File) => {
+      parsedRef.current = null;
+      bundleFromFileRef.current = false;
+      bundleErrorRef.current = null;
+      auditReqId.current += 1;
+      const myReq = ++bundleReqId.current;
       setState((prev) => ({
         ...prev,
-        stage: "error",
-        error: message,
+        bundleName: file.name,
+        parsed: null,
+        verified: null,
+        verifyReason: null,
+        error: null,
       }));
-    }
-  }, []);
+      try {
+        const text = await file.text();
+        if (bundleReqId.current !== myReq) return;
+        loadBundle(parseRedactionBundle(JSON.parse(text)));
+      } catch (e) {
+        if (bundleReqId.current !== myReq) return;
+        const message = e instanceof Error ? e.message : String(e);
+        bundleErrorRef.current = message;
+        setState((prev) => ({
+          ...prev,
+          stage: "error",
+          error: message,
+        }));
+      }
+    },
+    [loadBundle],
+  );
 
   const setIssuerPubkey = useCallback((hex: string) => {
     issuerKeyRef.current = hex;
@@ -408,7 +438,9 @@ export function useRedactionAudit() {
       verifyReason: null,
     }));
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
+      const whole = new Uint8Array(await file.arrayBuffer());
+      // The bundle binds the artifact alone, so set aside a proof the PDF carries.
+      const bytes = splitEmbeddedProof(whole)?.artifact ?? whole;
       // Bail if the inputs changed while we were reading the file bytes.
       if (auditReqId.current !== myReq) return;
       // A V5 bundle verifies only under the SLH-DSA key in the field: the

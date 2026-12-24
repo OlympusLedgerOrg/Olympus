@@ -431,6 +431,27 @@ some re-emit formats use placeholders until the artifact is produced):
   filename_len + extra_field_len`) and the payload length in the canonical Stored
   ZIP, computed by the producer so the verifier never parses a ZIP header.
 
+### 3a. Carrying the bundle inside a redacted PDF (amendment, 2026-12-24)
+
+`POST /redaction/redact` with `"embed_proof": true` returns a redacted PDF with
+its bundle appended (`api::redaction::embedded`), and `proofEmbedded: true`. The
+desktop app always asks for it; the bundle stays available as a separate file.
+Other formats come back unchanged with `proofEmbedded: false`.
+
+The bundle, its signature and every hash are unchanged. The artifact comes first,
+byte for byte, then the bundle JSON as base64 in PDF comments, then a repeat of
+the artifact's own `startxref`, so a PDF reader opens the same document. To check
+such a file, split it, then verify the bundle over the artifact as in §3. The
+splitter must rebuild the file from the two parts and refuse any difference:
+otherwise bytes the bundle does not cover could sit between them. The appended
+part is not signed by itself and is no reason to trust the key it names.
+
+Embedding discloses nothing beyond the bundle, but whoever gets the PDF now gets
+the bundle too, including `recipient_id` and the blindings of revealed segments.
+Re-saving the PDF in another program drops or breaks the proof. The app reads
+these files on Verify and on Audit a redaction. The Rust and JavaScript offline
+verifiers do not split them yet: they need the bundle and the bare artifact.
+
 ### 4. Drop `redaction_validity`; keep the shared power-20 PTAU
 
 Removing `redaction_validity` is a **compile-gated, atomic** edit — `verify.rs`

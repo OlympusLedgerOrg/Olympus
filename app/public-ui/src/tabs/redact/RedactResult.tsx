@@ -135,9 +135,11 @@ export function RedactResult({
           lineHeight: 1.5,
         }}
       >
-        Share the redacted artifact and V5 bundle with the recipient. Give them the SLH-DSA issuer
-        public key through a separate trusted channel so they can pin it and verify offline in the
-        REDACTION tab.
+        {result.proofEmbedded
+          ? "The proof is inside the redacted PDF, so it can be shared and checked on its own: drop it on Verify. Saving the bundle is optional here; the standalone verifiers need it, and the PDF without its proof."
+          : "Share the redacted file together with its bundle, and check them together under Audit a redaction. Verify alone will not find this copy."}{" "}
+        Give the recipient the SLH-DSA issuer public key through a separate trusted channel, so they
+        can check it against a key they trust.
       </p>
 
       <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.7rem", flexWrap: "wrap" }}>

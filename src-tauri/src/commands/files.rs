@@ -428,6 +428,7 @@ pub(crate) async fn redact_by_path(
             "original_root": original_root,
             "redacted_obj_ids": redacted_obj_ids,
             "recipient_id": recipient_id,
+            "embed_proof": true,
         }))
         .send()
         .await
@@ -531,7 +532,15 @@ pub(crate) async fn redact_by_path(
         .get("bundle")
         .cloned()
         .unwrap_or(serde_json::Value::Null);
-    Ok(serde_json::json!({ "bundle": bundle, "savedPath": saved_path }))
+    let proof_embedded = json_resp
+        .get("proofEmbedded")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    Ok(serde_json::json!({
+        "bundle": bundle,
+        "savedPath": saved_path,
+        "proofEmbedded": proof_embedded,
+    }))
 }
 
 /// Open a native save dialog and write `content` (UTF-8 text) to the chosen

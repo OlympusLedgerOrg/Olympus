@@ -433,6 +433,8 @@ export interface RedactDocumentResponse {
   redactedBase64: string;
   /** The ADR-0048 V5 signed-Merkle bundle bound to the redacted artifact. */
   bundle: RedactionBundle;
+  /** Whether the redacted file also carries `bundle` inside it (PDFs only). */
+  proofEmbedded: boolean;
 }
 
 /**
@@ -470,6 +472,7 @@ export function redactDocument(
       ...(originalRoot?.trim() ? { original_root: originalRoot.trim() } : {}),
       redacted_obj_ids: redactedObjIds,
       recipient_id: recipientId,
+      embed_proof: true,
     }),
     cache: "no-store",
   });
