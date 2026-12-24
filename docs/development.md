@@ -105,7 +105,7 @@ for the authoritative list. Common overrides:
 | `OLYMPUS_DATABASE_MIGRATION_URL` | Use the distinct maintenance role on the same external database; it hands its exclusive lifecycle lock to a shared migration-session hold, which closes only after the runtime pool has its own shared-lock keeper. Required in production. |
 | `OLYMPUS_DEV_ALLOW_SINGLE_DATABASE_URL=true` | Explicitly reuse `DATABASE_URL` for migrations during local development/CI. Refused in production. |
 | `PGOPTIONS` | Must be unset for external PostgreSQL; URL `options` / `options[...]` are also rejected. |
-| `OLYMPUS_ANCHOR_RFC3161_URL` / `_REKOR_URL` / `_OTS_CALENDARS` | Enable external anchoring backends |
+| `OLYMPUS_ANCHOR_RFC3161_URL` / `_OTS_CALENDARS` | Enable external anchoring backends (`_REKOR_URL` is ignored: Rekor submission is disabled) |
 
 ## Working with migrations
 

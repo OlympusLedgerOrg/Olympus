@@ -141,6 +141,50 @@ pub(super) fn require_bitcoin_after(
     find_bitcoin(&tree, required_ancestor, false)?.ok_or(OtsParseError::MissingBitcoinAttestation)
 }
 
+/// Every Bitcoin attestation in a receipt, at least one, in receipt order.
+/// Like the offline verifier, refuses the receipt if any of them is malformed.
+pub(super) fn bitcoin_attestations(
+    receipt: &[u8],
+    initial_msg: &[u8],
+) -> Result<Vec<BitcoinAttestation>, OtsParseError> {
+    let tree = parse_tree(receipt, initial_msg)?;
+    let mut found = Vec::new();
+    collect_bitcoin(&tree, &mut found)?;
+    if found.is_empty() {
+        return Err(OtsParseError::MissingBitcoinAttestation);
+    }
+    Ok(found)
+}
+
+fn collect_bitcoin(
+    node: &Timestamp,
+    found: &mut Vec<BitcoinAttestation>,
+) -> Result<(), OtsParseError> {
+    for item in &node.items {
+        match item {
+            Item::Attestation { tag, payload } if *tag == BITCOIN_TAG => {
+                found.push(bitcoin_attestation(&node.msg, payload)?);
+            }
+            Item::Attestation { .. } => {}
+            Item::Operation { child, .. } => collect_bitcoin(child, found)?,
+        }
+    }
+    Ok(())
+}
+
+fn bitcoin_attestation(msg: &[u8], payload: &[u8]) -> Result<BitcoinAttestation, OtsParseError> {
+    let merkle_root = msg.try_into().map_err(|_| OtsParseError::Malformed {
+        detail: format!(
+            "Bitcoin attestation message is {} bytes, expected 32",
+            msg.len()
+        ),
+    })?;
+    Ok(BitcoinAttestation {
+        block_height: parse_bitcoin_height(payload)?,
+        merkle_root,
+    })
+}
+
 /// Merge a calendar response into the original pending receipt and serialize a
 /// complete Timestamp body rooted at `original_hash`.
 pub(super) fn merge_calendar_upgrade(
@@ -376,20 +420,7 @@ fn find_bitcoin(
     for item in &node.items {
         if let Item::Attestation { tag, payload } = item {
             if *tag == BITCOIN_TAG && reached {
-                let merkle_root: [u8; 32] =
-                    node.msg
-                        .as_slice()
-                        .try_into()
-                        .map_err(|_| OtsParseError::Malformed {
-                            detail: format!(
-                                "Bitcoin attestation message is {} bytes, expected 32",
-                                node.msg.len()
-                            ),
-                        })?;
-                return Ok(Some(BitcoinAttestation {
-                    block_height: parse_bitcoin_height(payload)?,
-                    merkle_root,
-                }));
+                return bitcoin_attestation(&node.msg, payload).map(Some);
             }
         }
     }
@@ -798,6 +829,35 @@ mod tests {
                 "{url} must be refused"
             );
         }
+    }
+
+    #[test]
+    fn every_bitcoin_attestation_is_read() {
+        // Two branches from the digest, each ending in its own attestation.
+        let mut receipt = vec![0xff];
+        receipt.extend_from_slice(&bitcoin_upgrade(850_001));
+        receipt.extend_from_slice(&[0xf0, 1, b'x']);
+        receipt.extend_from_slice(&bitcoin_upgrade(850_000));
+        let digest = [7u8; 32];
+        let root = |msg: &[u8]| -> [u8; 32] { Sha256::digest(msg).into() };
+        let found = bitcoin_attestations(&receipt, &digest).unwrap();
+        assert_eq!(
+            found,
+            [
+                BitcoinAttestation {
+                    block_height: 850_001,
+                    merkle_root: root(&digest),
+                },
+                BitcoinAttestation {
+                    block_height: 850_000,
+                    merkle_root: root(&[&digest[..], b"x"].concat()),
+                },
+            ]
+        );
+        assert!(matches!(
+            bitcoin_attestations(&pending("https://x.test", b"n"), &digest),
+            Err(OtsParseError::MissingBitcoinAttestation)
+        ));
     }
 
     #[test]

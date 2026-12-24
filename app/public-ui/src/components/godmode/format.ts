@@ -5,6 +5,8 @@ export const count = (n: number) => n.toLocaleString("en-US");
 
 export const plural = (n: number, one: string) => `${count(n)} ${n === 1 ? one : `${one}s`}`;
 
+export const hostOf = (target: string) => (URL.canParse(target) ? new URL(target).host : target);
+
 const two = (n: number) => n.toString().padStart(2, "0");
 
 /** `12d 04:31:07`; days only once there is one. */

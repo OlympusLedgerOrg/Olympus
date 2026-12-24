@@ -58,7 +58,7 @@ These are built and live in the repository, but are not part of the default demo
 
 - **Zero-knowledge proofs.** Groth16 is retired (ADR-0045): no Circom circuit and no ceremony artifact is tracked in the repository. The five retired identifiers — `non_existence`, `document_existence`, and the three `unified_*` circuits — answer `410 Gone`, and the `federation_quorum` circuit is deleted outright, its explicit signature set being the only quorum attestation. Record existence is the record's path in the shard's depth-32 BLAKE3 snapshot tree under a checkpoint signed with SLH-DSA-SHA2-256s, verified offline against a pinned checkpoint key. Canonicalization is proven by a RISC Zero receipt — a fixed guest image that runs the shared Rust canonicalizer — composed with a plain BLAKE3 SMT membership proof under a shard root that a format-3 checkpoint signed, served as `canonicalization_receipt_inclusion` through the scope-gated `/zk/verify` route (local proving runs through `/zk/prove`, which is not exposed remotely and needs supported Linux tooling). Anchored absence is a plain BLAKE3 non-membership proof against a signed shard root. A redaction bundle is verified by checking its SLH-DSA-SHA2-256s signature over the BLAKE3 fold of its hiding leaves, in the Rust and JavaScript verifiers.
 - **Multi-operator federation over Tor.** Hidden-service transport, peer trust management, checkpoint gossip, and equivocation detection are implemented in-tree **behind the opt-in `federation` cargo feature** (`--features federation`). It is **off in the default build**, and when enabled it depends on the live Tor network.
-- **External anchoring.** RFC 3161 (accredited timestamping authorities), Sigstore Rekor (public transparency log), and Bitcoin via OpenTimestamps are implemented and wired into the server, giving outside parties verification paths that do not require trusting the Olympus operators. Live-network validation against real TSAs, Rekor, and OTS calendars is part of the pilot work, not yet a demonstrated end-to-end claim.
+- **External anchoring.** RFC 3161 (accredited timestamping authorities) and Bitcoin via OpenTimestamps are implemented and wired into the server, giving outside parties verification paths that do not require trusting the Olympus operators. Each is optional and configured by the operator. Submission to the Sigstore Rekor transparency log is disabled. Live-network validation against real TSAs and OTS calendars is part of the pilot work, not yet a demonstrated end-to-end claim.
 
 ## Why It Is Different
 
@@ -85,7 +85,7 @@ The same machinery lets institutions publish cryptographic receipts that citizen
 ## Funding Would Unlock
 
 - third-party cryptographic / security review
-- live-network anchoring validation against real TSAs, Rekor, and OTS calendars
+- live-network anchoring validation against real TSAs and OTS calendars
 - hardened proof bundle format and verifier tooling
 - a hosted pilot deployment for a real public-records or document-integrity workflow
 - public documentation and sample packages for non-technical reviewers

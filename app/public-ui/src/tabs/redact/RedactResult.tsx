@@ -81,6 +81,11 @@ export function RedactResult({
         )}
       </div>
 
+      <p className="mt-2 text-xs">
+        This proof-bound export removes selected committed units. Other visible copies, metadata, or
+        embedded content may remain. Use a separate sharing copy for additional sanitization.
+      </p>
+
       {/* Revealed segments + their published blindings */}
       {(() => {
         const revealed = result.bundle.segments.filter((s) => !s.redacted);
