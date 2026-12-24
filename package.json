@@ -32,7 +32,6 @@
     "merge-group-scope:test": "node --test scripts/check-merge-group-scope.test.mjs",
     "dependabot-workflows:test": "node --test scripts/dependabot-workflows.test.mjs",
     "qwen-local:test": "node --test tools/qwen-local/ask.test.mjs",
-    "ctx-meter:test": "node --test tools/ctx-meter/meter.test.mjs",
     "serena:test": "node --test tools/serena/test/mcp-launcher.test.mjs tools/serena/test/scout-profile.test.mjs",
     "serena:ignores:check": "node tools/serena/bin/sync-ignores.mjs --check",
     "serena:ignores:test": "node --test tools/serena/test/sync-ignores.test.mjs",

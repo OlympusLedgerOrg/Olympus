@@ -195,7 +195,6 @@ scripts/firewall-peer-mac.sh
 scripts/firewall-peer-windows.ps1
 scripts/install-hooks.sh
 scripts/perf_baseline.sh
-scripts/setup-wsl.sh
 scripts/verify-release.ps1
 scripts/verify-release.sh
 src-tauri/build.rs
