@@ -24,7 +24,6 @@ import {
   modelFor,
   normalizeRepoPath,
 } from "./policy.mjs";
-import { rewriteIgnoredPaths } from "../serena/bin/sync-ignores.mjs";
 
 const fixtureDirs = [];
 /** Write a throwaway JSON file for the lifetime of the run. */
@@ -302,9 +301,8 @@ describe("decideTask", () => {
 });
 
 describe("the crypto boundary has one source of truth", () => {
-  // `crypto-paths.json` is read by this policy and written into Serena's
-  // ignored_paths by tools/serena/bin/sync-ignores.mjs. One list, two
-  // consumers; a path added there is denied here without a second edit.
+  // `crypto-paths.json` is the one list this policy reads; a path added there
+  // is denied here without a second edit.
   const crypto = loadCryptoPaths();
 
   for (const denied of crypto.paths) {
@@ -388,48 +386,5 @@ describe("the crypto boundary has one source of truth", () => {
     assert.doesNotThrow(() =>
       assertPathsAllowed(["crates/olympus-crypto/src/lib.rs"], "qa", loaded),
     );
-  });
-});
-
-describe("serialise the shared list into Serena's project file", () => {
-  // `sync-ignores.mjs` is the writer half of the single source. These pin the
-  // parts that broke on the first attempt: the anchor failed on CRLF files and
-  // a rewrite had to leave every unrelated line untouched.
-  const sample = [
-    "project_name: demo",
-    "read_only: true",
-    "ignored_paths:",
-    '  - "old/"',
-    "",
-    "fixed_tools:",
-    "  - find_symbol",
-    "",
-  ].join("\n");
-
-  it("replaces the block and keeps the rest byte-for-byte", () => {
-    const { updated, changed } = rewriteIgnoredPaths(sample, ["a/", "b.rs"]);
-    assert.equal(changed, true);
-    assert.match(updated, /ignored_paths:\n  - "a\/"\n  - "b\.rs"\n\nfixed_tools:/);
-    assert.match(updated, /^read_only: true$/m);
-    assert.match(updated, /  - find_symbol/);
-  });
-
-  it("is idempotent, so --check can trust it", () => {
-    const once = rewriteIgnoredPaths(sample, ["a/"]).updated;
-    const twice = rewriteIgnoredPaths(once, ["a/"]);
-    assert.equal(twice.changed, false);
-    assert.equal(twice.updated, once);
-  });
-
-  it("handles a CRLF file without touching the line endings", () => {
-    const crlf = sample.replace(/\n/g, "\r\n");
-    const { updated, changed } = rewriteIgnoredPaths(crlf, ["a/"]);
-    assert.equal(changed, true);
-    assert.ok(updated.includes('\r\n  - "a/"\r\n'));
-    assert.ok(!updated.replace(/\r\n/g, "").includes("\n"), "no bare LF may remain");
-  });
-
-  it("refuses a file with no ignored_paths block", () => {
-    assert.throws(() => rewriteIgnoredPaths("read_only: true\n", ["a/"]), /no top-level/);
   });
 });
