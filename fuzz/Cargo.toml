@@ -30,7 +30,7 @@ ooxml-word-segmenter = [ "xml-segmenter" ]
 libfuzzer-sys = { version = "0.4", features = [ "arbitrary-derive" ] }
 arbitrary = { version = "1", features = [ "derive" ] }
 olympus-crypto = { path = "../crates/olympus-crypto", features = [
-  # fuzz_canonicalize_bytes.
+  # fuzz_canonicalize_bytes and the canon_oracle example.
   "canonical",
   "smt",
   "signature-envelope",
