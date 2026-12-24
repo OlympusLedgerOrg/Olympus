@@ -3,6 +3,9 @@
 > This began as the plan for the channel and is now its design reference: code
 > comments cite its sections (§D1, §D2, §9). It shipped on 2026-08-15; the
 > Groth16 ceremony it shipped was retired by ADR-0045.
+>
+> Paths written as plain code text below name files that were deleted after this
+> plan shipped; they resolve in git history at commit `a8e50bb`.
 
 **Status:** Shipped 2026-08-15. All four PRs from §12 landed as
 [#1648](https://github.com/OlympusLedgerOrg/Olympus/pull/1648); the first tag
@@ -63,7 +66,7 @@ visible in the filename, the installed app name, and the window title.
 Files read: [`.github/workflows/tauri-release.yml`](../.github/workflows/tauri-release.yml),
 `.github/actions/zk-ceremony-artifacts/action.yml`,
 [`scripts/release-assets.mjs`](../scripts/release-assets.mjs),
-[`src-tauri/src/startup.rs`](../src-tauri/src/startup.rs) (`verify_ceremony_manifests`
+[`src-tauri/src/startup.rs`](../src-tauri/src/startup/) (`verify_ceremony_manifests`
 lives here now, not `main.rs`), plus `src-tauri/src/env.rs`, `src-tauri/src/main.rs`,
 `src-tauri/tauri.conf.json`, `proofs/setup_circuits.sh`,
 `.github/workflows/build-week-demo.yml`, `scripts/release-assets.test.mjs`,
@@ -83,17 +86,17 @@ and it invalidates the acceptance criterion for every channel until it is fixed.
 - [`src-tauri/src/main.rs:69`](../src-tauri/src/main.rs:69) calls
   `run_preflight_checks` unconditionally in the Tauri `setup` hook, which calls
   `production_runtime_config_errors()`
-  ([`startup.rs:683`](../src-tauri/src/startup.rs:683)).
+  ([`startup.rs:683`](../src-tauri/src/startup/)).
 - In production that function requires **all four** of `OLYMPUS_ADMIN_KEY`,
   `OLYMPUS_BJJ_AUTHORITY_KEY`, `OLYMPUS_INGEST_SIGNING_KEY`,
   `OLYMPUS_REDACTION_BLIND_SECRET`
-  ([`startup.rs:18-35`](../src-tauri/src/startup.rs:18),
-  [`:122-131`](../src-tauri/src/startup.rs:122)) and `std::process::exit(2)`s if
-  any is missing ([`startup.rs:689-702`](../src-tauri/src/startup.rs:689)).
+  ([`startup.rs:18-35`](../src-tauri/src/startup/),
+  [`:122-131`](../src-tauri/src/startup/)) and `std::process::exit(2)`s if
+  any is missing ([`startup.rs:689-702`](../src-tauri/src/startup/)).
 
 The repo's own test asserts exactly this behaviour:
 `prod_runtime_config_missing_env_fails_closed`
-([`startup.rs:1787`](../src-tauri/src/startup.rs:1787)) — unset `OLYMPUS_ENV`
+([`startup.rs:1787`](../src-tauri/src/startup/)) — unset `OLYMPUS_ENV`
 must produce the `OLYMPUS_ADMIN_KEY` / `OLYMPUS_BJJ_AUTHORITY_KEY` errors.
 
 **Consequence:** a stranger double-clicks the MSI, the app installs, the process
@@ -109,20 +112,20 @@ This is why the plan contains a Rust change and is not purely a CI change.
 `OLYMPUS_ENV=production` still refuses to start on a dev ceremony:
 
 - `apply_extra_prod_gates` gate A-4
-  ([`startup.rs:541-557`](../src-tauri/src/startup.rs:541)) pushes a hard
+  ([`startup.rs:541-557`](../src-tauri/src/startup/)) pushes a hard
   reason when `manifest.ceremony_id.starts_with("olympus-dev-")` and `is_prod`.
-- Gate A-2/H-04 ([`startup.rs:459-473`](../src-tauri/src/startup.rs:459))
+- Gate A-2/H-04 ([`startup.rs:459-473`](../src-tauri/src/startup/))
   additionally requires `MIN_PROD_CONTRIBUTORS = 3` *authenticated* contributors,
   and treats a missing/malformed `OLYMPUS_CEREMONY_TRUSTED_CONTRIBUTORS_JSON` as a
   hard failure in production.
-- Gate A-3 ([`startup.rs:497-539`](../src-tauri/src/startup.rs:497)) rejects a
+- Gate A-3 ([`startup.rs:497-539`](../src-tauri/src/startup/)) rejects a
   coordinator pubkey equal to the runtime bootstrap pubkey — which is what a
   single-contributor `setup_circuits.sh` ceremony produces by default.
 - Any hard reason becomes an `Err` in `ManifestCheck`, increments
   `real_failures`, and `exit(2)`s
-  ([`startup.rs:985-993`](../src-tauri/src/startup.rs:985)).
+  ([`startup.rs:985-993`](../src-tauri/src/startup/)).
 - Existing unit test: `extra_prod_gates_prod_refuses_dev_ceremony_id`
-  ([`startup.rs:1696`](../src-tauri/src/startup.rs:1696)) — and it asserts
+  ([`startup.rs:1696`](../src-tauri/src/startup/)) — and it asserts
   *why* (`err.contains("A-4")`), not merely that it errored.
 
 **The trap.** A naive acceptance test — "run the preview binary with
@@ -134,8 +137,8 @@ reach bootstrap. See §9.
 
 **Second-order note (out of scope, worth recording):**
 `verify_ceremony_manifests` is called inside `if let Some(br) = bjj_result`
-([`startup.rs:825`](../src-tauri/src/startup.rs:825),
-[`:943`](../src-tauri/src/startup.rs:943)). If the database never comes up,
+([`startup.rs:825`](../src-tauri/src/startup/),
+[`:943`](../src-tauri/src/startup/)). If the database never comes up,
 `bjj_result` is `None` and the ceremony gate is skipped entirely. Production
 startup with a dead DB therefore does not exercise A-2/A-3/A-4. Not a preview
 problem; flagging it because it shapes how the test in §9 must be written.
@@ -163,7 +166,7 @@ artifacts instead of a public prerelease. That is precisely the reachability gap
 in the brief.
 
 There is also working prior art for public prerelease publication in this repo:
-[`build-week-demo.yml:143-190`](../.github/workflows/build-week-demo.yml:143)
+`build-week-demo.yml:143-190`
 already creates a `--prerelease` GitHub release with checksums, and refuses to
 refresh a release whose `targetCommitish` differs from `GITHUB_SHA`. Reuse that
 refusal check.
@@ -386,8 +389,8 @@ permissions:
 | `provenance` → `release-assets.mjs stage` | none | Unmodified; §4. |
 | `provenance` → `attest-build-provenance` | none | Constraint 5. |
 | `provenance` → `attest-sbom` ×2 | none | Constraint 5. |
-| `provenance` → publish prerelease | `startsWith(github.ref,'refs/tags/preview-v') \|\| inputs.publish` | Tag push publishes; dispatch publishes only on explicit opt-in, matching [`build-week-demo.yml:145`](../.github/workflows/build-week-demo.yml:145). |
-| publish step body | — | `gh release create --prerelease --target "$GITHUB_SHA"`, and the `targetCommitish != GITHUB_SHA` refusal from [`build-week-demo.yml:174-178`](../.github/workflows/build-week-demo.yml:174). |
+| `provenance` → publish prerelease | `startsWith(github.ref,'refs/tags/preview-v') \|\| inputs.publish` | Tag push publishes; dispatch publishes only on explicit opt-in, matching `build-week-demo.yml:145`. |
+| publish step body | — | `gh release create --prerelease --target "$GITHUB_SHA"`, and the `targetCommitish != GITHUB_SHA` refusal from `build-week-demo.yml:174-178`. |
 
 `--prerelease` matters beyond cosmetics: GitHub never promotes a prerelease to
 "Latest release", so `/releases/latest` and every tool that follows it keep
@@ -431,7 +434,7 @@ need a matching change for no verification gain.
 
 **`.github/actions/zk-ceremony-artifacts` is sufficient unmodified.**
 
-- [`proofs/setup_circuits.sh:590`](../proofs/setup_circuits.sh:590) —
+- `proofs/setup_circuits.sh:590` —
   `CEREMONY_ID="${OLYMPUS_CEREMONY_ID:-olympus-dev-$(date -u +%Y-%m-%d)}"`. The
   default is already the `olympus-dev-` marker the A-4 gate keys on, so the action
   produces exactly the dev ceremony the preview channel wants, with no argument.
@@ -624,7 +627,7 @@ rejected, and a test must be able to fail if the property it names is removed.
 
 **T1 (unit, exists — cite, do not rewrite).**
 `extra_prod_gates_prod_refuses_dev_ceremony_id`
-([`startup.rs:1696`](../src-tauri/src/startup.rs:1696)). Already asserts
+([`startup.rs:1696`](../src-tauri/src/startup/)). Already asserts
 `err.contains("A-4")`. Proves A-4 rejects `olympus-dev-*` under `is_prod`.
 
 **T2 (unit, new).** `preview_channel_keeps_explicit_production_production` —
@@ -650,7 +653,7 @@ on every runner.
 **T5 (smoke, new).** Launch the packaged preview binary with
 `OLYMPUS_ENV=production` **and four valid production secrets set**, assert exit
 code 2 and that stderr contains the ceremony-manifest FATAL banner from
-[`startup.rs:987`](../src-tauri/src/startup.rs:987). Without the four secrets
+[`startup.rs:987`](../src-tauri/src/startup/). Without the four secrets
 this test passes at the §1.1 gate and proves nothing — put that reason in a
 comment next to the fixture so nobody "simplifies" it later.
 
