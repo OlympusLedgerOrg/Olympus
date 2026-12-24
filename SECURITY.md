@@ -86,6 +86,10 @@ We welcome independent audits of Olympus protocol and implementation layers
 Post-audit remediations are tracked as regular pull requests so fixes remain
 publicly reviewable and reproducible.
 
+For an incident that has already happened (a leaked key, a bad release, a compromised
+dependency or GitHub account), follow
+[`docs/incident-response.md`](docs/incident-response.md).
+
 ---
 
 ## Threat Model Summary
