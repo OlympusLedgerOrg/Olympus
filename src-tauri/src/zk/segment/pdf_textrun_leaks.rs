@@ -926,7 +926,11 @@ pub(super) mod tests {
             redact(&words(&["Zoe", "Smith", "ended"]), &font, &[0, 1]),
             Err(SegmentError::RedactedLetterInFont { id: 0, count: 2 })
         ));
-        redact(&words(&["Zoe", "Smith", "ended"]), &font, &[2]).unwrap_err();
+        // `n` and `d` are only in `ended`.
+        assert!(matches!(
+            redact(&words(&["Zoe", "Smith", "ended"]), &font, &[2]),
+            Err(SegmentError::RedactedLetterInFont { id: 2, count: 1 })
+        ));
         redact(&words(&["Zoe", "size", "Zone"]), &font, &[0]).unwrap();
 
         // The same letters in a font that does not say what its codes mean.
