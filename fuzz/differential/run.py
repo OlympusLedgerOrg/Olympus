@@ -18,7 +18,7 @@ import subprocess
 import sys
 import threading
 import unicodedata
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
