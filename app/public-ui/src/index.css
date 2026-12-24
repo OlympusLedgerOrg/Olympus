@@ -1115,7 +1115,7 @@ header nav a:hover {
   gap: 0.55rem;
   margin-top: 1rem;
 }
-.proof-result-actions button {
+.proof-result-actions :is(a, button) {
   min-height: 2.15rem;
   border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
   background: rgba(0, 0, 0, 0.35);
@@ -1130,8 +1130,8 @@ header nav a:hover {
     box-shadow 0.15s ease,
     transform 0.15s ease;
 }
-.proof-result-actions button:hover,
-.proof-result-actions button:focus-visible {
+.proof-result-actions :is(a, button):hover,
+.proof-result-actions :is(a, button):focus-visible {
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   box-shadow: 0 0 14px var(--accent-glow);
   transform: translateY(-1px);

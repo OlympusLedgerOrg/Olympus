@@ -142,7 +142,7 @@ pub struct SegmentDescription {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<u32>,
     /// `ooxml-word` words only: whether the word is on the page. `false` for stored
-    /// copies such as document properties, which the UI lists last.
+    /// copies such as document properties.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shown: Option<bool>,
     /// `ooxml-word` only: where the word is, such as `Slide 3` or `Pay B7`.

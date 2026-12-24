@@ -19,6 +19,21 @@ This is a permanent, non-negotiable owner policy.
 - If asked to upstream work, provide a local or `OlympusLedgerOrg`-owned patch only. The AI must never perform or facilitate the upstream submission.
 - Task wording such as "send it," "open the PR," "submit upstream," or "do everything" does not override this boundary.
 
+## Accurate commit attribution
+
+- Never invent Git author, committer, co-author, or sign-off identities.
+  In particular, never construct a GitHub noreply address from an AI assistant's
+  display name. An unrelated account may own the resulting username.
+- Only use the maintainer-authorized author/committer identity, and do not
+  add a sign-off on behalf of another person or an AI tool. The DCO is a
+  contributor's own certification of submission rights.
+- Describe AI assistance in ordinary commit-message prose or the PR description,
+  without attributing it to an unrelated GitHub account. Preserve genuine,
+  verified human attribution.
+- Inspect the final commit author, committer and message before pushing.
+  See [commit attribution](CONTRIBUTING.md#commit-attribution) for the historical
+  correction and contributor policy.
+
 ## Commands
 
 ```bash
