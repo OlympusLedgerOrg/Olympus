@@ -86,9 +86,11 @@ const FORMAT_TAGS = new Set([
 // reads as a typo.
 const REJECTED_FORMATS = new Map();
 const REDACTED_XML_WORD_TOKEN = Buffer.from("REDACTED");
-// The second ooxml-word token, for a word that has to stay a number. Both are
-// constants, so either destroys any word.
+// The second ooxml-word token, for a word that has to stay a number. Every token
+// is a constant, so any destroys any word.
 const REDACTED_NUMBER_TOKEN = Buffer.from("-9.99E+307");
+// The third, for a stored character count, which has to stay a whole number.
+const REDACTED_COUNT_TOKEN = Buffer.from("-1");
 const REDACTION_TEXT_TOKEN = Buffer.from("[REDACTED]\n");
 // pdf-xref-stream trim charset (ADR-0030 §3): SP, TAB, CR, LF, FF, NUL. Includes
 // NUL (0x00) and FF (0x0c), which the JS regex \s class EXCLUDES — hardcode it.
@@ -1120,7 +1122,11 @@ function validateRedactedBytes(format, slice, label = "", kind) {
     if (kind === "container") throw new Error("structural ooxml part was redacted");
     if (kind === "opaque-part") {
       if (slice.length !== 0) throw new Error("redacted ooxml bytes not destroyed");
-    } else if (!slice.equals(REDACTED_XML_WORD_TOKEN) && !slice.equals(REDACTED_NUMBER_TOKEN)) {
+    } else if (
+      !slice.equals(REDACTED_XML_WORD_TOKEN) &&
+      !slice.equals(REDACTED_NUMBER_TOKEN) &&
+      !slice.equals(REDACTED_COUNT_TOKEN)
+    ) {
       throw new Error("redacted ooxml word bytes not destroyed");
     }
     return;
@@ -1640,7 +1646,7 @@ async function main() {
     const od = JSON.parse(fs.readFileSync(OOXML_WORD_VECTORS_PATH, "utf8"));
     const ovk = hexToBuf(od.issuer_ed25519_pubkey_hex);
     const verifyOffice = (b) => verifyV4(b, ovk, "ooxml-word");
-    assert.strictEqual(od.cases.length, 2, "ooxml-word vectors: a document and a workbook");
+    assert.strictEqual(od.cases.length, 3, "ooxml-word vectors: two documents and a workbook");
     assert.strictEqual(od.negatives.length, 7, "ooxml-word negatives");
     for (const c of od.cases) verifyOffice(c.bundle);
     for (const n of od.negatives) {

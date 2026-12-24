@@ -81,6 +81,23 @@ fn cases() -> Vec<(&'static str, Vec<u8>, &'static [&'static str])> {
             ),
             &["Smith", "50000"],
         ),
+        (
+            "document_with_character_counts",
+            package(
+                "word/document.xml",
+                &[
+                    (
+                        "word/document.xml",
+                        "<w:document><w:body><w:p><w:r><w:t>Pay Smith now</w:t></w:r></w:p></w:body></w:document>",
+                    ),
+                    (
+                        "docProps/app.xml",
+                        "<Properties><Characters>11</Characters><CharactersWithSpaces>13</CharactersWithSpaces></Properties>",
+                    ),
+                ],
+            ),
+            &["Smith", "11", "13"],
+        ),
     ]
 }
 

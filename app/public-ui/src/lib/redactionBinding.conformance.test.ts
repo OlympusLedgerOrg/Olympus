@@ -576,8 +576,8 @@ describe("ooxml-word conformance", () => {
   const vk = hexToBytes(od.issuer_ed25519_pubkey_hex);
   const verifyOffice = (b: RedactionBundle) => verifyV4(b, vk, "ooxml-word");
 
-  it("carries both a document and a workbook", () => {
-    expect(od.cases.length).toBe(2);
+  it("carries two documents and a workbook", () => {
+    expect(od.cases.length).toBe(3);
     expect(od.negatives.length).toBe(7);
   });
 
