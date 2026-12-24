@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 # Sample checkpoint history
 
 A small published history for testing readers of the format in
-[`docs/checkpoint-history.md`](../../../docs/checkpoint-history.md).
+[`docs/reference/checkpoint-history.md`](../../../docs/reference/checkpoint-history.md).
 
 > **Made up, not evidence.** The signing key is a public test key, and the Bitcoin
 > block does not exist. Its header was mined for this sample at the easiest target

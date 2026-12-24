@@ -102,12 +102,12 @@ cargo install --locked --path clients/cli                    # offline build/pro
 cargo install --locked --path clients/cli --features server  # adds commit/fetch
 ```
 
-Then follow [`clients/cli/README.md`](../clients/cli/README.md) for the
+Then follow [`clients/cli/README.md`](../../clients/cli/README.md) for the
 build → commit → prove → verify loop. The commitment design is
-[ADR-0027](adr/ADR-0027-dataset-manifest-commitments.md); the regulatory
-crosswalk is [`compliance/eu-ai-act-mapping.md`](compliance/eu-ai-act-mapping.md).
+[ADR-0027](../adr/ADR-0027-dataset-manifest-commitments.md); the regulatory
+crosswalk is [`compliance/eu-ai-act-mapping.md`](../compliance/eu-ai-act-mapping.md).
 The content-addressed variant in
-[RFC-0000](rfcs/0000-content-addressed-dataset-commitments.md) is still a
+[RFC-0000](../rfcs/0000-content-addressed-dataset-commitments.md) is still a
 draft; its `dataset-build` and `dataset-verify` commands are documented in
 the CLI README.
 
@@ -143,7 +143,7 @@ development or test mode does not permit the `admin` scope.
 
 In production this endpoint also requires a signed request from an administrator
 who already exists
-([ADR-0036](adr/ADR-0036-network-security-and-request-envelopes.md)), so
+([ADR-0036](../adr/ADR-0036-network-security-and-request-envelopes.md)), so
 `OLYMPUS_ADMIN_KEY` alone cannot create the first one. Create it with the desktop
 app's one-time first-operator setup, before any other account exists.
 

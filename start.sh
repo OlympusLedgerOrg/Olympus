@@ -73,7 +73,7 @@ export OLYMPUS_ENV="${OLYMPUS_ENV:-development}"
 if [ "${OLYMPUS_ENV}" = "development" ] || [ "${OLYMPUS_ENV}" = "dev" ]; then
     echo "[Olympus] OLYMPUS_ENV=${OLYMPUS_ENV} — production startup gates are off."
     echo "[Olympus] A production run needs persisted signing keys and operator"
-    echo "[Olympus] secrets — see .env.example and docs/quickstart.md."
+    echo "[Olympus] secrets — see .env.example and docs/guides/quickstart.md."
 fi
 
 # ── Build if binary is missing ────────────────────────────────────────────────

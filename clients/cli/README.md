@@ -141,7 +141,7 @@ olympus verify --proof proof.json --manifest manifest.json \
 > dataset. `--license` and `--source` are dataset-level metadata inside the
 > manifest blob; they are authenticated by the blob's ledger anchor but are not
 > folded into `manifest_root` or covered by a record proof. See
-> [`docs/dataset-provenance.md`](../../docs/dataset-provenance.md).
+> [`docs/reference/dataset-provenance.md`](../../docs/reference/dataset-provenance.md).
 
 ## Content-addressed datasets (RFC-0000, signed header)
 

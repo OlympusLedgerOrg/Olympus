@@ -1,7 +1,7 @@
 use std::{env, fs, path::Path};
 
 /// Stamp the build-time release channel into the binary
-/// (docs/release-channels.md §D2).
+/// (docs/reference/release-channels.md §D2).
 ///
 /// `OLYMPUS_RELEASE_CHANNEL` selects which channel this binary reports and,
 /// for `preview`, resolves an absent `OLYMPUS_ENV` to the distinct preview

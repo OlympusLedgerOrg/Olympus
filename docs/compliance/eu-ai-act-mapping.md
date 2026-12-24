@@ -7,7 +7,7 @@ provenance) to the training-data documentation obligations of
 practical crosswalk for a provider's legal/compliance review, not legal advice;
 cite the regulation text for authoritative wording. The canonical overview,
 including what each field does and does not name, is
-[`dataset-provenance.md`](../dataset-provenance.md).
+[`dataset-provenance.md`](../reference/dataset-provenance.md).
 
 ## Two commitment layers
 
@@ -89,7 +89,7 @@ identify the trained model.
    diff summary matches the diff file. `link` is structural only: to confirm that
    each listed record was really added or removed, the auditor also checks an
    inclusion proof against one version and an exclusion proof against the other
-   (see [`dataset-quickstart.md`](../dataset-quickstart.md) §7).
+   (see [`dataset-quickstart.md`](../guides/dataset-quickstart.md) §7).
 
 The RFC-0000 variant replaces step 1's record IDs with content keys: the
 provider builds a content-addressed tree and the rights holder derives a query

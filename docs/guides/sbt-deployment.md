@@ -137,7 +137,7 @@ backdated into a since-closed window — grants nothing.
 
 A federation quorum credential pins a roster of SLH-DSA keys and collects
 one approval per member, as ADR-0048's
-[Quorum approvals](adr/ADR-0048-post-quantum-archival-suite.md#quorum-approvals)
+[Quorum approvals](../adr/ADR-0048-post-quantum-archival-suite.md#quorum-approvals)
 defines:
 
 ```text
@@ -236,9 +236,9 @@ rebuilding the quorum policy from the credential's `quorum` object
 checking the SLH-DSA signature. That check covers the signature alone:
 quorum approvals (`OLY:SBT:QUORUM:V3`) and revocation are separate
 checks. Olympus pins this interoperability contract through the
-Rust implementation in [`crates/olympus-crypto`](../crates/olympus-crypto), the
+Rust implementation in [`crates/olympus-crypto`](../../crates/olympus-crypto), the
 maintained JavaScript verifier in
-[`verifiers/javascript/`](../verifiers/javascript/), and their shared test
+[`verifiers/javascript/`](../../verifiers/javascript/), and their shared test
 vectors. The snippet below is illustrative pseudocode of the digest formula:
 
 ```text

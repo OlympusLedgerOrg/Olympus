@@ -73,14 +73,14 @@ pnpm --filter public-ui dev                       # standalone Vite at :5173
 cd verifiers/rust && cargo test
 cd verifiers/javascript && npm test
 
-# Coverage (see docs/coverage.md for details)
+# Coverage (see docs/reference/coverage.md for details)
 cargo llvm-cov --workspace --summary-only
 pnpm --filter public-ui coverage
 ```
 
 ### Git hooks (optional)
 
-Shared hooks live in [.githooks/](../.githooks/). Activate them per-clone:
+Shared hooks live in [.githooks/](../../.githooks/). Activate them per-clone:
 
 ```bash
 bash scripts/install-hooks.sh
@@ -93,7 +93,7 @@ locally. Bypass per-invocation with `--no-verify`, or set
 
 ## Environment variables
 
-All optional in dev; defaults Just Work. See [`AGENTS.md`](../AGENTS.md#environment)
+All optional in dev; defaults Just Work. See [`AGENTS.md`](../../AGENTS.md#environment)
 for the authoritative list. Common overrides:
 
 | Variable | Purpose |
@@ -137,7 +137,7 @@ leaves every physical runtime connection holding the shared form for its
 lifetime; the lock and policy boundary are attested before every checkout, so a
 second starter fails before maintenance mutation. Use the concrete provisioning
 and recovery procedure in
-[External PostgreSQL role contract](external-postgresql-roles.md).
+[External PostgreSQL role contract](../reference/external-postgresql-roles.md).
 
 An existing populated `public` schema and its `_sqlx_migrations` history are
 retained; do not create a new empty application schema for an upgrade.
@@ -171,15 +171,15 @@ The holder's existing API key now resolves with `read`, `verify`,
 ## Frontend conventions
 
 - React + TypeScript + Vite + Tailwind + React Query
-- API client in [`app/public-ui/src/lib/api/`](../app/public-ui/src/lib/api/) — use the typed `ApiError`
-- Routes registered in [`app/public-ui/src/App.tsx`](../app/public-ui/src/App.tsx)
+- API client in [`app/public-ui/src/lib/api/`](../../app/public-ui/src/lib/api/) — use the typed `ApiError`
+- Routes registered in [`app/public-ui/src/App.tsx`](../../app/public-ui/src/App.tsx)
 - Page components in `app/public-ui/src/pages/`, reusable in `components/`
 - Skins/themes in `app/public-ui/src/skins/`
 - Reduced-motion respect is a hard requirement for any new motion (see GlitchMentor, BootTicker, SkylineBackdrop for examples)
 
 ## Pre-commit hooks
 
-Shared hooks live in [.githooks/](../.githooks/) and are documented under
+Shared hooks live in [.githooks/](../../.githooks/) and are documented under
 **Git hooks (optional)** above. Activate with `bash scripts/install-hooks.sh`.
 The repo does not use the Python `pre-commit` framework — if you previously
 installed it here, delete `.git/hooks/pre-commit` before running the
@@ -194,7 +194,7 @@ as `chrono::DateTime<chrono::Utc>` (TIMESTAMPTZ), not `NaiveDateTime`.
 **WSL2 governor rate-limit oddities** — the `governor` crate uses
 `std::time::Instant`. If the WSL2 clock drifts from the Windows host,
 tokens may appear exhausted. Run `sudo hwclock -s` to resync. See
-[`src-tauri/src/state.rs`](../src-tauri/src/state.rs) for the full note.
+[`src-tauri/src/state.rs`](../../src-tauri/src/state.rs) for the full note.
 
 **WSL2 webkit2gtk crashes / blank window** — set:
 ```bash

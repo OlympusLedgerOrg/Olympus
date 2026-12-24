@@ -132,7 +132,7 @@ and has this strict schema:
 
 Export each entry from an operator-controlled, fully validating Bitcoin Core
 node after the required confirmation depth. Entries must be strictly increasing
-by height. [`scripts/export_bitcoin_headers.py`](../scripts/export_bitcoin_headers.py)
+by height. [`scripts/export_bitcoin_headers.py`](../../scripts/export_bitcoin_headers.py)
 writes the file this way. Atomically replace the manifest when new OTS heights
 become available; Olympus reloads and revalidates it before each verification
 run. A manifest that is missing or invalid at startup is ignored until restart.
@@ -171,7 +171,7 @@ anchor, the timestamp claim rests on that one service.
 
 The verifier should not run Olympus's own desktop binary, because that
 would delegate trust back to Olympus. Use the cross-language verifiers
-in [`verifiers/`](../verifiers/) instead — independent reference
+in [`verifiers/`](../../verifiers/) instead — independent reference
 implementations in Rust and JavaScript that re-derive the protocol's
 primitives so the math is checkable without trusting any Olympus code.
 
@@ -385,7 +385,7 @@ NOTHING` (migration 0051). Equal snapshots in different shards do not
    (no Groth16 proof since ADR-0045) and any external
    anchor receipts the node holds (via the existing `/anchors?checkpoint_id=<id>`
    endpoint). Bundle schema:
-   [`docs/checkpoint-bundle-schema.md`](checkpoint-bundle-schema.md).
+   [`docs/reference/checkpoint-bundle-schema.md`](checkpoint-bundle-schema.md).
    For court-grade bundles, wait until the OTS rows have
    `metadata.phase == "upgraded"` before publishing — bundling a
    pending OTS receipt forces the verifier to either trust the
@@ -444,7 +444,7 @@ Consequence for rotation:
   roadmap item, not a v0.10 promise.**
 
 The audit reports in
-[`docs/audits/archive/SECURITY_AUDIT_REPORT_V5.md`](audits/archive/SECURITY_AUDIT_REPORT_V5.md)
+[`docs/audits/archive/SECURITY_AUDIT_REPORT_V5.md`](../audits/archive/SECURITY_AUDIT_REPORT_V5.md)
 describe the threat model the code is hardened against; the
 2026-06-02 follow-up audit is summarised inline in §0 above.
 
@@ -472,24 +472,24 @@ describe the threat model the code is hardened against; the
 
 | Concern                                                      | Source                                                                                                                                                                                                                                                                                                    |
 | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `anchor_receipts` schema and durable retry/idempotency state | [`migrations/0026_add_anchor_receipts.sql`](../migrations/0026_add_anchor_receipts.sql) + [`migrations/0052_harden_anchor_retry_state.sql`](../migrations/0052_harden_anchor_retry_state.sql)                                                                                                             |
-| `own_checkpoints` schema and v2 scope                        | [`migrations/0041_add_own_checkpoints.sql`](../migrations/0041_add_own_checkpoints.sql) + [`migrations/0042_own_checkpoints_ed25519_sig.sql`](../migrations/0042_own_checkpoints_ed25519_sig.sql) + [`migrations/0051_harden_checkpoint_identity.sql`](../migrations/0051_harden_checkpoint_identity.sql) |
-| Own-checkpoint producer                                      | [`src-tauri/src/anchoring/own_checkpoint.rs`](../src-tauri/src/anchoring/own_checkpoint.rs)                                                                                                                                                                                                               |
-| Anchor cron                                                  | [`src-tauri/src/anchoring/cron.rs`](../src-tauri/src/anchoring/cron.rs)                                                                                                                                                                                                                                   |
-| RFC 3161 client implementation                               | [`src-tauri/src/anchoring/rfc3161.rs`](../src-tauri/src/anchoring/rfc3161.rs)                                                                                                                                                                                                                             |
-| RFC 3161 TSTInfo binding verification (audit M-A1)           | [`src-tauri/src/anchoring/tstinfo.rs`](../src-tauri/src/anchoring/tstinfo.rs)                                                                                                                                                                                                                             |
-| Sigstore Rekor client (submission disabled)                                        | [`src-tauri/src/anchoring/rekor.rs`](../src-tauri/src/anchoring/rekor.rs)                                                                                                                                                                                                                                 |
-| OpenTimestamps client (submit + upgrade)                     | [`src-tauri/src/anchoring/ots.rs`](../src-tauri/src/anchoring/ots.rs)                                                                                                                                                                                                                                     |
-| OTS bounded Timestamp parser/merger                          | [`src-tauri/src/anchoring/ots_tree.rs`](../src-tauri/src/anchoring/ots_tree.rs) + [`src-tauri/src/anchoring/ots_format.rs`](../src-tauri/src/anchoring/ots_format.rs)                                                                                                                                     |
-| OTS upgrade cron                                             | [`src-tauri/src/anchoring/upgrade_cron.rs`](../src-tauri/src/anchoring/upgrade_cron.rs)                                                                                                                                                                                                                   |
-| Domain-separated v2 statement and anchor digests             | `checkpoint_signing_message_v2` / `checkpoint_anchor_hash_v2` in [`src-tauri/src/anchoring/mod.rs`](../src-tauri/src/anchoring/mod.rs)                                                                                                                                                                    |
-| Admin bundle export endpoint (PR #1168)                      | `GET /api/admin/checkpoints/{id}/bundle` in [`src-tauri/src/api/checkpoint_bundle.rs`](../src-tauri/src/api/checkpoint_bundle.rs)                                                                                                                                                                         |
-| Bundle schema specification                                  | [`docs/checkpoint-bundle-schema.md`](checkpoint-bundle-schema.md)                                                                                                                                                                                                                                         |
+| `anchor_receipts` schema and durable retry/idempotency state | [`migrations/0026_add_anchor_receipts.sql`](../../migrations/0026_add_anchor_receipts.sql) + [`migrations/0052_harden_anchor_retry_state.sql`](../../migrations/0052_harden_anchor_retry_state.sql)                                                                                                             |
+| `own_checkpoints` schema and v2 scope                        | [`migrations/0041_add_own_checkpoints.sql`](../../migrations/0041_add_own_checkpoints.sql) + [`migrations/0042_own_checkpoints_ed25519_sig.sql`](../../migrations/0042_own_checkpoints_ed25519_sig.sql) + [`migrations/0051_harden_checkpoint_identity.sql`](../../migrations/0051_harden_checkpoint_identity.sql) |
+| Own-checkpoint producer                                      | [`src-tauri/src/anchoring/own_checkpoint.rs`](../../src-tauri/src/anchoring/own_checkpoint.rs)                                                                                                                                                                                                               |
+| Anchor cron                                                  | [`src-tauri/src/anchoring/cron.rs`](../../src-tauri/src/anchoring/cron.rs)                                                                                                                                                                                                                                   |
+| RFC 3161 client implementation                               | [`src-tauri/src/anchoring/rfc3161.rs`](../../src-tauri/src/anchoring/rfc3161.rs)                                                                                                                                                                                                                             |
+| RFC 3161 TSTInfo binding verification (audit M-A1)           | [`src-tauri/src/anchoring/tstinfo.rs`](../../src-tauri/src/anchoring/tstinfo.rs)                                                                                                                                                                                                                             |
+| Sigstore Rekor client (submission disabled)                                        | [`src-tauri/src/anchoring/rekor.rs`](../../src-tauri/src/anchoring/rekor.rs)                                                                                                                                                                                                                                 |
+| OpenTimestamps client (submit + upgrade)                     | [`src-tauri/src/anchoring/ots.rs`](../../src-tauri/src/anchoring/ots.rs)                                                                                                                                                                                                                                     |
+| OTS bounded Timestamp parser/merger                          | [`src-tauri/src/anchoring/ots_tree.rs`](../../src-tauri/src/anchoring/ots_tree.rs) + [`src-tauri/src/anchoring/ots_format.rs`](../../src-tauri/src/anchoring/ots_format.rs)                                                                                                                                     |
+| OTS upgrade cron                                             | [`src-tauri/src/anchoring/upgrade_cron.rs`](../../src-tauri/src/anchoring/upgrade_cron.rs)                                                                                                                                                                                                                   |
+| Domain-separated v2 statement and anchor digests             | `checkpoint_signing_message_v2` / `checkpoint_anchor_hash_v2` in [`src-tauri/src/anchoring/mod.rs`](../../src-tauri/src/anchoring/mod.rs)                                                                                                                                                                    |
+| Admin bundle export endpoint (PR #1168)                      | `GET /api/admin/checkpoints/{id}/bundle` in [`src-tauri/src/api/checkpoint_bundle.rs`](../../src-tauri/src/api/checkpoint_bundle.rs)                                                                                                                                                                         |
+| Bundle schema specification                                  | [`docs/reference/checkpoint-bundle-schema.md`](checkpoint-bundle-schema.md)                                                                                                                                                                                                                                         |
 | Per-anchor receipt export                                    | `GET /anchors/{id}/receipt` returns the raw receipt with the correct Content-Type for offline verification.                                                                                                                                                                                               |
-| Cross-language verifiers                                     | [`verifiers/{rust,javascript}/`](../verifiers/)                                                                                                                                                                                                                                                           |
-| Standalone Rust verifier (`verify-canonicalization`)         | [`verifiers/rust/src/bin/verify.rs`](../verifiers/rust/src/bin/verify.rs)                                                                                                                                                                                                                                 |
-| JS `verify-checkpoint --bundle` (PR #1168)                   | [`verifiers/javascript/verify.js`](../verifiers/javascript/verify.js)                                                                                                                                                                                                                                     |
-| Federation checkpoint binding (audit F-1 / F-RT-1)           | [`src-tauri/src/federation/verify.rs`](../src-tauri/src/federation/verify.rs) — `verify_checkpoint_proof`                                                                                                                                                                                                 |
+| Cross-language verifiers                                     | [`verifiers/{rust,javascript}/`](../../verifiers/)                                                                                                                                                                                                                                                           |
+| Standalone Rust verifier (`verify-canonicalization`)         | [`verifiers/rust/src/bin/verify.rs`](../../verifiers/rust/src/bin/verify.rs)                                                                                                                                                                                                                                 |
+| JS `verify-checkpoint --bundle` (PR #1168)                   | [`verifiers/javascript/verify.js`](../../verifiers/javascript/verify.js)                                                                                                                                                                                                                                     |
+| Federation checkpoint binding (audit F-1 / F-RT-1)           | [`src-tauri/src/federation/verify.rs`](../../src-tauri/src/federation/verify.rs) — `verify_checkpoint_proof`                                                                                                                                                                                                 |
 
 ---
 
@@ -498,7 +498,7 @@ describe the threat model the code is hardened against; the
 - **General verification questions / sample bundle requests:** open an
   issue in the Olympus repository.
 - **Disputed proof / counterexample:** file a Security report per
-  [`SECURITY.md`](../SECURITY.md). Olympus operators are bound by the
+  [`SECURITY.md`](../../SECURITY.md). Olympus operators are bound by the
   security disclosure policy described therein; a proof that
   contradicts the audit log is treated as a critical incident.
 - **Expert testimony:** Olympus operators do not provide expert

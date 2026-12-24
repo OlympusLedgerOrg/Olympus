@@ -2,7 +2,7 @@
 
 Olympus is a verifiable ledger for records that must hold up under challenge: **AI training datasets** and sensitive documents.
 
-For **training-data provenance**, it lets a lab commit a dataset of any size with one small commitment, then prove later which records it contained, when, and how each was processed. Verification works offline. Start with [`docs/dataset-provenance.md`](docs/dataset-provenance.md), including its list of what Olympus does *not* prove (licensing, consent, what a model was actually trained on).
+For **training-data provenance**, it lets a lab commit a dataset of any size with one small commitment, then prove later which records it contained, when, and how each was processed. Verification works offline. Start with [`docs/reference/dataset-provenance.md`](docs/reference/dataset-provenance.md), including its list of what Olympus does *not* prove (licensing, consent, what a model was actually trained on).
 
 For **documents**, it helps organizations prove three things about a record:
 
@@ -53,12 +53,12 @@ Olympus is most useful if you are one of these:
 
 | I am a... | Start with |
 |-----------|-----------|
-| ML engineer, data lead, or AI-compliance reviewer | [`docs/dataset-provenance.md`](docs/dataset-provenance.md) → [`ADR-0027`](docs/adr/ADR-0027-dataset-manifest-commitments.md) → [`docs/compliance/eu-ai-act-mapping.md`](docs/compliance/eu-ai-act-mapping.md) |
-| Journalist or investigator | [`docs/court-evidence.md`](docs/court-evidence.md) |
-| Lawyer or expert witness | [`docs/court-evidence.md`](docs/court-evidence.md) → [`verifiers/`](verifiers/) |
-| Grant reviewer or outside evaluator | [`GRANTS.md`](docs/GRANTS.md) → [`DEMO.md`](docs/DEMO.md) |
+| ML engineer, data lead, or AI-compliance reviewer | [`docs/reference/dataset-provenance.md`](docs/reference/dataset-provenance.md) → [`ADR-0027`](docs/adr/ADR-0027-dataset-manifest-commitments.md) → [`docs/compliance/eu-ai-act-mapping.md`](docs/compliance/eu-ai-act-mapping.md) |
+| Journalist or investigator | [`docs/reference/court-evidence.md`](docs/reference/court-evidence.md) |
+| Lawyer or expert witness | [`docs/reference/court-evidence.md`](docs/reference/court-evidence.md) → [`verifiers/`](verifiers/) |
+| Grant reviewer or outside evaluator | [`GRANTS.md`](docs/project/GRANTS.md) → [`DEMO.md`](docs/guides/DEMO.md) |
 | Security auditor | [`docs/audits/2026-07-26-security-audit-report-v6.md`](docs/audits/2026-07-26-security-audit-report-v6.md) → [`docs/threat-model.md`](docs/threat-model.md) |
-| Developer or contributor | [`docs/quickstart.md`](docs/quickstart.md) → [`CONTRIBUTING.md`](CONTRIBUTING.md) |
+| Developer or contributor | [`docs/guides/quickstart.md`](docs/guides/quickstart.md) → [`CONTRIBUTING.md`](CONTRIBUTING.md) |
 | ZK reviewer | [`proofs/zkvm/`](proofs/zkvm/) → [`src-tauri/src/api/zk/`](src-tauri/src/api/zk/) |
 | AI dataset provider or rights holder | [`docs/compliance/eu-ai-act-mapping.md`](docs/compliance/eu-ai-act-mapping.md) → [`docs/adr/ADR-0027-dataset-manifest-commitments.md`](docs/adr/ADR-0027-dataset-manifest-commitments.md) |
 
@@ -101,7 +101,7 @@ manifest blob anchors millions of records, and a record-level **inclusion** or
 **exclusion** proof verifies offline against the anchored root.
 
 Canonical overview, including guarantees and limits:
-[`docs/dataset-provenance.md`](docs/dataset-provenance.md).
+[`docs/reference/dataset-provenance.md`](docs/reference/dataset-provenance.md).
 
 - **Build and verify:** the `olympus` CLI ([`clients/cli`](clients/cli)) builds
   manifests and verifies proofs; the Python SDK ([`clients/python`](clients/python))
@@ -148,7 +148,7 @@ A preview installs as **Olympus Ledger Preview**, with its own data directory,
 so it will not collide with a production build you install later. Production
 builds ship at v1, after the milestones described above.
 
-Prefer to build it yourself? See [`docs/quickstart.md`](docs/quickstart.md).
+Prefer to build it yourself? See [`docs/guides/quickstart.md`](docs/guides/quickstart.md).
 
 ---
 
@@ -177,14 +177,14 @@ Olympus is designed to be audit-friendly, and external review is encouraged.
 | What you want | Where to go |
 |------|------|
 | Every document, organized by audience | [`docs/README.md`](docs/README.md) — the documentation index |
-| Build and run it from source | [`docs/quickstart.md`](docs/quickstart.md) |
-| Day-to-day development workflows | [`docs/development.md`](docs/development.md) |
+| Build and run it from source | [`docs/guides/quickstart.md`](docs/guides/quickstart.md) |
+| Day-to-day development workflows | [`docs/guides/development.md`](docs/guides/development.md) |
 | How Olympus is architected | [`docs/architecture.md`](docs/architecture.md) |
 | Threat model, for auditors and policymakers | [`docs/threat-model.md`](docs/threat-model.md) |
 | Latest security audit (July–August 2026 — V6) | [`docs/audits/2026-07-26-security-audit-report-v6.md`](docs/audits/2026-07-26-security-audit-report-v6.md) |
 | Prior audit round | [`V5`](docs/audits/archive/SECURITY_AUDIT_REPORT_V5.md) (V1–V4 are in git history) |
 | Reporting a vulnerability | [`SECURITY.md`](SECURITY.md) |
-| Court and evidence workflows | [`docs/court-evidence.md`](docs/court-evidence.md) |
+| Court and evidence workflows | [`docs/reference/court-evidence.md`](docs/reference/court-evidence.md) |
 | The RISC Zero canonicalization guest | [`proofs/README.md`](proofs/README.md) |
 | Offline verification in Rust and JavaScript | [`verifiers/`](verifiers/) |
 
@@ -198,11 +198,11 @@ Olympus is open to contributors and is actively growing its maintainer pool.
 |-------|----------|
 | How to contribute (DCO sign-off) | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
 | Expected behavior & enforcement | [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) |
-| Who maintains what & the contributor ladder | [`MAINTAINERS.md`](docs/MAINTAINERS.md) |
-| How decisions are made, voted, and released | [`docs/governance.md`](docs/governance.md) |
+| Who maintains what & the contributor ladder | [`MAINTAINERS.md`](docs/project/MAINTAINERS.md) |
+| How decisions are made, voted, and released | [`docs/project/governance.md`](docs/project/governance.md) |
 | Proposing substantial changes | [`docs/rfcs/README.md`](docs/rfcs/README.md) |
 | Where the project is headed | [`ROADMAP.md`](docs/ROADMAP.md) |
 | Reporting a vulnerability | [`SECURITY.md`](SECURITY.md) |
 
 Interested in a maintainer role? See
-[Becoming a maintainer](docs/MAINTAINERS.md#becoming-a-maintainer).
+[Becoming a maintainer](docs/project/MAINTAINERS.md#becoming-a-maintainer).

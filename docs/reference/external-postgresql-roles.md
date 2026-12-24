@@ -358,4 +358,4 @@ not the migrator, which holds no role-administration attributes):
 Rotation changes no ACL, ownership, or catalog state, so the startup and
 per-checkout attestations are unaffected. Signing-key rotation is a separate
 procedure with ledger-visible consequences — see
-[key-rotation.md](key-rotation.md).
+[key-rotation.md](../guides/key-rotation.md).

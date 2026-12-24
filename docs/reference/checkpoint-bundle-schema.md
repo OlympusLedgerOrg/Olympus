@@ -15,7 +15,7 @@
 > Poseidon snapshot root and Baby Jubjub signatures; the node no longer
 > emits them and the verifiers refuse them by name.
 
-`docs/court-evidence.md` §3 documents:
+`docs/reference/court-evidence.md` §3 documents:
 
 ```bash
 node verify.js verify-checkpoint --bundle <bundle.json> --pq-public-key <128-lowercase-hex> --anchor <size>:<64-lowercase-hex-root> [--witness-pin <witnesses.json>] [--require-witness]
@@ -273,7 +273,7 @@ The SLH-DSA check uses a static, present-time pin: the verifier has no key
 validity windows, so it does not show that the key was authorised at
 `signed_at_unix`, which is signer-claimed time (Slice 3 H2) and is
 labelled claimed-time in every verdict. External timestamps over `anchor_hash.value_hex` (RFC 3161,
-OpenTimestamps, or Rekor on older checkpoints; `docs/court-evidence.md` §3) are checked separately.
+OpenTimestamps, or Rekor on older checkpoints; `docs/reference/court-evidence.md` §3) are checked separately.
 
 A record's inclusion under a checkpoint uses the same signature with the
 record's own path (`verifyRecord` in `checkpoint_v6.js`); this bundle carries

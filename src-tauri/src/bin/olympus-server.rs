@@ -185,7 +185,7 @@ async fn main() {
             bootstrap::resolve_redaction_pq_key(state::secret_bytes(&app_state.dev_seed)).await;
         app_state.ingest_signing_key =
             state::resolve_ingest_signing_key(state::secret_bytes(&app_state.dev_seed));
-        // Historical redaction/ingest issuer keys (docs/key-rotation.md):
+        // Historical redaction/ingest issuer keys (docs/guides/key-rotation.md):
         // mirrors main.rs — record the current Ed25519 verifying key so
         // GET /redaction/issuer-key can serve prior keys too. Non-fatal.
         if let (Some(pool), Some(signing_key)) = (
@@ -203,7 +203,7 @@ async fn main() {
         }
         app_state.redaction_blind_secret =
             state::resolve_redaction_blind_secret(state::secret_bytes(&app_state.dev_seed));
-        // Blind-secret rotation registry (migration 0059, docs/key-rotation.md):
+        // Blind-secret rotation registry (migration 0059, docs/guides/key-rotation.md):
         // mirrors main.rs. Uses the same fail-closed classifier
         // `resolve_redaction_blind_secret` itself gates on
         // (`state::is_production`, a public wrapper around the crate-private

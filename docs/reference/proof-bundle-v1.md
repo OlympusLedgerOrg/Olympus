@@ -7,7 +7,7 @@
 > evidence (`GET /monitor/proof/{content_hash}`), `olympus fetch` saves the
 > same body from `/ingest/records/hash/{hash}/inclusion`, and
 > `olympus verify <evidence> --pq-public-key <hex>` checks it
-> ([`clients/cli/README.md`](../clients/cli/README.md#offline-ledger-evidence-verification)).
+> ([`clients/cli/README.md`](../../clients/cli/README.md#offline-ledger-evidence-verification)).
 > `olympus verify` refuses an `olympus-proof-v1` bundle by name. The text
 > below is kept as a record of the old format.
 

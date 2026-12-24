@@ -7,16 +7,16 @@ the project's current maturity.
 
 Companion documents:
 - [`MAINTAINERS.md`](MAINTAINERS.md) — roster, roles, and the contributor ladder.
-- [`CONTRIBUTING.md`](../CONTRIBUTING.md) — how to submit changes (DCO sign-off).
-- [`CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.md) — expected behavior and enforcement.
-- [`docs/rfcs/README.md`](rfcs/README.md) — proposing substantial changes.
-- [`SECURITY.md`](../SECURITY.md) — coordinated disclosure.
-- [`ROADMAP.md`](ROADMAP.md) — direction and milestones.
+- [`CONTRIBUTING.md`](../../CONTRIBUTING.md) — how to submit changes (DCO sign-off).
+- [`CODE_OF_CONDUCT.md`](../../CODE_OF_CONDUCT.md) — expected behavior and enforcement.
+- [`docs/rfcs/README.md`](../rfcs/README.md) — proposing substantial changes.
+- [`SECURITY.md`](../../SECURITY.md) — coordinated disclosure.
+- [`ROADMAP.md`](../ROADMAP.md) — direction and milestones.
 
 > **Current maturity (honest disclosure).** Olympus is in a
 > maintainer-bootstrapping phase: the reference implementation has been driven
 > primarily by a small core team, and growing the maintainer pool is an
-> explicit, tracked goal (see [`ROADMAP.md`](ROADMAP.md)). The process below
+> explicit, tracked goal (see [`ROADMAP.md`](../ROADMAP.md)). The process below
 > is written so that authority is exercised by rule rather than by habit, and
 > so the transition to multi-maintainer steady state is mechanical rather than
 > improvised. Where a rule assumes several maintainers, it degrades gracefully
@@ -25,11 +25,11 @@ Companion documents:
 ## Principles
 
 - **Protocol-first.** Ledger and proof semantics are stable, versioned, and
-  documented (see [`docs/adr/`](adr/)).
+  documented (see [`docs/adr/`](../adr/)).
 - **Transparency.** Decisions and releases are recorded via ADRs, RFCs, and
   signed tags. Discussion happens in the open on issues and pull requests.
 - **Fail-closed on the protocol.** Changes to the Critical Invariants in
-  [`AGENTS.md`](../AGENTS.md) are migration-class events and never land
+  [`AGENTS.md`](../../AGENTS.md) are migration-class events and never land
   without an ADR.
 - **Grow the bus factor.** We prefer to widen the maintainer pool over
   concentrating authority.
@@ -85,7 +85,7 @@ maintainers vote:
 ## Proposing substantial changes (RFCs)
 
 Substantial or hard-to-reverse changes go through the
-[RFC process](rfcs/README.md) before implementation. RFCs that change
+[RFC process](../rfcs/README.md) before implementation. RFCs that change
 architecture produce an ADR when they land. See the RFC README for which
 changes require one.
 
@@ -105,7 +105,7 @@ Emeritus by lazy consensus, with notice to the person. They can return as above.
 **Removal for cause.** Removal for serious Code of Conduct violations or loss
 of trust requires a supermajority vote (the affected maintainer does not vote)
 and is recorded. Conduct matters are handled per
-[`CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.md).
+[`CODE_OF_CONDUCT.md`](../../CODE_OF_CONDUCT.md).
 
 ## Releases
 
@@ -122,7 +122,7 @@ Process:
 ## Security Response
 
 Vulnerability handling is owned by the **Security Response** group (a subset of
-maintainers) and governed by [`SECURITY.md`](../SECURITY.md):
+maintainers) and governed by [`SECURITY.md`](../../SECURITY.md):
 
 - Reports arrive privately via GitHub Private Security Advisory (preferred) or
   email to `olympusledgerorg@gmail.com` — **never** a public issue.
@@ -166,14 +166,14 @@ mandatory open review window (per the change-class table) during which any
 contributor may object, and **plus** the ADR/RFC paper trail. This keeps the
 process transparent and reversible even before the pool grows. Reaching two to
 three active maintainers — at which point these rules apply in full — is a
-tracked v1.0 milestone in [`ROADMAP.md`](ROADMAP.md).
+tracked v1.0 milestone in [`ROADMAP.md`](../ROADMAP.md).
 
 ## Licensing & Sustainability
 
 Olympus is licensed under **Apache License 2.0** for all components: strong
 patent protection for cryptographic implementations, enterprise-friendly terms,
 and full auditability. Contributions are accepted under the Developer
-Certificate of Origin (see [`CONTRIBUTING.md`](../CONTRIBUTING.md)) rather than a
+Certificate of Origin (see [`CONTRIBUTING.md`](../../CONTRIBUTING.md)) rather than a
 CLA. The open-source model enables independent verification of every primitive,
 community security review, and no vendor lock-in.
 

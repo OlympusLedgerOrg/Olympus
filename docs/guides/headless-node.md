@@ -2,7 +2,7 @@
 
 How to boot an Olympus node on a plain Linux machine, with no Tauri window, so
 the `olympus` CLI can anchor a dataset manifest (`olympus commit`) and pull a
-record's ledger evidence (`olympus fetch`). Read [`dataset-provenance.md`](dataset-provenance.md)
+record's ledger evidence (`olympus fetch`). Read [`dataset-provenance.md`](../reference/dataset-provenance.md)
 first for what those proofs mean.
 
 > **Status: preview, not a production daemon.** The headless binary is
@@ -213,7 +213,7 @@ olympus verify ledger.json --manifest manifest.json --pq-public-key <hex>
 It recomputes the leaf from `contentHash` and `originalRoot`, folds the path
 to the signed snapshot root, checks the signer's key ID against the pin and
 verifies the signature, then binds `manifest.json` to `contentHash`
-([`clients/cli/README.md`](../clients/cli/README.md#offline-ledger-evidence-verification)).
+([`clients/cli/README.md`](../../clients/cli/README.md#offline-ledger-evidence-verification)).
 The retired `olympus-proof-v1` bundle and `--authority-key` flag are refused
 by name.
 
@@ -232,7 +232,7 @@ tested; use SIGTERM so the embedded PostgreSQL stops cleanly.
 ## External PostgreSQL
 
 Setting `DATABASE_URL` skips `pg_embed`. Production-style external roles are
-described in [`external-postgresql-roles.md`](external-postgresql-roles.md);
+described in [`external-postgresql-roles.md`](../reference/external-postgresql-roles.md);
 this was not tested here.
 
 ## Known limits
@@ -240,7 +240,7 @@ this was not tested here.
 - **Pre-v1.** `/health` reports `stage: pre-v1`, `production_trust_ready:
   false`, `data_durability: development-disposable`. Do not use the node for
   durable production records. Groth16 and its ceremony are retired
-  ([README, Current status](../README.md#current-status)).
+  ([README, Current status](../../README.md#current-status)).
 - **Cannot run in production or preview mode.** The headless binary exits 2
   when the environment classifier enforces production security gates.
   The desktop preflight (secret and credential checks, dev-flag refusal,

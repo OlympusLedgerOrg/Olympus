@@ -30,10 +30,10 @@ proposes a separate content-addressed BLAKE3 tree and a future ledger commit.
 | JavaScript or Python verifier for content-addressed proofs                   | RFC-0000           | **Not implemented**; Rust is the only dataset verifier today                                                                                                      |
 | `olympus` CLI                                                                | ADR-0027           | **Implemented**: `build`, `prove`, `verify`, `diff`, `link`, `hash`; `commit`/`fetch` need `--features server`                                                    |
 | Python verifier SDK                                                          | ADR-0027           | **Implemented**: verify-only, parity-tested against the Rust crate; install from the repo with `pip install ./clients/python`; not confirmed as published on PyPI |
-| Throughput                                                                   | ADR-0027           | **Measured**: ~28k records/s single-threaded sealing; ~30 KB proofs ([measurements](benchmarks/manifest-throughput.md))                                           |
-| EU AI Act training-data documentation crosswalk                              | —                  | A practical crosswalk for compliance review, not legal advice ([mapping](compliance/eu-ai-act-mapping.md))                                                        |
-| Private (zero-knowledge) membership proofs                                   | RFC-0000 companion | **Research only**: ~20 s and ~13 MB per proof ([research](rfcs/dataset-proof-research.md))                                                                        |
-| Production trust                                                             | —                  | **Pre-v1**: preview builds use a single-contributor trusted setup; see the README's [Current status](../README.md#current-status)                                 |
+| Throughput                                                                   | ADR-0027           | **Measured**: ~28k records/s single-threaded sealing; ~30 KB proofs ([measurements](../benchmarks/manifest-throughput.md))                                           |
+| EU AI Act training-data documentation crosswalk                              | —                  | A practical crosswalk for compliance review, not legal advice ([mapping](../compliance/eu-ai-act-mapping.md))                                                        |
+| Private (zero-knowledge) membership proofs                                   | RFC-0000 companion | **Research only**: ~20 s and ~13 MB per proof ([research](../rfcs/dataset-proof-research.md))                                                                        |
+| Production trust                                                             | —                  | **Pre-v1**: preview builds use a single-contributor trusted setup; see the README's [Current status](../../README.md#current-status)                                 |
 
 ## What the provenance fields mean
 
@@ -452,7 +452,7 @@ page quoting stale output.
 
 The embedded Axum server and Postgres can boot without the Tauri window using
 the headless `olympus-server` binary (`src-tauri/src/bin/olympus-server.rs`).
-[`headless-node.md`](headless-node.md) walks through building and starting it
+[`headless-node.md`](../guides/headless-node.md) walks through building and starting it
 on Linux and anchoring a manifest with `olympus commit` / `olympus fetch`. It is
 a preview: the binary refuses `OLYMPUS_ENV=production` and is not a packaged
 production daemon. For an external database see
@@ -474,18 +474,18 @@ production daemon. For an external database see
 
 ## Related documents
 
-- [ADR-0027 — dataset-manifest commitments](adr/ADR-0027-dataset-manifest-commitments.md)
-- [ADR-0003](adr/ADR-0003-parser-version-leaf-domain-separator.md),
-  [ADR-0004](adr/ADR-0004-model-hash-leaf-domain-separator.md),
-  [ADR-0005](adr/ADR-0005-structured-leaf-prefix-shard-binding.md)
-- [RFC-0000 — content-addressed dataset commitments](rfcs/0000-content-addressed-dataset-commitments.md)
-- [Dataset similarity companion](rfcs/dataset-similarity.md) and
-  [proof research](rfcs/dataset-proof-research.md)
-- [EU AI Act training-data crosswalk](compliance/eu-ai-act-mapping.md)
-- [`olympus` CLI](../clients/cli/README.md) and
-  [Python SDK](../clients/python/README.md)
-- [Manifest throughput benchmark](benchmarks/manifest-throughput.md)
-- [Dataset quickstart](dataset-quickstart.md) and
-  [threat model](threat-model.md)
-- [Offline verifiers (Rust and JavaScript)](../verifiers/)
-- [External audit and legal-memo scope](audits/manifest-external-audit-scope.md)
+- [ADR-0027 — dataset-manifest commitments](../adr/ADR-0027-dataset-manifest-commitments.md)
+- [ADR-0003](../adr/ADR-0003-parser-version-leaf-domain-separator.md),
+  [ADR-0004](../adr/ADR-0004-model-hash-leaf-domain-separator.md),
+  [ADR-0005](../adr/ADR-0005-structured-leaf-prefix-shard-binding.md)
+- [RFC-0000 — content-addressed dataset commitments](../rfcs/0000-content-addressed-dataset-commitments.md)
+- [Dataset similarity companion](../rfcs/dataset-similarity.md) and
+  [proof research](../rfcs/dataset-proof-research.md)
+- [EU AI Act training-data crosswalk](../compliance/eu-ai-act-mapping.md)
+- [`olympus` CLI](../../clients/cli/README.md) and
+  [Python SDK](../../clients/python/README.md)
+- [Manifest throughput benchmark](../benchmarks/manifest-throughput.md)
+- [Dataset quickstart](../guides/dataset-quickstart.md) and
+  [threat model](../threat-model.md)
+- [Offline verifiers (Rust and JavaScript)](../../verifiers/)
+- [External audit and legal-memo scope](../audits/manifest-external-audit-scope.md)

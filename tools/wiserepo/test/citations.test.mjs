@@ -93,7 +93,7 @@ test("verifyCitations resolves diff-header paths against the file they name", as
 });
 
 // REGRESSION: qwen3.5:9b cited the right doc as a Markdown link written relative
-// to another doc, `(../docs/development.md)`, and the gate called it fabricated.
+// to another doc, `(../docs/guides/development.md)`, and the gate called it fabricated.
 // The `../` re-anchors to the root only when the remainder really exists there.
 test("verifyCitations re-anchors a leading ../ but still rejects what does not exist", async () => {
   const ok = await verifyCitations(`see [${PKG}](../${PKG}:3) and (../../${PKG})`);

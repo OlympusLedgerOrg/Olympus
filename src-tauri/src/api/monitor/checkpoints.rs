@@ -43,7 +43,7 @@ const MAX_LIMIT: i64 = 200;
 /// `anchor_hash`, without trusting this server.
 ///
 /// It carries the same signed values as a v6 checkpoint bundle
-/// (`docs/checkpoint-bundle-schema.md`) in a different layout: here the
+/// (`docs/reference/checkpoint-bundle-schema.md`) in a different layout: here the
 /// checkpoint fields are flattened camelCase and the append witness is
 /// `appendLeaf` plus `appendPath` (`{path_elements, path_indices}`), where the
 /// bundle nests snake_case objects (`checkpoint.*`, `append.append_siblings`,
