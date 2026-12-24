@@ -64,7 +64,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use olympus_crypto::trust_list::snapshot_digest_v2;
-use olympus_crypto::trust_wire_v2::{TrustTransitionFileV2, TrustTransitionFileWireV2};
+use olympus_crypto::trust_wire::{TrustTransitionFileV2, TrustTransitionFileWireV2};
 use olympus_tauri_lib::trust::offline::{add_approval, approval_message};
 use olympus_tauri_lib::trust::{validate_transition_offline, TrustFreshnessConfig};
 use rand::RngCore;

@@ -5,7 +5,7 @@
 //!
 //! Scope: the protocol data model, its machine-checkable invariants and the
 //! normative deterministic encoders. The serde JSON *storage* shape for
-//! snapshots and signed transition files is the sibling `trust_wire_v2`
+//! snapshots and signed transition files is the sibling `trust_wire`
 //! module (feature `trust-list-wire`), and SLH-DSA approval signatures are
 //! `trust_approval`. The desktop runtime consumes [`TrustRole`] for
 //! role-scoped trusted-issuer resolution (`src-tauri`'s
