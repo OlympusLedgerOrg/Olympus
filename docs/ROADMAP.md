@@ -28,7 +28,8 @@ Shipping and hardening the self-contained desktop node.
   membership on `/zk/verify`.
 - ✅ PDF object-level redaction (ADR-0025/ADR-0030) with signed Merkle
   verification bundles.
-- ✅ External anchoring: RFC 3161 TSA, Sigstore Rekor, OpenTimestamps.
+- ✅ External anchoring: RFC 3161 TSA and OpenTimestamps. (Sigstore Rekor
+  submission is disabled: it needs a dedicated signing key first.)
 - ✅ Olympus-native SBT credentials with optional M-of-N federation quorum.
 - 🔨 Packaging and first-run reliability: signed installers, startup-error
   surfaces, local DB recovery — making the demo path runnable by non-developers.

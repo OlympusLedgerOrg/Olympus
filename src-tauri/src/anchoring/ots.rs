@@ -15,7 +15,7 @@
 //!    the public Bitcoin chain without trusting the calendar at all.
 //!
 //! Olympus persists the pending bytes, then a periodic upgrade cron fetches a
-//! commitment-rooted Timestamp subtree from the same calendar. The client
+//! commitment-rooted Timestamp subtree from the calendar it names. The client
 //! requires a structurally reachable Bitcoin attestation, merges that subtree
 //! into the original receipt, and stores the claimed height/root as unverified
 //! metadata. Independent Bitcoin-chain verification remains a separate step.
@@ -97,7 +97,8 @@ pub async fn submit(
 }
 
 /// Convert a stored pending OTS receipt into a complete one by re-fetching
-/// against the same calendar after Bitcoin has confirmed the commit.
+/// against the calendar the receipt names, after Bitcoin has confirmed the
+/// commit.
 ///
 /// Red-team A-1 / PR F closure. The OpenTimestamps upgrade protocol is
 /// `GET <calendar>/timestamp/<commitment_hex>` where `commitment` is the
@@ -126,6 +127,11 @@ pub async fn try_upgrade(
     pending_bytes: &[u8],
     original_hash: &[u8; 32],
 ) -> Result<Option<VerifiedUpgrade>, AnchorError> {
+    // A pool address hands the digest to another calendar, so ask the calendar
+    // that the receipt names.
+    let calendar = super::ots_tree::upgrade_calendar(pending_bytes, original_hash, calendar_url)
+        .map_err(|e| AnchorError::Parse(format!("walk OTS pending receipt: {e}")))?;
+    let calendar_url = calendar.as_str();
     let commitment =
         super::ots_format::extract_commitment(pending_bytes, original_hash, calendar_url)
             .map_err(|e| AnchorError::Parse(format!("walk OTS pending receipt: {e}")))?;

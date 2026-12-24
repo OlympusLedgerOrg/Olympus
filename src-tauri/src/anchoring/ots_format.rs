@@ -79,10 +79,10 @@ const BITCOIN_BLOCK_HEADER_ATTESTATION_TAG: [u8; 8] =
 /// send in `GET <calendar>/timestamp/<commitment_hex>`.
 ///
 /// `calendar_url` matching is exact byte equality after trimming
-/// trailing slashes — OTS calendar URLs are case-sensitive and the
-/// PendingAttestation's URL is the URL the operator configured (so a
-/// caller submitting to `https://alice.calendar.example` won't match an
-/// attestation that says `https://bob.calendar.example`).
+/// trailing slashes — OTS calendar URLs are case-sensitive, and a
+/// caller passing `https://alice.calendar.example` won't match an
+/// attestation that says `https://bob.calendar.example`. For a receipt from a
+/// pool address, `ots_tree::upgrade_calendar` finds the URL to pass.
 pub fn extract_commitment(
     receipt: &[u8],
     initial_msg: &[u8; 32],
