@@ -5,30 +5,28 @@
 //!
 //! ```text
 //! cargo run -p olympus-desktop --features xml-segmenter --example gen_xml_word_vectors
-//!   → verifiers/test_vectors/xml_word_v4_vectors.json
+//!   → verifiers/test_vectors/xml_word_vectors.json
 //! ```
 //!
-//! **V4 (ADR-0048 step 7).** These fixtures retain historical V4 signatures (BLAKE3
-//! leaves, hex blindings, `:V4` table and payload), so this generator writes
-//! them to their own file. The frozen V3 fixture `xml_word_vectors.json` was
-//! deleted with the V3 verifier paths (ADR-0048 step 8).
+//! The bundles here are **unsigned** segment tables (every V5 bundle field but
+//! `version` and `slh_dsa`); `olympus-crypto`'s `gen_redaction_v5_bundle_vectors`
+//! signs the first case as V5. The Ed25519-signed V4 fixtures that used to live
+//! here retired with the V4 bundle.
 //!
 //! The point of this file is cross-language agreement, not the crypto: every
 //! case pins the **tokenizer** spans (start, end), the skeleton preimage, and
-//! the historical V4 bundle for a fixed blind secret and
-//! issuer key. The Rust verifier, the JavaScript reference and the in-app
+//! the segment table for a fixed blind secret. The Rust verifier, the JavaScript reference and the in-app
 //! verifier must reproduce the same spans and the same root from the same bytes;
 //! a tokenizer drift is otherwise invisible until an honest bundle fails to
 //! verify.
 //!
 //! The bundles are generated here rather than in `olympus-crypto` because that
-//! crate cannot import the `src-tauri` segmenter. They share the shipping producer's artifact transform; the
-//! fixture signer retains V4 so the existing vectors remain reproducible.
+//! crate cannot import the `src-tauri` segmenter. They share the shipping
+//! producer's artifact transform.
 
 use std::collections::HashSet;
 
-use ed25519_dalek::SigningKey;
-use olympus_tauri_lib::api::redaction::{bundle_v4, redact::build_redaction_artifact};
+use olympus_tauri_lib::api::redaction::{redact::build_redaction_artifact, table};
 use olympus_tauri_lib::zk::segment::{xml_word, BlindInput, SegmentManifest, Segmenter};
 use serde_json::{json, Value};
 
@@ -36,9 +34,6 @@ use serde_json::{json, Value};
 const SECRET: [u8; 32] = [0x5a; 32];
 /// The shard the fixture manifests are blinded for.
 const SHARD_ID: &str = "files";
-/// Fixed deterministic Ed25519 issuer seed — its verifying key is emitted so the
-/// verifiers check signatures. NOT a production key.
-const ED25519_SEED: [u8; 32] = [0x37; 32];
 /// Canonical decimal recipient field element used by every bundle.
 const RECIPIENT: &str = "424242";
 
@@ -97,7 +92,7 @@ const CASES: &[(&str, &str)] = &[
     ),
 ];
 
-/// Build a historical V4 fixture using the shared artifact transform.
+/// Build an unsigned segment table using the shared artifact transform.
 fn build_bundle(
     doc: &[u8],
     manifest: &SegmentManifest,
@@ -107,16 +102,15 @@ fn build_bundle(
     let redacted: HashSet<u32> = redacted_ids.iter().copied().collect();
     let (artifact, segments) = build_redaction_artifact(doc, manifest, &redacted, &SECRET)
         .expect("build artifact and segment table");
-    let bundle = bundle_v4::assemble_and_sign(
+    let bundle = table::unsigned_table(
         &manifest.original_root_hex,
         manifest.format.as_tag(),
         recipient,
         segments,
-        &ED25519_SEED,
     )
-    .expect("sign the historical V4 fixture");
-    let mut value = serde_json::to_value(&bundle).expect("serialize V4Bundle");
-    // The vectors carry both the historical bundle and its artifact.
+    .expect("build the segment table");
+    let mut value = serde_json::to_value(&bundle).expect("serialize UnsignedTable");
+    // The vectors carry both the table and its artifact.
     value["artifact_hex"] = Value::String(hex::encode(artifact));
     value
 }
@@ -157,9 +151,6 @@ fn skeleton_redacted(manifest: &SegmentManifest, mut bundle: Value) -> Value {
 }
 
 fn main() {
-    let sk = SigningKey::from_bytes(&ED25519_SEED);
-    let issuer_pubkey_hex = hex::encode(sk.verifying_key().to_bytes());
-
     let mut cases = Vec::new();
     let mut first_manifest: Option<SegmentManifest> = None;
     let mut first_bundle: Option<Value> = None;
@@ -241,18 +232,16 @@ fn main() {
         "protocol": "RFC-0002",
         "redacted_token_hex": hex::encode(xml_word::REDACTED_XML_WORD),
         "blind_secret_hex": hex::encode(SECRET),
-        "issuer_ed25519_pubkey_hex": issuer_pubkey_hex,
         "recipient_id": RECIPIENT,
-        "version": 4,
         "cases": cases,
         "negatives": negatives,
     });
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../verifiers/test_vectors/xml_word_v4_vectors.json"
+        "/../verifiers/test_vectors/xml_word_vectors.json"
     );
     let text = serde_json::to_string_pretty(&out).expect("serialize");
-    std::fs::write(path, text + "\n").expect("write xml_word_v4_vectors.json");
+    std::fs::write(path, text + "\n").expect("write xml_word_vectors.json");
     println!("wrote {path}");
     println!("cases: {}", CASES.len());
 }

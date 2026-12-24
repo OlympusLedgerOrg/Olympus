@@ -1,19 +1,19 @@
 /**
- * RedactionTab — in-app offline verifier for the ADR-0048 V4 and V5
- * signed-Merkle redaction bundles.
+ * RedactionTab — in-app offline verifier for the ADR-0048 V5
+ * signed-Merkle redaction bundle.
  *
  * Three inputs:
  *   1. Redacted artifact file — BLAKE3-hashed in-browser so the operator can
  *      confirm they loaded the right file; its bytes drive revealed-segment
  *      reconstruction in the fold check.
- *   2. Bundle JSON — `{version, original_root, format, segment_count, recipient_id,
- *      segments, nullifier, signature_hex | slh_dsa, ...}`.
- *   3. Issuer public key (hex; Ed25519, or SLH-DSA for V5) — the trust anchor the signature is
+ *   2. Bundle JSON — `{version: 5, original_root, format, segment_count,
+ *      recipient_id, segments, nullifier, slh_dsa, ...}`.
+ *   3. Issuer SLH-DSA public key (hex) — the trust anchor the signature is
  *      checked against.
  *
  * AUDIT runs `verifyRedactionBundle` entirely client-side (no server, no
  * Tauri IPC): structural rules + canonical-form rejects + variable-depth fold
- * == original_root + issuer signature (Ed25519, or SLH-DSA for V5) + nullifier.
+ * == original_root + SLH-DSA issuer signature + nullifier.
  */
 import { useCallback, useRef, useState } from "react";
 import type { RedactionAuditStage } from "../hooks/useRedactionAudit";
@@ -223,7 +223,7 @@ export default function RedactionTab({
           </button>
         </div>
 
-        {/* Issuer pubkey (trust anchor): Ed25519, or SLH-DSA for a V5 bundle */}
+        {/* Issuer pubkey (trust anchor): the SLH-DSA key */}
         <div style={{ marginTop: "0.85rem" }}>
           <label style={{ display: "block" }}>
             <span
@@ -240,7 +240,7 @@ export default function RedactionTab({
               type="text"
               value={issuerPubkeyHex}
               onChange={(e) => onIssuerPubkey(e.target.value)}
-              placeholder="64-hex Ed25519 key, or 128-hex SLH-DSA key for V5"
+              placeholder="128-hex SLH-DSA public key"
               aria-label="Issuer public key"
               style={{
                 fontFamily: "var(--font-terminal)",
@@ -279,9 +279,9 @@ export default function RedactionTab({
             letterSpacing: "0.04em",
           }}
         >
-          AUDIT runs entirely in-app (ADR-0048 V4/V5): the variable-depth fold over the artifact,
-          the issuer signature (Ed25519, or SLH-DSA for V5), and the nullifier are all checked
-          locally — no server round-trip.
+          AUDIT runs entirely in-app (ADR-0048 V5): the variable-depth fold over the artifact, the
+          SLH-DSA issuer signature, and the nullifier are all checked locally — no server
+          round-trip.
         </p>
       </div>
 

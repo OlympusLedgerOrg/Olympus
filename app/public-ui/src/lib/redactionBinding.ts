@@ -1,10 +1,10 @@
 /**
- * ADR-0048 **V4 and V5 redaction bundles** — in-app offline recipient verifier.
+ * ADR-0048 **V5 redaction bundle** — in-app offline recipient verifier.
  *
  * Browser-pure port of the authoritative JavaScript reference
- * `verifiers/javascript/test_redaction.js` (`verifyV4` / `verifyV5` + helpers),
- * which is in turn a port of the canonical Rust `olympus_crypto::redaction_v4`
- * and `redaction_v5` encoders the producer uses. This module lets the in-app
+ * `verifiers/javascript/test_redaction.js` (`verifyBundle` + helpers), which is
+ * in turn a port of the canonical Rust `olympus_crypto::redaction_v4` and
+ * `redaction_v5` encoders the producer uses. This module lets the in-app
  * auditor (and the read-only Tor public_router web auditor, where Tauri IPC
  * isn't available) verify a delivered redacted artifact against a bundle and
  * the issuer's key, with NO server round-trip:
@@ -19,23 +19,25 @@
  *   - recompute table_hash + the signing payload, verify the issuer signature,
  *     recompute + check the nullifier.
  *
- * **V4 (ADR-0048 step 7).** A revealed row carries a 64-hex `blinding_hex`, the
- * leaf is `BLAKE3(OLY:REDACT:LEAF:V1 || C)` over `C = BLAKE3(OLY:REDACT:COMMIT:V1
- * || lp(content) || lp(blinding))`, the fold pads with 32 zero bytes under
- * `OLY:REDACT:NODE:V1`, and the table and payload use the `:V4` domains. The
- * issuer signs the payload with Ed25519. A bundle states `"version": 4`.
+ * **The commitment (ADR-0048 step 7).** A revealed row carries a 64-hex
+ * `blinding_hex`, the leaf is `BLAKE3(OLY:REDACT:LEAF:V1 || C)` over
+ * `C = BLAKE3(OLY:REDACT:COMMIT:V1 || lp(content) || lp(blinding))`, the fold
+ * pads with 32 zero bytes under `OLY:REDACT:NODE:V1`, and the segment table
+ * hashes under `OLY:REDACTION:TABLE:V4`, a tag every V5 bundle signs.
  *
- * **V5 (ADR-0048 step 5).** V4's commitment, table and nullifier, with the
- * payload moved to the `:V5` domain and the Ed25519 signature replaced by an
- * `slh_dsa` block (suite, key ID, SLH-DSA-SHA2-256s signature). The signature
- * is over `BLAKE3(OLY:REDACTION:PQ:V1 || lp(key_id) || BLAKE3(payload))` with
- * FIPS 205 context `OLY:REDACTION:PQ:V1`, and verifies only under a key the
- * caller pins; a key carried in the bundle is never used. This is a port of the
- * V5 path of `test_redaction.js` and `slh_dsa.js`, on `@noble/post-quantum`.
+ * **The bundle (ADR-0048 step 5).** A bundle states `"version": 5`. The table
+ * and nullifier sit under the `OLY:REDACTION_BUNDLE:V5` payload domain, signed
+ * in an `slh_dsa` block (suite, key ID, SLH-DSA-SHA2-256s signature). The
+ * signature is over `BLAKE3(OLY:REDACTION:PQ:V1 || lp(key_id) ||
+ * BLAKE3(payload))` with FIPS 205 context `OLY:REDACTION:PQ:V1`, and verifies
+ * only under a key the caller pins; a key carried in the bundle is never used.
+ * This is a port of `test_redaction.js` and `slh_dsa.js`, on
+ * `@noble/post-quantum`.
  *
- * The ADR-0030 V3 bundle (Pedersen on Baby Jubjub, Poseidon fold) is no longer
- * accepted: ADR-0048 step 8 retired it, and a bundle with no version or
- * `"version": 3` is refused.
+ * Earlier bundles are no longer accepted: the ADR-0030 V3 bundle (Pedersen on
+ * Baby Jubjub, Poseidon fold) was retired in ADR-0048 step 8, and the
+ * Ed25519-signed V4 bundle after it. A bundle stating any version but 5 is
+ * refused.
  *
  * If you change ANY constant or step here, you MUST also update the canonical
  * Rust encoders, the JS reference `verifiers/javascript/test_redaction.js`, and
@@ -44,24 +46,23 @@
  * every redaction audit.
  */
 import { blake3 } from "@noble/hashes/blake3.js";
-import { ed25519 } from "@noble/curves/ed25519.js";
 import { slh_dsa_sha2_256s } from "@noble/post-quantum/slh-dsa.js";
 import { utf8 } from "./bytes";
 
 // ── Domain tags (mirror olympus_crypto::redaction_v4) ────────────────────────
 const NULLIFIER_V1_PREFIX = "OLY:REDACTION:NULLIFIER:V1";
 
-// ADR-0048 step 7: the BLAKE3 commitment V4 bundles fold over (mirror
-// olympus_crypto::redaction_v4).
-const V4_CONTENT_DOMAIN = "OLY:REDACT:CONTENT:V1";
-const V4_COMMIT_DOMAIN = "OLY:REDACT:COMMIT:V1";
-const V4_LEAF_DOMAIN = "OLY:REDACT:LEAF:V1";
-const V4_NODE_DOMAIN = "OLY:REDACT:NODE:V1";
-const V4_ROOT_DOMAIN = "OLY:REDACT:ROOT:V1";
-const BUNDLE_V4_PREFIX = "OLY:REDACTION_BUNDLE:V4";
-const TABLE_V4_PREFIX = "OLY:REDACTION:TABLE:V4";
+// ADR-0048 step 7: the BLAKE3 commitment a bundle folds over (mirror
+// olympus_crypto::redaction_v4). The table tag's `:V4` is part of every V5
+// bundle's signed bytes and must not change.
+const CONTENT_DOMAIN = "OLY:REDACT:CONTENT:V1";
+const COMMIT_DOMAIN = "OLY:REDACT:COMMIT:V1";
+const LEAF_DOMAIN = "OLY:REDACT:LEAF:V1";
+const NODE_DOMAIN = "OLY:REDACT:NODE:V1";
+const ROOT_DOMAIN = "OLY:REDACT:ROOT:V1";
+const TABLE_PREFIX = "OLY:REDACTION:TABLE:V4";
 
-// ADR-0048 step 5: V5 re-signs V4's payload under SLH-DSA-SHA2-256s (mirror
+// ADR-0048 step 5: the bundle payload, signed with SLH-DSA-SHA2-256s (mirror
 // olympus_crypto::redaction_v5).
 const BUNDLE_V5_PREFIX = "OLY:REDACTION_BUNDLE:V5";
 const REDACTION_PQ_KEY_DOMAIN = "OLY:REDACTION:PQ:KEY:V1";
@@ -78,15 +79,15 @@ export const DOMAIN_TAGS_V5 = {
   signature: REDACTION_PQ_DOMAIN,
 } as const;
 
-/** V4 domain tags, pinned by the conformance test against the shared vectors. */
-export const DOMAIN_TAGS_V4 = {
-  content: V4_CONTENT_DOMAIN,
-  commit: V4_COMMIT_DOMAIN,
-  leaf: V4_LEAF_DOMAIN,
-  node: V4_NODE_DOMAIN,
-  root: V4_ROOT_DOMAIN,
-  bundle: BUNDLE_V4_PREFIX,
-  table: TABLE_V4_PREFIX,
+/** Commitment and table domain tags, pinned by the conformance test against the
+ *  shared vectors. */
+export const DOMAIN_TAGS = {
+  content: CONTENT_DOMAIN,
+  commit: COMMIT_DOMAIN,
+  leaf: LEAF_DOMAIN,
+  node: NODE_DOMAIN,
+  root: ROOT_DOMAIN,
+  table: TABLE_PREFIX,
   nullifier: NULLIFIER_V1_PREFIX,
 } as const;
 
@@ -244,33 +245,33 @@ export function validRecipient(s: unknown): boolean {
   return isCanonicalDecimal(s) && BigInt(s as string) < BN254_R;
 }
 
-/** V4 root, leaf and blinding: exactly 64 lowercase-hex chars, any value. */
+/** A root, leaf or blinding: exactly 64 lowercase-hex chars, any value. */
 export function validHex32(s: unknown): boolean {
   return typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
 }
 
-// ── V4 crypto core (mirrors olympus_crypto::redaction_v4) ────────────────────
+// ── crypto core (mirrors olympus_crypto::redaction_v4) ───────────────────────
 
 /**
- * The V4 leaf a verifier recomputes for a revealed segment:
+ * The leaf a verifier recomputes for a revealed segment:
  * `BLAKE3(LEAF || BLAKE3(COMMIT || lp(content) || lp(blinding)))`, where
  * `content = BLAKE3(CONTENT || lp(u32_be(segId)) || lp(bytes))`.
  */
-export function v4RevealedLeaf(
+export function revealedLeaf(
   segId: number,
   contentBytes: Uint8Array,
   blinding: Uint8Array,
 ): Uint8Array {
-  const content = blake3(concatBytes(ascii(V4_CONTENT_DOMAIN), lp(u32be(segId)), lp(contentBytes)));
-  const commitment = blake3(concatBytes(ascii(V4_COMMIT_DOMAIN), lp(content), lp(blinding)));
-  return blake3(concatBytes(ascii(V4_LEAF_DOMAIN), commitment));
+  const content = blake3(concatBytes(ascii(CONTENT_DOMAIN), lp(u32be(segId)), lp(contentBytes)));
+  const commitment = blake3(concatBytes(ascii(COMMIT_DOMAIN), lp(content), lp(blinding)));
+  return blake3(concatBytes(ascii(LEAF_DOMAIN), commitment));
 }
 
 /**
- * V4 fold: pad to 2^ceil(log2 N) with 32 zero bytes, `BLAKE3(NODE || l || r)`,
+ * Fold: pad to 2^ceil(log2 N) with 32 zero bytes, `BLAKE3(NODE || l || r)`,
  * then `BLAKE3(ROOT || u32be(N) || top)`, so the root commits to the count.
  */
-export function v4FoldRoot(leaves: Uint8Array[]): Uint8Array {
+export function foldRoot(leaves: Uint8Array[]): Uint8Array {
   const n = leaves.length;
   if (n < 2 || BigInt(n) > MAX_REDACTION_SEGMENTS) throw new Error("N out of [2, 2^16]: " + n);
   let width = 1;
@@ -280,16 +281,16 @@ export function v4FoldRoot(leaves: Uint8Array[]): Uint8Array {
   while (level.length > 1) {
     const next: Uint8Array[] = [];
     for (let i = 0; i < level.length; i += 2) {
-      next.push(blake3(concatBytes(ascii(V4_NODE_DOMAIN), level[i], level[i + 1])));
+      next.push(blake3(concatBytes(ascii(NODE_DOMAIN), level[i], level[i + 1])));
     }
     level = next;
   }
-  return blake3(concatBytes(ascii(V4_ROOT_DOMAIN), u32be(n), level[0]));
+  return blake3(concatBytes(ascii(ROOT_DOMAIN), u32be(n), level[0]));
 }
 
 /**
  * Per-format content_bytes for a revealed segment (ADR-0030 §3 table). Returns
- * the bytes fed to `v4RevealedLeaf`. ooxml-part binds `lp(label) || payload`.
+ * the bytes fed to `revealedLeaf`. ooxml-part binds `lp(label) || payload`.
  */
 export function revealedContentBytes(
   format: string,
@@ -828,7 +829,7 @@ function ooxmlArtifactSpans(artifact: Uint8Array, expectedN: number, exact = tru
 //
 // A byte-exact port of src-tauri/src/zk/segment/pdf_textrun.rs and of the two
 // offline verifiers' arms. Four implementations must now agree on every byte;
-// the vectors in verifiers/test_vectors/redaction_textrun_v4_vectors.json come from
+// the vectors in verifiers/test_vectors/redaction_textrun_vectors.json come from
 // the real producer, so a divergence here fails the conformance test rather than
 // certifying a bundle the producer never made.
 
@@ -1127,8 +1128,8 @@ function pdfTextRunSpans(artifact: Uint8Array): ArtifactSpan[] {
 //
 // A byte-exact port of src-tauri/src/zk/segment/xml_word.rs and of the other
 // verifiers' arms. Words are maximal runs of non-XML-whitespace bytes in
-// character data; markup is skipped and never tokenized. The signed vectors in
-// xml_word_v4_vectors.json come from the real producer, so a tokenizer divergence
+// character data; markup is skipped and never tokenized. The vectors in
+// xml_word_vectors.json come from the real producer, so a tokenizer divergence
 // fails conformance instead of certifying a bundle the producer never made.
 
 function isXmlWs(b: number): boolean {
@@ -1390,12 +1391,11 @@ function validateRedactedBytes(
 // ── encodings (ADR-0030 §2) ──────────────────────────────────────────────────
 
 /**
- * table_hash = BLAKE3(TABLE_V4 || for each seg: u32(id) || u8(redacted) ||
+ * table_hash = BLAKE3(TABLE || for each seg: u32(id) || u8(redacted) ||
  *   u64(offset) || u64(length) || lp(label) || lp(redacted?leaf_hex:blinding_hex)).
- * V5 keeps V4's table.
  */
 export function tableHash(segments: RedactionSegment[]): Uint8Array {
-  const parts: Uint8Array[] = [ascii(TABLE_V4_PREFIX)];
+  const parts: Uint8Array[] = [ascii(TABLE_PREFIX)];
   for (const s of segments) {
     parts.push(u32be(s.segment_id));
     parts.push(new Uint8Array([s.redacted ? 0x01 : 0x00]));
@@ -1414,10 +1414,9 @@ export function signingPayload(
   n: number,
   recipientDec: string,
   th: Uint8Array,
-  version: BundleVersion,
 ): Uint8Array {
   return concatBytes(
-    ascii(version === 5 ? BUNDLE_V5_PREFIX : BUNDLE_V4_PREFIX),
+    ascii(BUNDLE_V5_PREFIX),
     lp(ascii(rootHex)),
     lp(ascii(format)),
     u32be(n),
@@ -1432,10 +1431,7 @@ export function nullifier(rootRaw32: Uint8Array, th: Uint8Array, recipientDec: s
 
 // ── bundle types (mirror the Rust serde shape) ───────────────────────────────
 
-/** Bundle version: 4 (ADR-0048 step 7) or 5 (ADR-0048 step 5). */
-export type BundleVersion = 4 | 5;
-
-/** One segment row of a V4 or V5 bundle (V5 rows are V4 rows). */
+/** One segment row of a bundle or an unsigned table. */
 export interface RedactionSegment {
   segment_id: number;
   redacted: boolean;
@@ -1451,7 +1447,7 @@ export interface RedactionSegment {
   leaf_hex?: string;
 }
 
-/** A V5 bundle's issuer signature block. */
+/** A bundle's issuer signature block. */
 export interface SlhDsaBlock {
   /** Must be `slh-dsa-sha2-256s`. */
   suite: string;
@@ -1461,10 +1457,11 @@ export interface SlhDsaBlock {
   signature_hex: string;
 }
 
-/** A complete V4 or V5 redaction bundle. */
+/** A complete V5 redaction bundle, or (with no `version` and no `slh_dsa`)
+ *  the unsigned segment table a test fixture carries. */
 export interface RedactionBundle {
-  /** `4` or `5`. Typed loosely so a dropped bundle of any version can be
-   *  parsed and then refused by the verifier. */
+  /** `5`. Typed loosely so a dropped bundle of any version can be parsed and
+   *  then refused by the verifier. */
   version?: number;
   /** 64-char lowercase hex of the committed variable-depth fold root. */
   original_root: string;
@@ -1476,9 +1473,7 @@ export interface RedactionBundle {
   segments: RedactionSegment[];
   /** 64-char lowercase hex BLAKE3 nullifier (derived; recompute-and-check). */
   nullifier: string;
-  /** V4 only: Ed25519 signature over the signing payload, hex. */
-  signature_hex?: string;
-  /** V5 only: the SLH-DSA issuer signature over the V5 payload. */
+  /** The SLH-DSA issuer signature over the V5 payload. */
   slh_dsa?: SlhDsaBlock;
   /** Optional convenience hint — NOT authoritative; the signature is. */
   table_hash_hex?: string;
@@ -1500,21 +1495,8 @@ export interface VerifyRedactionOptions {
 export type PinnedPqKey = string | Uint8Array;
 
 /**
- * Full V4 verification (ADR-0048 step 7): structure, canonical form, the BLAKE3
- * leaf and fold, the table and payload, the Ed25519 issuer signature and the
- * nullifier. Throws on the FIRST failed check.
- */
-export function verifyV4(
-  bundle: RedactionBundle,
-  issuerPubkey: Uint8Array,
-  format: string,
-  opts: VerifyRedactionOptions = {},
-): void {
-  verifyBundleAs(4, bundle, issuerPubkey, [], format, opts);
-}
-
-/**
- * Full V5 verification (ADR-0048 step 5): V4's checks, then the SLH-DSA issuer
+ * Full V5 verification (ADR-0048 step 5): structure, canonical form, the
+ * BLAKE3 leaf and fold, the table and payload, then the SLH-DSA issuer
  * signature against `trustedKeys` (64-byte public keys the caller pins), then
  * the nullifier. A key carried in the bundle is never used. Throws on the FIRST
  * failed check.
@@ -1535,7 +1517,38 @@ export function verifyV5(
     }
     return bytes;
   });
-  verifyBundleAs(5, bundle, null, pins, format, opts);
+  // Same order as the Rust verifier: the signature block is required before
+  // the table is checked.
+  if (bundle.version !== 5) throw new Error("not a V5 bundle");
+  if (bundle.slh_dsa === undefined) throw new Error("V5 bundle missing slh_dsa");
+  const payload = checkTable(bundle, format, opts);
+  const block = bundle.slh_dsa;
+  const key = v5IssuerKey(block, pins);
+  const ok = slh_dsa_sha2_256s.verify(
+    hexToBytes(block.signature_hex),
+    redactionPqDigest(hexToBytes(block.key_id_hex), payload),
+    key,
+    { context: ascii(REDACTION_PQ_DOMAIN) },
+  );
+  if (!ok) throw new Error("SLH-DSA signature invalid");
+  checkNullifier(bundle);
+}
+
+/**
+ * Every check `verifyV5` makes except the signature, in the same order, for
+ * the producer's unsigned table fixtures (no `version`, no `slh_dsa`). It
+ * certifies nothing about who issued the table; the conformance tests use it.
+ */
+export function verifyTable(
+  bundle: RedactionBundle,
+  format: string,
+  opts: VerifyRedactionOptions = {},
+): void {
+  if (bundle.version !== undefined || bundle.slh_dsa !== undefined) {
+    throw new Error("not an unsigned table");
+  }
+  checkTable(bundle, format, opts);
+  checkNullifier(bundle);
 }
 
 const isLowerHex = (s: unknown, len: number): s is string =>
@@ -1568,30 +1581,12 @@ function legacyBlinding(s: RedactionSegment): unknown {
   return (s as { blinding_decimal?: unknown }).blinding_decimal;
 }
 
-function verifyBundleAs(
-  version: BundleVersion,
+/** Steps 1–3 and the signed payload of step 4. Returns the signed payload. */
+function checkTable(
   bundle: RedactionBundle,
-  issuerPubkey: Uint8Array | null,
-  trustedPqKeys: Uint8Array[],
   format: string,
   opts: VerifyRedactionOptions,
-): void {
-  // Same order as the Rust verifier: the signature fields that do not need
-  // the table are checked first.
-  if (version === 5) {
-    if (bundle.version !== 5) throw new Error("not a V5 bundle");
-    if (bundle.signature_hex !== undefined && bundle.signature_hex !== "") {
-      throw new Error("V5 bundle carries an Ed25519 signature_hex");
-    }
-    if (bundle.slh_dsa === undefined) throw new Error("V5 bundle missing slh_dsa");
-  } else {
-    if (bundle.version === 5) throw new Error("V5 bundle needs pinned SLH-DSA keys");
-    if (bundle.slh_dsa !== undefined) throw new Error("V4 bundle carries slh_dsa");
-  }
-  // V5 rows, roots and leaves are V4's: raw BLAKE3 outputs.
-  if (bundle.version !== version) {
-    throw new Error(`bundle version mismatch: ${String(bundle.version)} != ${version}`);
-  }
+): Uint8Array {
   const verifyFold = opts.verifyFold !== false;
   const segs = bundle.segments;
   const n = bundle.segment_count;
@@ -1667,7 +1662,7 @@ function verifyBundleAs(
         throw new Error("non-canonical blinding_hex at seg " + s.segment_id);
       }
       if (legacyBlinding(s) !== undefined) {
-        throw new Error("V4 seg carries blinding_decimal");
+        throw new Error("revealed seg carries blinding_decimal");
       }
       if (s.leaf_hex !== undefined) {
         throw new Error("revealed seg carries leaf_hex");
@@ -1713,72 +1708,48 @@ function verifyBundleAs(
           throw new Error("byte range outside artifact at seg " + s.segment_id);
         }
         const cb = revealedContentBytes(format, slice, s.label ?? "", span.kind, span.preimage);
-        leaves.push(v4RevealedLeaf(s.segment_id, cb, hexToBytes(s.blinding_hex as string)));
+        leaves.push(revealedLeaf(s.segment_id, cb, hexToBytes(s.blinding_hex as string)));
       }
     }
-    const rootHex = bytesToHex(v4FoldRoot(leaves));
+    const rootHex = bytesToHex(foldRoot(leaves));
     if (rootHex !== bundle.original_root) {
       throw new Error("fold != original_root");
     }
   }
 
-  // 4. table_hash + payload + signature + nullifier. table_hash is re-derived
-  //    SOLELY from `segments`; the `table_hash_hex` field is a convenience hint,
-  //    NOT authoritative — the signature over the recomputed payload is. So
-  //    flipping a flag changes the recomputed table_hash and breaks the signature.
-  const th = tableHash(segs);
-  const payload = signingPayload(bundle.original_root, format, n, bundle.recipient_id, th, version);
-  if (version === 5) {
-    const block = bundle.slh_dsa as SlhDsaBlock;
-    const key = v5IssuerKey(block, trustedPqKeys);
-    const keyId = hexToBytes(block.key_id_hex);
-    const ok = slh_dsa_sha2_256s.verify(
-      hexToBytes(block.signature_hex),
-      redactionPqDigest(keyId, payload),
-      key,
-      { context: ascii(REDACTION_PQ_DOMAIN) },
-    );
-    if (!ok) throw new Error("SLH-DSA signature invalid");
-  } else {
-    if (typeof bundle.signature_hex !== "string" || issuerPubkey === null) {
-      throw new Error("bundle missing Ed25519 signature_hex");
-    }
-    const sig = hexToBytes(bundle.signature_hex);
-    if (!ed25519.verify(sig, payload, issuerPubkey)) {
-      throw new Error("Ed25519 signature invalid");
-    }
-  }
+  // 4. table_hash + payload. table_hash is re-derived SOLELY from `segments`;
+  //    the `table_hash_hex` field is a convenience hint, NOT authoritative —
+  //    the signature over the recomputed payload is. So flipping a flag
+  //    changes the recomputed table_hash and breaks the signature.
+  return signingPayload(bundle.original_root, format, n, bundle.recipient_id, tableHash(segs));
+}
 
-  const rootRaw = hexToBytes(bundle.original_root);
-  const nf = nullifier(rootRaw, th, bundle.recipient_id);
+/** Recompute the nullifier; run after the signature check. */
+function checkNullifier(bundle: RedactionBundle): void {
+  const th = tableHash(bundle.segments);
+  const nf = nullifier(hexToBytes(bundle.original_root), th, bundle.recipient_id);
   if (bytesToHex(nf) !== bundle.nullifier) {
     throw new Error("nullifier mismatch");
   }
 }
 
 /**
- * Version-aware in-app verifier: runs the full V5 verification for a bundle
- * stating `"version": 5` (against `trustedPqKeys`, the pinned SLH-DSA issuer
- * keys) and the full V4 verification for one stating `4` (against the Ed25519
- * `issuerPubkeyHex`). Any other version, including a retired V3 bundle that
- * states none, is refused. Errors are returned as `{ ok: false, reason }`.
+ * In-app verifier: runs the full V5 verification against `trustedPqKeys`, the
+ * pinned SLH-DSA issuer keys. A bundle stating any other version, including a
+ * retired V3 (none) or V4 bundle, is refused. Errors are returned as
+ * `{ ok: false, reason }`.
  */
 export function verifyRedactionBundle(
   bundle: RedactionBundle,
   artifactBytes: Uint8Array,
-  issuerPubkeyHex: string,
   format: string,
-  trustedPqKeys: PinnedPqKey[] = [],
+  trustedPqKeys: PinnedPqKey[],
 ): { ok: boolean; reason?: string } {
   try {
-    if (bundle.version === 5) {
-      verifyV5(bundle, trustedPqKeys, format, { artifactBytes });
-      return { ok: true };
-    }
-    if (bundle.version !== 4) {
+    if (bundle.version !== 5) {
       throw new Error("unsupported bundle version " + String(bundle.version));
     }
-    verifyV4(bundle, hexToBytes(issuerPubkeyHex.trim()), format, { artifactBytes });
+    verifyV5(bundle, trustedPqKeys, format, { artifactBytes });
     return { ok: true };
   } catch (e) {
     return { ok: false, reason: e instanceof Error ? e.message : String(e) };

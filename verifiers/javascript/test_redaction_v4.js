@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-// The JavaScript redaction V4 port must reproduce every opening, fold and
-// bundle in the shared ADR-0048 step 7 vectors, and reject the tampered ones.
+// The JavaScript redaction commitment port must reproduce every opening, fold,
+// table and nullifier in the shared ADR-0048 step 7 vectors, and reject the
+// tampered ones.
 "use strict";
 
 const assert = require("assert");
@@ -16,7 +17,11 @@ const v = JSON.parse(
 const hx = (u) => Buffer.from(u).toString("hex");
 const bytes = (h) => Uint8Array.from(Buffer.from(h, "hex"));
 
-assert.deepStrictEqual(v.domains, r.DOMAINS);
+// The vectors still list the retired Ed25519 V4 bundle domain; nothing here
+// encodes a V4 payload any more.
+const { bundle: retiredV4Bundle, ...domains } = v.domains;
+assert.strictEqual(retiredV4Bundle, "OLY:REDACTION_BUNDLE:V4");
+assert.deepStrictEqual(domains, r.DOMAINS);
 assert.strictEqual(v.min_segments, r.MIN_SEGMENTS);
 assert.strictEqual(v.max_segments, r.MAX_SEGMENTS);
 
@@ -71,21 +76,13 @@ function replay(b) {
       valueHex: value,
     });
   }
-  return { root: r.foldRoot(leaves), table: r.tableHashV4(rows) };
+  return { root: r.foldRoot(leaves), table: r.tableHash(rows) };
 }
 
 for (const b of v.bundles) {
   const { root, table } = replay(b);
   assert.strictEqual(hx(root), b.original_root, b.note);
   assert.strictEqual(hx(table), b.table_hash, b.note);
-  const msg = r.signingMessageV4(
-    b.original_root,
-    b.format,
-    b.segments.length,
-    b.recipient_id,
-    table,
-  );
-  assert.strictEqual(hx(msg), b.signing_message_hex, b.note);
   assert.strictEqual(hx(r.redactionNullifier(root, table, b.recipient_id)), b.nullifier, b.note);
 }
 
