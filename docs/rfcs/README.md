@@ -58,6 +58,7 @@ pull request. If you are unsure, open a `governance`-tagged issue and ask.
 | [RFC-0002](0002-xml-word-partition.md) | XML word redaction over a partition of the document | Steps 1–2 landed |
 | [RFC-0000](0000-ooxml-word-partition.md) | Word redaction for Office files (`ooxml-word`) | Draft |
 | [RFC-0000](0000-transparency-receipts.md) | SCITT-style transparency receipts for Olympus bundles | Draft |
+| [RFC-0000](0000-pdf-text-flow.md) | PDF word redaction that hides the word's width (`pdf-textflow`) | Draft |
 | [RFC-0000](0000-width-preserving-redaction.md) | Width-preserving redaction for `pdf-textrun` | Draft |
 | [RFC-0000](0000-commercial-deployment-licensing.md) | Commercial deployment licensing with open verification | Draft |
 | [RFC-0000](0000-contributor-license-agreement.md) | Contributor license agreement and commercial licensing readiness | Draft |
