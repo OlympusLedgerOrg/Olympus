@@ -36,6 +36,7 @@ import { OriginalDropZone } from "./redact/OriginalDropZone";
 import { RecipientField } from "./redact/RecipientField";
 import { RedactProgress } from "./redact/RedactProgress";
 import { SharingExport } from "./redact/SharingExport";
+import { PdfSharingExport } from "./redact/PdfSharingExport";
 import { RedactResult } from "./redact/RedactResult";
 import { accent, purple } from "./redact/theme";
 import { useRedactFileInput } from "./redact/useRedactFileInput";
@@ -345,6 +346,7 @@ export default function RedactTab({ hook }: RedactTabProps) {
         </button>
       </div>
       <SharingExport />
+      <PdfSharingExport />
     </div>
   );
 }
