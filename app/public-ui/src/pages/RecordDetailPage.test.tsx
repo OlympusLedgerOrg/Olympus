@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../lib/api", () => ({
@@ -45,6 +46,10 @@ function newQueryClient() {
   });
 }
 
+function VerifyStub() {
+  return <p>verify page, {JSON.stringify(useLocation().state)}</p>;
+}
+
 function renderAt(path: string) {
   const client = newQueryClient();
   return render(
@@ -52,6 +57,7 @@ function renderAt(path: string) {
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="/record/:proof_id" element={<RecordDetailPage />} />
+          <Route path="/verify" element={<VerifyStub />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -116,6 +122,13 @@ describe("<RecordDetailPage>", () => {
     expect(screen.getByText("5/28/2026, 12:00:00 AM UTC")).toBeInTheDocument();
     // Calls the API with the URL-param proof_id
     expect(mockedGetRecordProof).toHaveBeenCalledWith("pid-1");
+  });
+
+  it("goes back to the verify page with this record's hash", async () => {
+    mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
+    renderAt("/record/pid-1");
+    await userEvent.click(await screen.findByRole("link", { name: /Back to verify/ }));
+    expect(screen.getByText('verify page, {"contentHash":"ch-aaa"}')).toBeInTheDocument();
   });
 
   it("omits Batch ID and the snapshot rows when absent, and never shows Poseidon or Merkle rows", async () => {
