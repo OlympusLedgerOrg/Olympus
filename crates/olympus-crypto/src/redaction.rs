@@ -4,8 +4,8 @@
 //! The redaction commitment (ADR-0048 step 7) and the V5 bundle payload with
 //! its post-quantum issuer signature (ADR-0048 step 5).
 //!
-//! This replaces the Pedersen-on-Baby-Jubjub leaf and the Poseidon fold in
-//! `crate::redaction` (ADR-0025/0026/0030 V3). The segmenters, the segment
+//! This replaces the Pedersen-on-Baby-Jubjub leaf and the Poseidon fold of
+//! the retired V3 redaction module (ADR-0025/0026/0030). The segmenters, the segment
 //! order, the signed table and the variable-depth fold rules stay as they are;
 //! only the hash under them changes.
 //!
@@ -54,8 +54,10 @@
 //!
 //! # The V5 bundle
 //!
-//! A bundle signs the segment table ([`table_hash_v4`]) and the nullifier
-//! under the V5 payload domain with an SLH-DSA-SHA2-256s issuer key:
+//! A bundle signs the segment table ([`table_hash_v4`]) under the V5 payload
+//! domain with an SLH-DSA-SHA2-256s issuer key. The nullifier is not in the
+//! signed bytes: a verifier recomputes it with [`redaction_nullifier`] and
+//! checks it against the bundle.
 //!
 //! ```text
 //! payload = "OLY:REDACTION_BUNDLE:V5" || lp(original_root_hex) || lp(format)
