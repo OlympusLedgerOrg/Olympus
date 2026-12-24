@@ -3,7 +3,7 @@
 # CI-only mirror of the source-pinned Linux/amd64 archive, never an extracted cache.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-pin=pg-embed-local/src/pg_fetch.rs
+pin=vendor/pg-embed-local/src/pg_fetch.rs
 version=$(sed -nE 's/^pub const PG_V15: PostgresVersion = PostgresVersion\("([0-9]+\.[0-9]+\.[0-9]+)"\);$/\1/p' "$pin")
 digest=$(sed -nE '/^const PG_V15_LINUX_AMD64_SHA256: &str =$/ { n; s/^    "([a-f0-9]{64})";$/\1/p; }' "$pin")
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$digest" =~ ^[a-f0-9]{64}$ ]]
@@ -54,7 +54,7 @@ case "${1:-}" in
             export NO_PROXY="127.0.0.1${NO_PROXY:+,$NO_PROXY}"
             export no_proxy="127.0.0.1${no_proxy:+,$no_proxy}"
         fi
-        cargo test --locked --manifest-path pg-embed-local/Cargo.toml \
+        cargo test --locked --manifest-path vendor/pg-embed-local/Cargo.toml \
             --tests --no-default-features --features rt_tokio_migrate \
             -- --test-threads=1 --nocapture
         if [[ -n "$server_pid" ]]; then

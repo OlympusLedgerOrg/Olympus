@@ -5,7 +5,7 @@
 //! instead of being transcribed into an environment variable by hand.
 //!
 //! The bundle is embedded at compile time from
-//! `src-tauri/vendor/sigstore/trusted_root.json`; see the `PROVENANCE.md` beside
+//! `vendor/sigstore/trusted_root.json`; see the `PROVENANCE.md` beside
 //! it for the pin, how it was corroborated, and why this is vendored rather than
 //! fetched through a runtime TUF client. Nothing here touches the network.
 //!
@@ -31,7 +31,7 @@ use sha2::{Digest, Sha256};
 use super::AnchorError;
 
 /// Sigstore's trust bundle, pinned in-tree. See `vendor/sigstore/PROVENANCE.md`.
-const TRUSTED_ROOT_JSON: &str = include_str!("../../vendor/sigstore/trusted_root.json");
+const TRUSTED_ROOT_JSON: &str = include_str!("../../../vendor/sigstore/trusted_root.json");
 
 /// The only algorithm `rekor::verify_set` can check. Sigstore's 2025 log is
 /// Ed25519, which this resolver reports as unsupported rather than returning a
@@ -279,7 +279,7 @@ pub fn rekor_key_for(
     }
     Err(AnchorError::NotConfigured(format!(
         "no Rekor log with logID {wanted} in the vendored Sigstore trust root \
-         (src-tauri/vendor/sigstore/trusted_root.json). If this is a private Rekor instance, set \
+         (vendor/sigstore/trusted_root.json). If this is a private Rekor instance, set \
          OLYMPUS_ANCHOR_REKOR_PUBKEY_PEM to its log key; if Sigstore has rotated, re-vendor the \
          trust root per vendor/sigstore/PROVENANCE.md."
     )))

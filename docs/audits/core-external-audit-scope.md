@@ -68,7 +68,7 @@ Questions to answer:
 | Document parsers and redaction    | `src-tauri/src/zk/`, `src-tauri/src/api/redaction/`, `crates/olympus-crypto/src/redaction_*.rs` | 18,900 in `zk/` |
 | HTTP API, authentication, ingest  | `src-tauri/src/api/`, `src-tauri/src/server/`                                        | 26,400 in `api/` |
 | Credentials, trust lists, revocation | `src-tauri/src/api/credentials/`, `src-tauri/src/trust/`, `sbt_pq.rs`, `trust_*.rs` and `revocation_epoch.rs` in `olympus-crypto` | 4,900 in `trust/` |
-| Database setup and migrations     | `src-tauri/src/db/`, `migrations/`, `pg-embed-local/`                                | 9,300 + 4,300 + 9,200 |
+| Database setup and migrations     | `src-tauri/src/db/`, `migrations/`, `vendor/pg-embed-local/`                                | 9,300 + 4,300 + 9,200 |
 
 Questions to answer:
 

@@ -305,6 +305,7 @@ repository, with links to the relevant source evidence.
 | Redaction commitment | At ingest, parts of a supported document (PDF, Office, XML, text) are committed as hiding leaves and folded into its `original_root`. The blinding values depend on a secret, the document and the shard, so equal text in two shards does not give equal leaves. A file that cannot be split is committed whole and cannot be redacted | [`src-tauri/src/zk/segment.rs`](../src-tauri/src/zk/segment.rs); [`crates/olympus-crypto/src/redaction_v4.rs`](../crates/olympus-crypto/src/redaction_v4.rs) |
 | Redaction proof binding | The V5 verifier (`verify_bundle_v5`, ADR-0048 step 5), called with `verify_fold = true`, deterministically replays the redacted artifact, derives offsets/labels from the artifact, recomputes revealed leaves, checks destroyed redacted spans and folds to `original_root`; with `verify_fold = false` it skips the replay and fold. In both modes it checks the segment table and verifies the issuer's SLH-DSA-SHA2-256s signature over the segment table against a pinned redaction issuer key | [`verifiers/rust/src/redaction.rs`](../verifiers/rust/src/redaction.rs); [`verifiers/javascript/test_redaction.js`](../verifiers/javascript/test_redaction.js); [`docs/adr/ADR-0048-post-quantum-archival-suite.md`](adr/ADR-0048-post-quantum-archival-suite.md) |
 | Leftover copies of hidden text | For word-level redaction, Olympus looks for the hidden words in places the redaction cannot change, such as metadata, annotations, attributes and comments. For object-level PDF redaction it reports risky relationships, such as an annotation whose appearance is stored separately. This reduces mistakes; it is not proof that nothing leaks | [`src-tauri/src/zk/segment/pdf_textrun_leaks.rs`](../src-tauri/src/zk/segment/pdf_textrun_leaks.rs); [`src-tauri/src/zk/segment/text_copies.rs`](../src-tauri/src/zk/segment/text_copies.rs); [`src-tauri/src/zk/pdf_redaction_warnings.rs`](../src-tauri/src/zk/pdf_redaction_warnings.rs) |
+| Length of hidden text | A hidden unit becomes a token of fixed size (ADR-0034), and an Office file's stored character counts must be hidden together with a word. **The layout around a hidden word can still give its length away; see T4b** | [`src-tauri/src/zk/segment/pdf_textrun.rs`](../src-tauri/src/zk/segment/pdf_textrun.rs); [`src-tauri/src/zk/segment/ooxml_word_copies.rs`](../src-tauri/src/zk/segment/ooxml_word_copies.rs) |
 | Semantic equivalence | For declared JSON, canonicalization ensures that formatting changes do not mask content changes | [`crates/olympus-crypto/src/canonical.rs`](../crates/olympus-crypto/src/canonical.rs) — JCS/RFC 8785 structure plus NFC normalization of keys and string values, and exact-decimal numbers (not ECMAScript doubles); the module header lists the full rule set |
 
 > **Verifier note:** checking a redacted document takes two steps. The bundle
@@ -347,6 +348,31 @@ digest equality. `docs/reference/court-evidence.md` §3 gives the commands.
   `verify_record`, and the three digests the checkpoint signature covers.
 - [`src-tauri/src/api/redaction/`](../src-tauri/src/api/redaction/) —
   V5 SLH-DSA-signed redaction bundles and manifest-backed redaction transforms.
+
+#### T4b — What a hidden word can still give away
+
+Hiding a word removes its text, not every trace of it. The number and place of the
+hidden units stay visible by design. In a file redacted word by word, a reader may
+also learn:
+
+- **PDF: the width of the word.** Everything between the words is committed and copied
+  byte for byte, including coordinates. Where the PDF places the text after the hidden
+  word separately, the distance is still in the file: the width of the hidden word, plus
+  the space after it. That can pick one name from a short list. The
+  same holds for an underline, a highlight or a link area drawn around the word. A
+  black bar drawn over the gap would not help.
+- **PDF: the number of letters.** Some PDFs place each letter on its own. Each letter
+  is then a unit of its own and leaves its own token.
+- **PDF: which letters.** An embedded font often holds only the letters the document
+  uses. The font is copied unchanged, so a letter that occurs only in the hidden word
+  is still listed there.
+- **Office: hints from the layout.** A column fitted to its widest cell, a text box
+  sized to its text, and the stored line and page counts are kept. A word that Office
+  stores in several pieces leaves one token for each.
+
+Olympus does not warn about any of these today. Where the length of a hidden word
+matters, commit the PDF at object granularity and hide the whole text block. Its
+coordinates go with it, but its fonts stay unless they are hidden too.
 
 ### T5 — Infrastructure / Operational Attacks
 

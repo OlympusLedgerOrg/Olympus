@@ -12,7 +12,7 @@ change log see [`CHANGELOG.md`](../CHANGELOG.md).
 Tauri 2 desktop binary
 ├── Frontend       — React + TypeScript + Vite + Tailwind  (app/public-ui/)
 ├── Axum server    — embedded HTTP API                     (src-tauri/src/server/, api/)
-├── pg_embed       — embedded PostgreSQL                   (pg-embed-local/)
+├── pg_embed       — embedded PostgreSQL                   (vendor/pg-embed-local/)
 ├── sqlx           — migrations + queries                  (migrations/)
 └── ZK runtime     — RISC Zero receipt verification for canonicalization
                      (no Groth16; Baby Jubjub and Poseidon retired, ADR-0048)
@@ -163,7 +163,7 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 ├── crates/olympus-manifest/        dataset manifests (ADR-0027) + content-addressed commitments (RFC-0000 draft)
 ├── clients/cli/                    standalone `olympus` dataset-manifest CLI
 ├── clients/python/                 verify-only Python SDK (`olympus-manifest`)
-├── pg-embed-local/                 pg_embed fork with workspace-local patches
+├── vendor/pg-embed-local/                 pg_embed fork with workspace-local patches
 ├── migrations/                     sqlx migrations (0001 … 0083)
 ├── proofs/
 │   └── zkvm/                       pinned RISC Zero canonicalization guest + build script

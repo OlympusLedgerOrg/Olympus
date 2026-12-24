@@ -178,6 +178,12 @@ Why that is acceptable:
 - the alternative that avoids it (§5(a)) leaves *every* slot uncommitted, which
   is strictly worse.
 
+**It also discloses the hidden word's width** (added 2026-12-24). The slot restores the
+advance the word had, so slot plus token *is* that width. "The channel cannot reveal
+hidden content" above is therefore wrong: a width can pick one name from a short list.
+Today a line shown as a single string does not disclose it; under this RFC every line
+would. See [threat model T4b](../threat-model.md#t4b--what-a-hidden-word-can-still-give-away).
+
 What it costs, stated without hedging: a producer who redacts a word may shift
 the visible position of *later* text on that line, within the cap, and no
 verifier will object. That is a **layout**-integrity loss confined to lines that

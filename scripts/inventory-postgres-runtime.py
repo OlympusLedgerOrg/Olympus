@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
-PIN_FILE = ROOT / "pg-embed-local/src/pg_fetch.rs"
+PIN_FILE = ROOT / "vendor/pg-embed-local/src/pg_fetch.rs"
 INVENTORY = ROOT / "supply-chain/postgres-runtime.json"
 MAVEN = "https://repo.maven.apache.org/maven2/io/zonky/test/postgres"
 NOTICE_NAME = re.compile(r"^(licen[cs]e|copying|copyright|notice|authors)(?:$|[._-])", re.I)

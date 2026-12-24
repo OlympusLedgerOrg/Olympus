@@ -83,7 +83,7 @@ cd verifiers/javascript && npm ci && npm test   # not a pnpm workspace member
 | `proofs/zkvm/` | Pinned RISC Zero canonicalization guest |
 | `migrations/` | `sqlx` SQL migrations (applied on app startup) |
 | `crates/` | Shared Rust crates (`olympus-crypto`, `olympus-manifest`) |
-| `pg-embed-local/` | Vendored fork of `pg_embed` (drives the embedded PostgreSQL) |
+| `vendor/pg-embed-local/` | Vendored fork of `pg_embed` (drives the embedded PostgreSQL) |
 | `verifiers/rust/`, `verifiers/javascript/` | Maintained offline reference verifiers + conformance tests |
 | `docs/` | Architecture notes, ADRs, court-evidence guide |
 

@@ -65,12 +65,12 @@ function git(cwd, ...args) {
 
 /**
  * A minimal `pg-embed-local` crate, committed, so the hook's
- * `cargo fmt --manifest-path pg-embed-local/Cargo.toml --all` step has a real
+ * `cargo fmt --manifest-path vendor/pg-embed-local/Cargo.toml --all` step has a real
  * package to format. `lib.rs` declares `mod other` so `--all` actually reaches
  * `other.rs` — without that the write-scope test would pass vacuously.
  */
 function makePgEmbedCrate(dir) {
-  const crate = path.join(dir, "pg-embed-local");
+  const crate = path.join(dir, "vendor", "pg-embed-local");
   mkdirSync(path.join(crate, "src"), { recursive: true });
   writeFileSync(
     path.join(crate, "Cargo.toml"),
@@ -208,14 +208,14 @@ test(
     const dir = makeRepo();
     try {
       makePgEmbedCrate(dir);
-      const other = path.join(dir, "pg-embed-local", "src", "other.rs");
+      const other = path.join(dir, "vendor/pg-embed-local", "src", "other.rs");
 
       // Stage an edit to one crate file...
       writeFileSync(
-        path.join(dir, "pg-embed-local", "src", "lib.rs"),
+        path.join(dir, "vendor/pg-embed-local", "src", "lib.rs"),
         "pub mod other;\npub fn staged()->u8{2}\n",
       );
-      git(dir, "add", "pg-embed-local/src/lib.rs");
+      git(dir, "add", "vendor/pg-embed-local/src/lib.rs");
 
       // ...and leave a DIFFERENT crate file modified but never staged. It is
       // deliberately unformatted: `cargo fmt --all` rewrites the whole crate,
