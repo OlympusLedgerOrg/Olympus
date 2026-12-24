@@ -16,7 +16,7 @@ import {
   type ConsoleSnapshot,
 } from "../../lib/nodeConsole";
 import { RECEIPT_LABEL, bestReceipt, oldestPending, strongest, type Tone } from "./evidence";
-import { age, bytes, count, elapsed, plural, shortHash } from "./format";
+import { age, bytes, count, elapsed, hostOf, plural, shortHash } from "./format";
 import { Facts, Panel, Reading } from "./Panel";
 
 interface Props {
@@ -39,8 +39,6 @@ const Pill = ({ tone, children }: { tone: Tone; children: string }) => (
 );
 
 const Hash = ({ hex }: { hex: string }) => <code title={hex}>{shortHash(hex)}</code>;
-
-const host = (target: string) => (URL.canParse(target) ? new URL(target).host : target);
 
 /** The only shard, as a card beside the evidence path. Also stands in before the list is read. */
 export function ShardPanel({ snapshot, now }: Props) {
@@ -229,7 +227,7 @@ function CheckpointReceipts({ snapshot, now, receipts }: Props & { receipts: Anc
       <ul className="gm-services" aria-label="Timestamp services">
         {receipts.map((r) => (
           <li key={r.id} data-tone={RECEIPT_LABEL[receiptStage(r)].tone}>
-            <span>{host(r.target)}</span>
+            <span>{hostOf(r.target)}</span>
             <small>
               {age(parseUtc(r.submitted_at), now)} · {RECEIPT_LABEL[receiptStage(r)].label}
             </small>
@@ -324,7 +322,7 @@ export function TimestampsPanel({ snapshot, now }: Props) {
                           <tr key={r.id}>
                             <th scope="row">
                               {KIND[r.anchor_kind] ?? r.anchor_kind}
-                              <small>{host(r.target)}</small>
+                              <small>{hostOf(r.target)}</small>
                             </th>
                             <td>{age(parseUtc(r.submitted_at), now)}</td>
                             <td>

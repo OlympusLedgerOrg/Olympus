@@ -4,7 +4,7 @@
 /**
  * Read-only node observations for the operator console.
  *
- * Every call here is a GET on a route the embedded server already serves; the
+ * Every call here is a GET on a route of the embedded server; the
  * admin gate is the server's (`require_admin_auth` / `require_admin`), never
  * this module's. Types mirror the Rust response structs named beside them.
  */
@@ -176,6 +176,25 @@ export async function getAnchorReceipts(key: string): Promise<AnchorReceipt[]> {
   const path = `/anchors?limit=${RECEIPTS_READ.toString()}`;
   return (await adminGet<{ anchors: AnchorReceipt[] }>(path, key)).anchors;
 }
+
+export interface CalendarReachability {
+  target: string;
+  /** Status of its answer; `null` when nothing answered. */
+  http_status: number | null;
+  no_answer: "timeout" | "connect" | "other" | null;
+  elapsed_ms: number;
+}
+
+/** `GET /anchors/calendars/reachability` */
+export interface ReachabilityReport {
+  /** The server reuses a recent result, so this can be earlier than the request. */
+  checked_at: string;
+  calendars: CalendarReachability[];
+}
+
+/** Asks the node to contact its configured calendars. It submits nothing to them. */
+export const checkCalendars = (key: string) =>
+  adminGet<ReachabilityReport>("/anchors/calendars/reachability", key);
 
 /** Peers still registered; soft-removed rows are history, not peers. */
 export async function getActivePeers(key: string): Promise<PeerNode[]> {
