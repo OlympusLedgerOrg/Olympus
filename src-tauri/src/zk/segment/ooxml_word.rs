@@ -34,8 +34,8 @@ use super::{
 
 /// Destruction token for a number that has to stay a number (a spreadsheet cell or
 /// a chart cache). Close to the largest magnitude a spreadsheet accepts, so it is
-/// never taken for a real value the way `0` would be. The verifiers accept it for
-/// any hidden word, as they do [`REDACTED_XML_WORD`].
+/// never taken for a real value the way `0` would be. The format allows it for
+/// any hidden word, as it does [`REDACTED_XML_WORD`].
 pub const REDACTED_NUMBER: &[u8] = b"-9.99E+307";
 
 /// A package part: its name and its decompressed payload.
@@ -48,7 +48,7 @@ pub(super) fn malformed(detail: String) -> SegmentError {
     }
 }
 
-/// Whether a part is tokenized. Must match the verifiers' rule.
+/// Whether a part is tokenized. The rule is part of the format.
 pub(super) fn is_xml_part(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.ends_with(".xml") || lower.ends_with(".rels")
