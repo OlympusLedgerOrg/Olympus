@@ -69,7 +69,7 @@ use olympus_crypto::trust_list::{
     RotationPolicy, RotationPolicyProfile, TrustApprovalV2, TrustListError, TrustListSnapshotV2,
     TrustRole, TrustTransitionKind,
 };
-use olympus_crypto::trust_wire_v2::{
+use olympus_crypto::trust_wire::{
     PqPubKeyWire, ThresholdPolicyWireV2, TrustApprovalWireV2, TrustSnapshotWireV2,
     TrustTransitionFileV2, TrustWireV2Error,
 };

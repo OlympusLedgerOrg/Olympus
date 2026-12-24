@@ -73,7 +73,7 @@ pub mod checkpoint_quorum;
 /// (`OLY:PERSISTENCE:CHALLENGE:V2`), signed with SLH-DSA-SHA2-256s (ADR-0031 §4
 /// on ADR-0048 step 4).
 #[cfg(all(feature = "persistence-challenge", feature = "slh-dsa"))]
-pub mod persistence_challenge_v2;
+pub mod persistence_challenge;
 
 pub mod request_envelope;
 
@@ -98,7 +98,7 @@ pub mod trust_approval;
 /// Storage form of V2 (post-quantum) trust-list snapshots and transition
 /// files (ADR-0041 amendment 1).
 #[cfg(feature = "trust-list-wire")]
-pub mod trust_wire_v2;
+pub mod trust_wire;
 
 /// Canonical container writers shared by the redaction producer and the
 /// conformance-vector generator (audit V6 `I-01`).
@@ -221,7 +221,7 @@ pub const SMT_ROOT_ATTEST_PREFIX: &[u8] = b"OLY:SMT:ROOT:V1";
 /// Retired domain prefix of the V1 persistence-challenge answer (ADR-0031
 /// §4), whose digest constructor was removed with the Baby Jubjub stack;
 /// live answers sign under `OLY:PERSISTENCE:CHALLENGE:V2`
-/// (`persistence_challenge_v2`). Pinned so the tag is never reused.
+/// (`persistence_challenge`). Pinned so the tag is never reused.
 #[cfg(feature = "persistence-challenge")]
 pub const PERSISTENCE_CHALLENGE_PREFIX: &[u8] = b"OLY:PERSISTENCE:CHALLENGE:V1";
 

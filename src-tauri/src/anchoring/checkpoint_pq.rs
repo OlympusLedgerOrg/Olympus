@@ -903,18 +903,14 @@ fn pinned_in_window_with_config(
 #[cfg(feature = "federation")]
 pub(crate) fn sign_persistence_answer(
     key: &SlhDsaSigningKey,
-    answer: &olympus_crypto::persistence_challenge_v2::PersistenceChallengeAnswerV2<'_>,
+    answer: &olympus_crypto::persistence_challenge::PersistenceChallengeAnswerV2<'_>,
 ) -> Result<CheckpointPqSignature, String> {
     let mut randomizer = Zeroizing::new([0u8; 32]);
     rand::rngs::OsRng
         .try_fill_bytes(randomizer.as_mut())
         .map_err(|e| format!("persistence answer signing randomness: {e}"))?;
-    olympus_crypto::persistence_challenge_v2::sign_persistence_challenge_v2(
-        key,
-        answer,
-        &randomizer,
-    )
-    .map_err(|e| e.to_string())
+    olympus_crypto::persistence_challenge::sign_persistence_challenge_v2(key, answer, &randomizer)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

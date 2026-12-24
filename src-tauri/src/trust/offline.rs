@@ -19,7 +19,7 @@ use olympus_crypto::trust_list::{
     genesis_approval_message_v2, snapshot_digest_v2, trust_recovery_message_v2,
     trust_rotation_message_v2, TrustTransitionKind,
 };
-use olympus_crypto::trust_wire_v2::TrustTransitionFileV2;
+use olympus_crypto::trust_wire::TrustTransitionFileV2;
 use thiserror::Error;
 
 /// Why an approval message or signature could not be produced.

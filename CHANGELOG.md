@@ -384,6 +384,13 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Changed
 
+- **Two `olympus-crypto` modules lose their version suffix (breaking).**
+  `trust_wire_v2` is now `trust_wire` and `persistence_challenge_v2` is now
+  `persistence_challenge` (`olympus-crypto` 0.15.0). The types, functions,
+  domain tags and wire bytes are unchanged. The version bump rebuilds the
+  canonicalization guest, whose image ID moves from `055138b1…1d9f` to
+  `687503efb6508f3f08e841e2536eff6e99826949d851ef0cb36b6de39aa89b31`;
+  receipts for the old image must be re-proven. See ADR-0040.
 - **Rust SMT proof verification requires an expected root (breaking).**
   `olympus_crypto::smt::verify_existence_proof`, `verify_nonexistence_proof`
   and `verify_proof` (`olympus-crypto` 0.14.0) take `&[u8; 32]` instead of

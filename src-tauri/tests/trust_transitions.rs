@@ -28,7 +28,7 @@ use olympus_crypto::trust_list::{
     TrustListSnapshotV2, TrustRole, TrustTransitionKind, TrustedIssuerEntry,
     TRUST_PQ_PUBLIC_KEY_LEN, TRUST_SNAPSHOT_FORMAT_VERSION_V2,
 };
-use olympus_crypto::trust_wire_v2::{TrustApprovalWireV2, TrustTransitionFileV2};
+use olympus_crypto::trust_wire::{TrustApprovalWireV2, TrustTransitionFileV2};
 use olympus_tauri_lib::trust::scheduler::{tick, TickOutcome};
 use olympus_tauri_lib::trust::{
     accept_candidate, activate_transition, load_accepted_chain, reconcile_at_startup,
