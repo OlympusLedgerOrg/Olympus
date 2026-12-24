@@ -1,9 +1,11 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SkinProvider } from "../skins/SkinProvider";
 import { MemoryRouter } from "react-router-dom";
+import type { EmbeddedRedaction } from "../hooks/useEmbeddedRedaction";
+import type { VerdictState } from "../lib/types";
 
 vi.mock("../lib/api", () => ({
   getPublicStats: vi.fn(),
@@ -40,7 +42,7 @@ const fileHook = {
   setApiKey: vi.fn(),
   commitStage: "idle" as const,
   commitError: null,
-  droppedFile: null,
+  droppedFile: null as File | null,
   originalHash: "",
   setOriginalHash: vi.fn(),
   fileProgress: 0,
@@ -99,8 +101,12 @@ const redactCreateHook = {
   reset: vi.fn(),
 };
 
+let setVerdict: (v: VerdictState | null) => void = () => {};
 vi.mock("../hooks/useHashVerification", () => ({
-  useHashVerification: () => hashHook,
+  useHashVerification: (set: typeof setVerdict) => {
+    setVerdict = set;
+    return hashHook;
+  },
 }));
 vi.mock("../hooks/useProofVerification", () => ({
   useProofVerification: () => proofHook,
@@ -113,6 +119,10 @@ vi.mock("../hooks/useAuditProof", () => ({
 }));
 vi.mock("../hooks/useRedactionAudit", () => ({
   useRedactionAudit: () => redactionHook,
+}));
+let embedded: EmbeddedRedaction | null = null;
+vi.mock("../hooks/useEmbeddedRedaction", () => ({
+  useEmbeddedRedaction: () => embedded,
 }));
 vi.mock("../hooks/useRedactionCreate", () => ({
   useRedactionCreate: () => redactCreateHook,
@@ -235,6 +245,53 @@ describe("<HomePage>", () => {
     await userEvent.click(screen.getByRole("button", { name: /Audit a redaction/ }));
     // The audit drop region disappears, replaced by RedactionTab's content
     expect(screen.queryByRole("region", { name: /Drop proof evidence/i })).not.toBeInTheDocument();
+  });
+
+  it("carries a file that was not found over to the redaction audit", async () => {
+    mockedGetPublicStats.mockRejectedValue(new Error("server down"));
+    const file = new File(["x"], "redacted-2.pdf");
+    fileHook.droppedFile = file;
+    try {
+      renderHome();
+      const notFound = { verdict: "unknown", title: "", details: [], displayHash: "ab".repeat(32) };
+      act(() => setVerdict({ ...notFound, source: "hash" } as unknown as VerdictState));
+      expect(screen.queryByText("CHECK_AS_REDACTED_COPY")).toBeNull();
+      act(() => setVerdict({ ...notFound, source: "file" } as unknown as VerdictState));
+      await userEvent.click(screen.getByText("CHECK_AS_REDACTED_COPY"));
+      expect(redactionHook.onFile).toHaveBeenCalledExactlyOnceWith(file);
+      // The tab switch clears the audit first, so it must not drop the file.
+      expect(redactionHook.reset.mock.invocationCallOrder[0]).toBeLessThan(
+        redactionHook.onFile.mock.invocationCallOrder[0],
+      );
+      expect(screen.getByRole("region", { name: /Drop redacted file/i })).toBeInTheDocument();
+    } finally {
+      fileHook.droppedFile = null;
+    }
+  });
+
+  it("answers from the proof inside a PDF instead of NOT FOUND", async () => {
+    mockedGetPublicStats.mockRejectedValue(new Error("server down"));
+    embedded = {
+      status: "genuine",
+      bundle: {
+        segment_count: 3,
+        segments: [{ redacted: true }, { redacted: false }, { redacted: false }],
+      } as never,
+    };
+    try {
+      renderHome();
+      const notFound = { verdict: "unknown" as const, details: [], displayHash: "ab".repeat(32) };
+      act(() => setVerdict({ ...notFound, source: "file" }));
+      expect(screen.getByRole("heading", { name: /Genuine redacted copy/ })).toBeInTheDocument();
+      expect(screen.getByText(/1 of its 3 parts is hidden/)).toBeInTheDocument();
+      expect(screen.queryByText("NOT FOUND")).toBeNull();
+      // A hash typed afterwards is a different question.
+      act(() => setVerdict({ ...notFound, source: "hash" }));
+      expect(screen.queryByText(/Genuine redacted copy/)).toBeNull();
+      expect(screen.getByText("NOT FOUND")).toBeInTheDocument();
+    } finally {
+      embedded = null;
+    }
   });
 
   it("links to /commit so the ingest page is reachable by clicking", () => {

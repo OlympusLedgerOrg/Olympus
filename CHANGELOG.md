@@ -6,6 +6,12 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Added
 
+- **Redacted PDFs carry their own proof.** `POST /redaction/redact` takes
+  `embed_proof` and appends the V5 bundle to a redacted PDF; the response says
+  so in `proofEmbedded`. The desktop app always asks for it, and Verify and
+  Audit a redaction check such a PDF with no separate file. The bundle can still
+  be saved. The offline Rust and JavaScript verifiers still need the bundle and
+  the PDF without its proof (ADR-0030 §3a).
 - **SLH-DSA-only signature envelope suite (ADR-0048 step 5).** The
   ADR-0035 envelope v3 gains `slh-dsa-sha2-256s`: one hedged
   SLH-DSA-SHA2-256s leg over the v3 message, signed with

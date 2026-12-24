@@ -102,6 +102,7 @@ function doneResult(redactedObjIds: number[]): RedactDocumentResponse {
   const redacted = new Set(redactedObjIds);
   return {
     redactedBase64: "QUJD",
+    proofEmbedded: false,
     bundle: {
       version: 4,
       original_root: "cd".repeat(32),
@@ -570,8 +571,26 @@ describe("<RedactTab> (Tauri path)", () => {
     expect(screen.getByText("SAVE_BUNDLE.json")).toBeInTheDocument();
     // The saved path's basename is surfaced.
     expect(screen.getByText("doc_redacted.pdf")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByText("SAVE_BUNDLE.json"));
     expect(hook.downloadBundle).toHaveBeenCalled();
+  });
+
+  // A cancelled save dialog (also how a Windows-blocked save ends) leaves no file.
+  it("says the redacted file was not saved when the save dialog returned no path", () => {
+    const hook = makeHook({
+      stage: "done",
+      fileName: "doc.pdf",
+      fileSize: 320,
+      contentHash: CONTENT_HASH,
+      manifest: manifest([1, 2, 3]),
+      selectedIds: [2],
+      recipientId: "1",
+      result: doneResult([2]),
+      savedRedactedPath: null,
+    });
+    renderWithSkin(<RedactTab hook={hook} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("The redacted file was not saved");
   });
 
   // The hidden browser <input> is not rendered in Tauri mode.

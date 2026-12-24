@@ -113,6 +113,10 @@ pub struct RedactionRedactRequest {
     pub redacted_obj_ids: Vec<u32>,
     /// Recipient field element (canonical decimal string).
     pub recipient_id: String,
+    /// Append the bundle to a redacted PDF, so that the file proves itself
+    /// ([`super::embedded`]). Other formats come back unchanged.
+    #[serde(default)]
+    pub embed_proof: bool,
 }
 
 #[derive(Serialize)]
@@ -126,6 +130,9 @@ pub struct RedactionRedactResponse {
     pub redacted_base64: String,
     /// The V5 signed-Merkle bundle (ADR-0030 shape, ADR-0048 step 5) bound to the artifact above.
     pub bundle: crate::api::redaction::bundle_v5::V5Bundle,
+    /// Whether `redacted_base64` also carries `bundle`. The bundle binds the
+    /// artifact alone, so a verifier must first split the two.
+    pub proof_embedded: bool,
 }
 
 #[derive(Serialize)]
