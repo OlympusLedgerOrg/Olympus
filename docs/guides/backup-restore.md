@@ -39,7 +39,8 @@ are interchangeable.
 | Trusted public-key pins | `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS`, `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`, `OLYMPUS_REDACTION_PQ_TRUSTED_KEYS` | Preserve current and historical public pins, roles, and validity windows needed to verify old evidence. Public pins are not secrets, but integrity matters. |
 | Checkpoint anchor pins | `OLYMPUS_CHECKPOINT_ANCHOR_PINS_FILE` | Preserve with integrity protection. The file only seeds missing `(signer, shard)` anchors; it does not overwrite or repair an anchor regressed by restoring an older database. |
 | Revocation freshness pin | `OLYMPUS_REVOCATION_PIN_FILE`, else desktop `<app-data>/keys/revocation-epoch.pin`, else `<data-dir>/keys/revocation-epoch.pin` | Preserve the newest pin independently of the database snapshot. Install it before first start against a restored database. Never restore an older pin over a newer retained pin. |
-| Database-resident trust state | Checkpoint anchors/frontiers, peer pins and trust/block state, peer checkpoints, quorum pins/approvals, shard registry/overrides, accounts/API-key hashes, signing-key history, blind-secret fingerprint | This rolls back with the database. The revocation pin does not protect it; use the newest consistent database and record checkpoint sizes/anchor state in the manifest. |
+| Checkpoint signing pins | `OLYMPUS_CHECKPOINT_PIN_DIR`, else desktop `<app-data>/keys/`, else `<data-dir>/keys/`; one `checkpoint-<key>-<shard>.pin` per checkpoint key and shard | Same rule as the revocation pin: preserve the newest copies independently of the database snapshot, install them before first start, and never restore an older pin over a newer one. |
+| Database-resident trust state | Checkpoint anchors/frontiers, peer pins and trust/block state, peer checkpoints, quorum pins/approvals, shard registry/overrides, accounts/API-key hashes, signing-key history, blind-secret fingerprint | This rolls back with the database. The revocation and signing pins do not protect it; use the newest consistent database and record checkpoint sizes/anchor state in the manifest. |
 | Federation Tor identity | Desktop `<app-data>/tor/`; headless `<data-dir>/tor/`; identity subtree `tor/state/keystore/hss/olympus-federation/` | Back up separately if peers pin the `.onion` address. Restore with ownership/permissions preserved while federation is disabled. |
 | Configuration that changes identity/evidence | `OLYMPUS_ENV`, channel, federation/quorum settings, ingest parser ID/version/model hash, RFC 3161/OTS/Rekor trust settings, anchor interval, embedded PG port, checkpoint-archive publishing credentials/pins if used | Capture in the deployment manifest. Parser provenance is bound into future leaf hashes; quorum/federation settings change acceptance behavior. |
 | Client/operator material | Dataset CLI `--key-file`, dataset `sidecar.json`, registered operator Ed25519 private keys, raw client API keys, relying-party public pins | Back up under their owners' policies. The database stores hashes/public keys, not raw API keys or client private keys. |
@@ -58,12 +59,12 @@ are interchangeable.
    system. Confirm every private key has an escrow copy under access
    control separate from the database backup.
 3. Quiesce writers or use a transactionally consistent database snapshot.
-   Capture the revocation pin and configuration after the database snapshot
-   point and record that ordering; mixed-time captures can restore a
-   database, pin, key set, and peer state that never coexisted.
-4. Preserve the newest revocation pin independently. A pin copied from the
-   same whole-machine snapshot as the database does not protect against
-   whole-machine rollback.
+   Capture the revocation pin, signing pins and configuration after the
+   database snapshot point and record that ordering; mixed-time captures can
+   restore a database, pin, key set, and peer state that never coexisted.
+4. Preserve the newest revocation pin and checkpoint signing pins
+   independently. A pin copied from the same whole-machine snapshot as the
+   database does not protect against whole-machine rollback.
 5. Embedded PostgreSQL: stop Olympus cleanly and confirm no embedded
    postmaster remains. Copy `olympus-pg/` and `olympus-pg.password`
    together, preserving ownership/permissions, excluding stale lock/pid
@@ -118,6 +119,15 @@ are interchangeable.
    start cleanly. `OLYMPUS_REVOCATION_RECOVERY_PIN` advances an existing
    retained pin under the ADR-0052 procedure; it does not recover a lost
    pin.
+   Install the newest checkpoint signing pins at the same time. If the
+   restored database is behind one, or its records differ, that shard signs
+   nothing and the log names `checkpoint_rollback_below_signing_pin` or
+   `checkpoint_conflicts_with_signing_pin`. That refusal is correct: restore
+   a newer database. If none exists, continuing is a deliberate step: switch
+   to a successor checkpoint key ([key-rotation.md](key-rotation.md)), which
+   starts without pins, keep the old public key pinned, and tell relying
+   parties why. Do not delete a pin to make the old key sign again. Ingest is
+   not stopped by the refusal, so keep it off until this is settled.
 6. Snapshot the restored database/pin before first start. Make the first
    start isolated: federation disabled, external anchoring disabled or
    network-isolated, and no client ingest. Startup runs migrations and
@@ -151,7 +161,8 @@ are interchangeable.
 | Loss | Consequence | Recovery |
 | --- | --- | --- |
 | Database only, keys and pin retained | Records/checkpoints and DB-resident trust state after the backup are gone; identities survive. | Restore the newest consistent database. If it predates the revocation pin, obtain a database containing the pinned history instead of rewinding the pin. |
-| Database older than a checkpoint this node already published | The node cannot tell: the checkpoint it would check itself against rolled back too. Its next checkpoint then conflicts with the published one under the same key, which peers and anyone holding the newer checkpoint can prove. A peer that holds both stops accepting and cosigning this node's checkpoints until its operator re-pins. | Before allowing ingest, compare the restored database's largest checkpoint per shard with the largest one published (peers, archive, exported bundles). If a published one is larger, restore a newer database, or continue under a successor checkpoint key and tell relying parties why. |
+| Database older than a checkpoint this node already signed, signing pins retained | The affected shards sign nothing (see restore step 5). Without that refusal the next checkpoint would conflict with the published one under the same key, which anyone holding both can prove. | Restore a newer database, or continue under a successor checkpoint key and tell relying parties why. |
+| Database older than a published checkpoint, signing pins lost or rolled back with it | The node cannot tell. Its next checkpoint then conflicts with the published one under the same key. A peer that holds both stops accepting and cosigning this node's checkpoints until its operator re-pins. | Before allowing ingest, compare the restored database's largest checkpoint per shard with the largest one published (peers, archive, exported bundles). If a published one is larger, follow the row above. |
 | Checkpoint PQ key | Old checkpoints remain verifiable under the retained public pin; the node cannot sign new checkpoints, federation checkpoints, quorum approvals, or persistence challenges as that identity. | Generate a successor, re-register it with peers, create new anchor/quorum state for the new signer, and publish the change out of band. The old consistency anchor does not transfer. |
 | Credential PQ key | Old credentials remain verifiable under the retained public pin; issuance/revocation under that authority stops. | Generate a successor with correct roles, validity windows, and cosign types. Revocation chaining still depends on the retained pin or a still-trusted revocation signer for the old head. |
 | Redaction PQ key | Old V5 bundles remain verifiable under the retained public pin; new redaction issuance stops. | Generate and pin a successor; retain the old public pin for historical verification. |
