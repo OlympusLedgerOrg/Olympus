@@ -23,32 +23,6 @@ export interface VerdictDetail {
   copyable?: boolean;
 }
 
-// ─── Merkle proof ─────────────────────────────────────────────────────────────
-
-/**
- * Serialised Merkle inclusion proof as returned by the Olympus API.
- *
- * Matches the wire format produced by `protocol/merkle.py::deserialize_merkle_proof`.
- * `siblings` is an ordered list of `[hashHex, is_right]` tuples where `is_right`
- * is `true` when the sibling is to the right of the current node.
- */
-export type OlympusMerkleProofSibling = [hashHex: string, is_right: boolean];
-
-export interface OlympusMerkleProof {
-  /** Hex-encoded BLAKE3 hash of the leaf value (content_hash). */
-  leaf_hash: string;
-  /** Leaf position within the tree. */
-  leaf_index?: number;
-  /** Ordered list of sibling hashes needed to recompute the root. */
-  siblings: OlympusMerkleProofSibling[];
-  /** Expected Merkle root (hex). */
-  root_hash: string;
-  proof_version?: string;
-  tree_version?: string;
-  epoch?: number;
-  tree_size?: number;
-}
-
 // ─── API response types ───────────────────────────────────────────────────────
 
 /**
@@ -134,41 +108,6 @@ export interface ProofVerificationResponse {
 
 /** Response from GET /ingest/records/{proof_id}. */
 export type RecordProofResponse = RecordReceipt;
-
-// ─── Dataset types ────────────────────────────────────────────────────────────
-
-export interface DatasetFile {
-  path: string;
-  byte_size: number;
-  content_hash: string;
-  record_count?: number;
-}
-
-export interface DatasetResponse {
-  dataset_id: string;
-  dataset_name: string;
-  dataset_version: string;
-  license_spdx: string;
-  source_uri: string;
-  epoch: string;
-  commit_id: string;
-  committer_pubkey: string;
-  parent_commit_id: string;
-  files: DatasetFile[];
-}
-
-export interface DatasetVerificationResponse {
-  verified: boolean;
-  checks: Record<string, boolean>;
-  commit_id_valid: boolean | null;
-  signature_valid: boolean | null;
-  chain_valid: boolean | null;
-  rfc3161_valid: boolean | null;
-  timestamp_state?: string;
-  key_revoked: boolean | null;
-  merkle_proof?: OlympusMerkleProof[];
-  zk_proof?: Record<string, unknown>;
-}
 
 // ─── Local state types ────────────────────────────────────────────────────────
 
