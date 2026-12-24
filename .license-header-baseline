@@ -86,8 +86,6 @@ app/public-ui/src/pages/AdminUsersPage.test.tsx
 app/public-ui/src/pages/AdminUsersPage.tsx
 app/public-ui/src/pages/CredentialsPage.test.tsx
 app/public-ui/src/pages/CredentialsPage.tsx
-app/public-ui/src/pages/DatasetPage.test.tsx
-app/public-ui/src/pages/DatasetPage.tsx
 app/public-ui/src/pages/HomePage.test.tsx
 app/public-ui/src/pages/HomePage.tsx
 app/public-ui/src/pages/IngestPage.test.tsx

@@ -44,7 +44,6 @@ export default defineConfig(({ mode }) => {
         "/auth": apiTarget,
         "/health": apiTarget,
         "/ingest": apiTarget,
-        "/datasets": apiTarget,
         "/key": apiTarget,
         "/v1": apiTarget,
         "/zk": apiTarget,

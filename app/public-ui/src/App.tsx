@@ -9,7 +9,6 @@ import StartupErrorScreen from "./components/StartupErrorScreen";
 import ScopeBanner from "./components/ScopeBanner";
 import HomePage from "./pages/HomePage";
 import RecordDetailPage from "./pages/RecordDetailPage";
-import DatasetPage from "./pages/DatasetPage";
 import AdminPage from "./pages/AdminPage";
 import AdminUsersPage from "./pages/AdminUsersPage";
 import CredentialsPage from "./pages/CredentialsPage";
@@ -36,7 +35,6 @@ export default function App() {
                     <Route path="/commit" element={<IngestPage />} />
                     <Route path="/verify" element={<HomePage />} />
                     <Route path="/record/:proof_id" element={<RecordDetailPage />} />
-                    <Route path="/dataset/:dataset_id" element={<DatasetPage />} />
                     <Route path="/keys" element={<AdminPage />} />
                     <Route path="/admin/users" element={<AdminUsersPage />} />
                     <Route path="/admin/godmode" element={<GodmodePage />} />

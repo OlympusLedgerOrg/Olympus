@@ -23,7 +23,6 @@ vi.mock("./hooks/useReleaseChannel", () => ({
 }));
 vi.mock("./pages/HomePage", () => stub("verify"));
 vi.mock("./pages/RecordDetailPage", () => stub("record"));
-vi.mock("./pages/DatasetPage", () => stub("dataset"));
 vi.mock("./pages/AdminPage", () => stub("keys"));
 vi.mock("./pages/AdminUsersPage", () => stub("users"));
 vi.mock("./pages/CredentialsPage", () => stub("credentials"));
