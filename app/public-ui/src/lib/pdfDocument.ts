@@ -28,6 +28,8 @@ export interface PdfPageLike {
     canvas: HTMLCanvasElement;
     canvasContext: CanvasRenderingContext2D;
     viewport: unknown;
+    annotationMode?: number;
+    background?: string;
   }): { promise: Promise<void>; cancel(): void };
   /** The page box in PDF user space, `[x0, y0, x1, y1]`. */
   view: number[];
