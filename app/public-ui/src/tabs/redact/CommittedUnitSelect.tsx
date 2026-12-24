@@ -25,7 +25,8 @@ type Props = {
   bytes: Uint8Array | null;
   selectedIds: readonly number[];
   busy: boolean;
-  onToggle: (id: number) => void;
+  /** Toggle every id in one update; a word can be thousands of segments. */
+  onToggleIds: (ids: readonly number[]) => void;
   onClear: () => void;
 };
 
@@ -184,7 +185,7 @@ function DragUnits({ onSelect }: { onSelect: (ids: number[]) => void }) {
 }
 
 export function CommittedUnitSelect(props: Props) {
-  const { format, objects, segments, bytes, selectedIds, busy, onToggle, onClear } = props;
+  const { format, objects, segments, bytes, selectedIds, busy, onToggleIds, onClear } = props;
   const [mode, setMode] = useState<"click" | "box">("click");
   const [query, setQuery] = useState("");
   const [requestedPage, setPage] = useState(0);
@@ -214,7 +215,7 @@ export function CommittedUnitSelect(props: Props) {
         if (!u.isWord && /thumbnail/i.test(u.label) && !isSelected(u)) ids.add(u.id);
       }
     }
-    for (const id of ids) onToggle(id);
+    if (ids.size > 0) onToggleIds([...ids]);
   }
   const unit =
     format === "xml-word" || format === "ooxml-word"

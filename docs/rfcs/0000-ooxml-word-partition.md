@@ -106,7 +106,8 @@ picture (`thumbnail`), an embedded object that is not an Office file, or macros.
 Such a part can be hidden together with the words.
 
 Another occurrence in the visible text is not refused. It is the operator's
-choice, as in the other word formats.
+choice, as in the other word formats. Nor is a copy of a one-character word or of
+a common word such as "the", which would refuse almost every file.
 
 ## Ingest
 
@@ -122,6 +123,12 @@ As RFC-0001 and RFC-0002:
    three verifiers refused the tag **by name**.
 2. Verifier arms and shared vectors, then the feature default-on with the Redact
    screen. This is the current state.
+
+Rolling back is one-way for committed records. A record committed as `ooxml-word`
+keeps that format, and uploading the file again does not change it. A build
+without the feature cannot redact such a record, so a deployment that has ingested
+Office files must keep it on every node that issues redactions. Recipients need a
+verifier from step 2 or later; older ones refuse the format.
 
 ## Limits
 

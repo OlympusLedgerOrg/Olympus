@@ -46,6 +46,7 @@ import {
   type RedactionSegment,
 } from "./redactionBinding";
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { blake3 } from "@noble/hashes/blake3.js";
 
 interface FormatsVectors {
   version: number;
@@ -629,6 +630,33 @@ describe("redactionBinding V4: shared encoder vectors and mixed versions", () =>
     for (const f of v4d.count_forgeries) {
       expect(bytesToHex(v4FoldRoot(f.leaves.map(hexToBytes))), f.note).not.toBe(f.anchored_root);
     }
+  });
+
+  it("hashes the table of a large Office bundle", () => {
+    // 25,000 words and four parts: about 150,000 table fields, more than an
+    // engine accepts as arguments to one call.
+    const segs: RedactionSegment[] = Array.from({ length: 25_004 }, (_, i) => ({
+      segment_id: i,
+      redacted: false,
+      artifact_offset: i,
+      artifact_length: 1,
+      label: "",
+      blinding_hex: "00".repeat(32),
+    }));
+    const field = 4 + 1 + 8 + 8 + 4 + 4 + 64;
+    const tag = new TextEncoder().encode(DOMAIN_TAGS_V4.table);
+    const expected = new Uint8Array(tag.length + field * segs.length);
+    expected.set(tag);
+    const view = new DataView(expected.buffer);
+    segs.forEach((_, i) => {
+      const at = tag.length + field * i;
+      view.setUint32(at, i);
+      view.setBigUint64(at + 5, BigInt(i));
+      view.setBigUint64(at + 13, 1n);
+      view.setUint32(at + 25, 64);
+      expected.fill(0x30, at + 29, at + field);
+    });
+    expect(bytesToHex(tableHash(segs))).toBe(bytesToHex(blake3(expected)));
   });
 
   it("reproduces the shared V4 table hash, payload and nullifier", () => {

@@ -168,6 +168,12 @@ export function lp(buf: Uint8Array): Uint8Array {
 }
 
 function concatBytes(...parts: Uint8Array[]): Uint8Array {
+  return concatAll(parts);
+}
+
+/** For lists that grow with the artifact: spreading one into `concatBytes` can
+ *  exceed the engine's argument limit and reject a valid bundle. */
+function concatAll(parts: readonly Uint8Array[]): Uint8Array {
   const n = parts.reduce((s, p) => s + p.length, 0);
   const out = new Uint8Array(n);
   let off = 0;
@@ -521,7 +527,7 @@ function validateCanonicalPdfContainer(
     }
     i = j + 1;
   }
-  const expectedXref = concatBytes(...chunks);
+  const expectedXref = concatAll(chunks);
   if (!bytesAt(artifact, xrefOff, expectedXref)) throw new Error("non-canonical pdf container");
 
   let tail = xrefOff + expectedXref.length;
@@ -995,7 +1001,7 @@ function trSkeletonPreimage(body: Uint8Array, elided: [number, number][]): Uint8
     cur = e;
   }
   push(body.slice(cur));
-  return concatBytes(...parts);
+  return concatAll(parts);
 }
 
 /** Strip `N G obj … endobj` framing to the trimmed logical body, as `[lo, hi)`. */
@@ -1213,7 +1219,7 @@ function xmlSkeletonPreimage(b: Uint8Array, words: Array<[number, number]>): Uin
     pos = e;
   }
   parts.push(lp(b.slice(pos)));
-  return concatBytes(...parts);
+  return concatAll(parts);
 }
 
 /** Re-derive every xml-word span from the artifact alone: words 0..W-1, then
@@ -1392,7 +1398,7 @@ export function tableHash(segments: RedactionSegment[]): Uint8Array {
     const valueText = s.redacted ? (s.leaf_hex ?? "") : (s.blinding_hex ?? "");
     parts.push(lp(ascii(valueText)));
   }
-  return blake3(concatBytes(...parts));
+  return blake3(concatAll(parts));
 }
 
 export function signingPayload(

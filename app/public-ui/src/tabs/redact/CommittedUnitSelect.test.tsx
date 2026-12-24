@@ -13,7 +13,7 @@ const xmlSegments = [
 ] as RedactionSegmentDescription[];
 
 function setup(format: Props["format"], over: Partial<Props> = {}) {
-  const onToggle = vi.fn();
+  const onToggleIds = vi.fn();
   render(
     <CommittedUnitSelect
       format={format}
@@ -37,11 +37,11 @@ function setup(format: Props["format"], over: Partial<Props> = {}) {
       busy={false}
       selectedIds={[]}
       onClear={vi.fn()}
-      onToggle={onToggle}
+      onToggleIds={onToggleIds}
       {...over}
     />,
   );
-  return onToggle;
+  return onToggleIds;
 }
 
 function rect(left: number, top: number, width: number, height: number): DOMRect {
@@ -56,12 +56,12 @@ describe("committed selection units", () => {
   ] as const)(
     "clicks and drags existing %s IDs, without toggling selected rows off",
     (format, first, second) => {
-      const onToggle = setup(format, { selectedIds: [0] });
+      const onToggleIds = setup(format, { selectedIds: [0] });
       const firstBox = screen.getByRole("checkbox", { name: `Hide ${first}` });
       const secondBox = screen.getByRole("checkbox", { name: `Hide ${second}` });
       fireEvent.click(secondBox);
-      expect(onToggle).toHaveBeenCalledExactlyOnceWith(1);
-      onToggle.mockClear();
+      expect(onToggleIds).toHaveBeenCalledExactlyOnceWith([1]);
+      onToggleIds.mockClear();
       fireEvent.click(screen.getByRole("button", { name: "Draw box" }));
       const overlay = screen.getByTestId("unit-drag-overlay");
       vi.spyOn(overlay, "getBoundingClientRect").mockReturnValue(rect(0, 0, 200, 100));
@@ -75,12 +75,12 @@ describe("committed selection units", () => {
       }
       fireEvent.pointerDown(overlay, { clientX: 180, clientY: 90, pointerId: 1, button: 0 });
       fireEvent.pointerUp(overlay, { clientX: 10, clientY: 3, pointerId: 1 });
-      expect(onToggle).toHaveBeenCalledExactlyOnceWith(1);
+      expect(onToggleIds).toHaveBeenCalledExactlyOnceWith([1]);
     },
   );
 
   it("lists an Office word once, hides all its pieces and the preview picture", () => {
-    const onToggle = setup("ooxml-word", {
+    const onToggleIds = setup("ooxml-word", {
       segments: [
         { segmentId: 0, kind: "word", text: "Author", redactable: true, shown: false },
         {
@@ -108,7 +108,7 @@ describe("committed selection units", () => {
     expect(names).toEqual(["Hide Smith", "Hide docProps/thumbnail.jpeg", "Hide Author"]);
     expect(screen.getByText("Pay B7")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("checkbox", { name: "Hide Smith" }));
-    expect(onToggle.mock.calls.map(([id]) => id)).toEqual([1, 2, 4]);
+    expect(onToggleIds).toHaveBeenCalledExactlyOnceWith([1, 2, 4]);
   });
 
   it("never offers XML skeleton or OOXML structural parts for drawing", () => {
