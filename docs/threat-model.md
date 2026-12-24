@@ -370,9 +370,19 @@ also learn:
   sized to its text, and the stored line and page counts are kept. A word that Office
   stores in several pieces leaves one token for each.
 
-Olympus does not warn about any of these today. Where the length of a hidden word
-matters, commit the PDF at object granularity and hide the whole text block. Its
-coordinates go with it, but its fonts stay unless they are hidden too.
+For PDFs Olympus checks two of these. It **refuses** to hide a word while a letter that
+only the hidden words use would stay in a font marked as a subset
+([`pdf_textrun_letters.rs`](../src-tauri/src/zk/segment/pdf_textrun_letters.rs)). It
+**warns** when text placed separately right after a hidden word shows its width, which
+includes words placed letter by letter
+([`pdf_textrun_width.rs`](../src-tauri/src/zk/segment/pdf_textrun_width.rs)). Neither is
+a guarantee. Not looked at: underlines, highlights and link areas, what the spacing of a
+justified line or the start of a centred one gives away, fonts that give no widths, and
+the Office hints above.
+
+Where the length of a hidden word matters, commit the PDF at object granularity and hide
+the whole text block. Its coordinates go with it, but its fonts stay unless they are
+hidden too.
 
 ### T5 — Infrastructure / Operational Attacks
 
