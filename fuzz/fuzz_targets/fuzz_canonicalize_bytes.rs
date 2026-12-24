@@ -13,19 +13,21 @@
 //!   short escapes, composed versus decomposed accents, `1.50` versus `15e-1`,
 //!   member order) and the two renderings are checked against each other.
 //!
-//! Invariants, for every input:
+//! Invariants:
 //!
-//! 1. it never panics, and `canonicalize_bytes` agrees with
-//!    `canonicalize_str` (refusing exactly the inputs that are not UTF-8);
-//! 2. canonical output is a fixed point: canonicalizing it again returns it
-//!    unchanged;
-//! 3. two spellings of one value give the same canonical bytes, or are both
-//!    refused;
-//! 4. two numbers canonicalize to the same bytes exactly when they are the
+//! 1. every input, both modes: it never panics, and `canonicalize_bytes`
+//!    agrees with `canonicalize_str` (refusing exactly the inputs that are not
+//!    UTF-8);
+//! 2. every input, both modes: canonical output is a fixed point, so
+//!    canonicalizing it again returns it unchanged;
+//! 3. structured mode: two spellings of one value give the same canonical
+//!    bytes, or are both refused;
+//! 4. structured mode, when the value is an array: of its first eight
+//!    numbers, two canonicalize to the same bytes exactly when they are the
 //!    same decimal value (the property the i64 exponent wrap once broke).
 //!
-//! `fuzz/differential/run.py` compares the same encoder against the Python
-//! and JavaScript encoders; this target covers what needs no second encoder.
+//! Comparing this encoder with the Python and JavaScript encoders needs a
+//! second encoder and lives outside libFuzzer; this target covers the rest.
 #![no_main]
 
 use arbitrary::{Arbitrary, Unstructured};
