@@ -32,9 +32,9 @@ const ignoredPrefixes = [
   ".github/actions/",
   "app/public-ui/dist/",
   "app/public-ui/coverage/",
-  "crates/ppv-lite86-patched/",
+  "vendor/ppv-lite86-patched/",
   "node_modules/",
-  "pg-embed-local/",
+  "vendor/pg-embed-local/",
   "proofs/build/",
   "proofs/keys/",
   "proofs/vendor/",
@@ -136,8 +136,8 @@ export const hasSpdxLicenseHeader = (text) => {
 const bundledLicenseCopies = [
   ["LICENSE", "LICENSES/LICENSE-APACHE-2.0"],
   ["NOTICE", "LICENSES/NOTICE-Olympus"],
-  ["pg-embed-local/LICENSE", "LICENSES/LICENSE-pg-embed-MIT"],
-  ["crates/ppv-lite86-patched/LICENSE-MIT", "LICENSES/LICENSE-ppv-lite86-MIT"],
+  ["vendor/pg-embed-local/LICENSE", "LICENSES/LICENSE-pg-embed-MIT"],
+  ["vendor/ppv-lite86-patched/LICENSE-MIT", "LICENSES/LICENSE-ppv-lite86-MIT"],
 ];
 
 // Upstream texts with no in-repo original to compare against: pin their content.

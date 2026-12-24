@@ -281,7 +281,7 @@ export function planVerification(changedFiles, { fast = false, root = REPO_ROOT 
     ]);
   }
 
-  const pgEmbed = files.filter((file) => under(file, "pg-embed-local"));
+  const pgEmbed = files.filter((file) => under(file, "vendor/pg-embed-local"));
   if (pgEmbed.length > 0) {
     add("pg-embed", pgEmbed, [
       {
@@ -290,7 +290,7 @@ export function planVerification(changedFiles, { fast = false, root = REPO_ROOT 
           "test",
           "--locked",
           "--manifest-path",
-          "pg-embed-local/Cargo.toml",
+          "vendor/pg-embed-local/Cargo.toml",
           "--lib",
           "--no-default-features",
           "--features",

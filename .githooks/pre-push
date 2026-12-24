@@ -129,7 +129,7 @@ while IFS= read -r f; do
         clients/python/*)               NOTE_PY=1 ;;
         proofs/zkvm/*)                  NOTE_ZKVM=1 ;;
         # pg-embed-local is a path dep of olympus-desktop: gate both.
-        pg-embed-local/*)               GATE_PGE=1; IN_DESKTOP=1 ;;
+        vendor/pg-embed-local/*)               GATE_PGE=1; IN_DESKTOP=1 ;;
         # Semgrep rule fixtures are never compiled; the semgrep CI job owns them.
         .semgrep/*)                     : ;;
         # Main workspace, with the dependent-closure applied at map time.
@@ -205,7 +205,7 @@ if [ "${OLYMPUS_PREPUSH_PLAN:-0}" = "1" ]; then
         echo "  cargo test --doc ${SCOPE_ARGS[*]} --quiet"
     fi
     [ "$GATE_VER_RUST" = "1" ] && echo "  cargo test --manifest-path verifiers/rust/Cargo.toml --quiet"
-    [ "$GATE_PGE" = "1" ] && echo "  cargo test --locked --manifest-path pg-embed-local/Cargo.toml --lib --no-default-features --features rt_tokio --quiet"
+    [ "$GATE_PGE" = "1" ] && echo "  cargo test --locked --manifest-path vendor/pg-embed-local/Cargo.toml --lib --no-default-features --features rt_tokio --quiet"
     [ "$GATE_CLI" = "1" ] && echo "  cargo nextest run --locked --manifest-path clients/cli/Cargo.toml --all-features"
     [ "$FE_CHANGED" = "1" ] && echo "  (parallel) frontend tsc -b / eslint / vite build"
     exit 0
@@ -306,7 +306,7 @@ if [ "$GATE_PGE" = "1" ]; then
     # Lib tests only, shared-process, per CLAUDE.md — the crate's own
     # Postgres-spawning test targets flake on Windows and are CI's job.
     run_check "pg-embed-local lib tests" \
-        cargo test --locked --manifest-path pg-embed-local/Cargo.toml \
+        cargo test --locked --manifest-path vendor/pg-embed-local/Cargo.toml \
         --lib --no-default-features --features rt_tokio --quiet
 fi
 
