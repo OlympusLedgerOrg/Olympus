@@ -163,9 +163,10 @@ because the guest links that crate by path: 0.5.0 (#2117) pinned
 (#2122) returned to `43fba4e7…0d12`, 0.8.0 (#2134) pinned `c01fb3d3…8812`,
 0.9.0 (#2216) returned to `da539a8c…e359`, which 0.10.0 (#2226) kept, and
 0.11.0 (#2265) returned to `43fba4e7…0d12`, 0.12.0 (#2274) pinned
-`6a9c991c…b696`, and 0.13.0 (#2283) pinned `2a3aeef5…b510`. The image ID for
-0.14.0 is
-`72ef729b4ab63285a7175b9983b26370480e385569f31d6f09dce2b0628313c0`.
+`6a9c991c…b696`, and 0.13.0 (#2283) pinned `2a3aeef5…b510`. 0.14.0 (#2339)
+pinned `72ef729b…13c0`, which the RISC Zero 3.2.0 cutover (#2364) moved to
+`055138b1…1d9f`. The image ID for 0.15.0 (#2504) is
+`687503efb6508f3f08e841e2536eff6e99826949d851ef0cb36b6de39aa89b31`.
 The authority is the committed
 `proofs/zkvm/canonicalization/olympus_canonicalization_guest.id`, which the
 desktop verifier checks against the image ID it computes from the committed

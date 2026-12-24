@@ -397,7 +397,8 @@ All notable changes to the Olympus protocol are documented in this file.
   `redaction_commitment_vectors.json`, without the retired V4 payload, and
   the JavaScript reference module `redaction_v4.js` is now
   `redaction_commitment.js`. The version bump rebuilds the canonicalization
-  guest, whose image ID moves from `055138b1…1d9f` to IMAGE_ID_PLACEHOLDER;
+  guest, whose image ID moves from `055138b1…1d9f` to
+  `687503efb6508f3f08e841e2536eff6e99826949d851ef0cb36b6de39aa89b31`;
   receipts for the old image must be re-proven. See ADR-0040.
 - **Rust SMT proof verification requires an expected root (breaking).**
   `olympus_crypto::smt::verify_existence_proof`, `verify_nonexistence_proof`

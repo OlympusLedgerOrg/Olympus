@@ -1698,6 +1698,12 @@ jobs:
         working-directory: fuzz
         run: cargo +nightly-2026-07-20 fuzz run fuzz_signature_envelope -- -max_total_time=30
 
+      # Seeded from the committed fuzz/corpus/fuzz_canonicalize_bytes/; the
+      # dictionary carries JSON tokens, escapes and bad UTF-8 sequences.
+      - name: Fuzz canonical JSON (30 s)
+        working-directory: fuzz
+        run: cargo +nightly-2026-07-20 fuzz run fuzz_canonicalize_bytes -- -max_total_time=30 -dict=canonical_json.dict
+
       # Nothing linted the canonical-crypto fuzz harness either: it is its own Cargo root, so the
       # workspace fmt/clippy gates never reached it. Nightly is needed to
       # *run* a fuzzer (sanitizer flags), not to lint one — these use the
