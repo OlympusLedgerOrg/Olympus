@@ -334,7 +334,7 @@ trusted without it.
      "no Groth16 proof" refusal (`:178-185`). The existing
      `append_transition` carries the existence evidence. ADR-0046 adds the
      required SLH-DSA signature and key ID.
-     `docs/checkpoint-bundle-schema.md`, `verify.js`, `verifiers/rust` and the
+     `docs/reference/checkpoint-bundle-schema.md`, `verify.js`, `verifiers/rust` and the
      Python client move to v5 in the same PR. Verifiers stop accepting v4,
      because a v4 bundle's `groth16` block would be checked against a vkey no
      longer shipped.
@@ -472,7 +472,7 @@ keeps them. `proofs/keys/manifests/*.json`, the two committed vkeys,
 `OLYMPUS_CEREMONY_TRUSTED_CONTRIBUTORS_JSON`, with its `exit(2)` path in
 startup. `proofs/zkvm/` stays; it holds the RISC Zero guest.
 
-`docs/quickstart.md` loses the one-time `setup_circuits.sh` step that must
+`docs/guides/quickstart.md` loses the one-time `setup_circuits.sh` step that must
 precede `cargo tauri build`. That removes the main first-build obstacle on
 native Windows, where the setup script does not run.
 

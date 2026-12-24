@@ -3,8 +3,8 @@
 - **Status:** Accepted (2026-12-13); implemented (PR-1…PR-5)
   across the checkpoint-quorum stack (caps, trusted-witness anchor API, cosign responder policy,
   evidence mode + bundle v8, required mode + wire v7). This ADR is the
-  normative record for that stack; `docs/federation.md` §6 is the operator
-  runbook and `docs/checkpoint-bundle-schema.md` the bundle contract.
+  normative record for that stack; `docs/guides/federation.md` §6 is the operator
+  runbook and `docs/reference/checkpoint-bundle-schema.md` the bundle contract.
 - **Builds on:** ADR-0049 (snapshot consistency proofs — the acceptance
   anchor this layer sits on), ADR-0048 (post-quantum archival suite —
   SLH-DSA-SHA2-256s checkpoint keys), ADR-0033 (checkpoint-quorum

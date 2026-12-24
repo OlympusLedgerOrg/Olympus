@@ -28,7 +28,7 @@ body:
     attributes:
       label: Affected document or section
       description: Include the file path and heading or line range when possible.
-      placeholder: docs/quickstart.md — Run in development
+      placeholder: docs/guides/quickstart.md — Run in development
     validations:
       required: true
 

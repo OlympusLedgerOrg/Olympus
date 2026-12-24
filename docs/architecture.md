@@ -84,7 +84,7 @@ a migration.
    implemented. The signed header, ledger commit, sidecar persistence, CLI and
    non-Rust verifiers are not implemented.
 
-The [dataset-provenance overview](dataset-provenance.md) is the canonical summary;
+The [dataset-provenance overview](reference/dataset-provenance.md) is the canonical summary;
 the [EU AI Act crosswalk](compliance/eu-ai-act-mapping.md) maps these fields to
 training-data documentation duties. Both layers prove what was **committed**,
 not that the committed hashes faithfully represent the source files, and not
@@ -267,7 +267,7 @@ step 3) over a BLAKE3 commitment of its fields, at issue time and again
 at revocation time; Baby Jubjub signs no credential. Verifiers re-check
 offline using the issuer's SLH-DSA public key resolved from their own
 trust pins (`OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`), never from the row —
-no callback to the node. See [`docs/sbt-deployment.md`](sbt-deployment.md) for the
+no callback to the node. See [`docs/guides/sbt-deployment.md`](guides/sbt-deployment.md) for the
 verification protocol and [`src-tauri/src/api/credentials/`](../src-tauri/src/api/credentials/)
 for the implementation.
 
@@ -352,7 +352,7 @@ digests binding shard, snapshot root, tree size and timestamp
 (`OLY:SNAPSHOT:PERSIST:V2`) and the shard's SMT root (`OLY:SMT:ROOT:V2`). So
 shard, height, timestamp and the signature itself cannot be relabeled after
 anchoring (`olympus_crypto::checkpoint_v6`).
-See [`docs/court-evidence.md`](court-evidence.md) for the expert-witness
+See [`docs/reference/court-evidence.md`](reference/court-evidence.md) for the expert-witness
 verification protocol.
 
 ## Federation (optional feature)
@@ -401,7 +401,7 @@ shared hold bridges exclusive release to the first runtime connection without
 an unlocked gap. Every physical runtime connection then holds the shared form
 for its lifetime and is attested on every checkout for the lock, identity,
 owner/membership, database/schema/object/default ACLs, off-path access, and the
-[release semantic and DML manifest](external-postgresql-roles.md). SQLx/libpq
+[release semantic and DML manifest](reference/external-postgresql-roles.md). SQLx/libpq
 `PG*` environment shaping and URL session/target overrides are forbidden.
 
 ## Critical invariants
@@ -454,7 +454,7 @@ The app is self-contained — no external services are required to run a base no
   ACLs, verifies the closed semantic catalog, and restores the least-privileged
   `DATABASE_URL` runtime only after attestation; identity, owner/membership,
   path, ACL, grant-option, off-path, and catalog checks repeat on every pool
-  checkout. See [`external-postgresql-roles.md`](external-postgresql-roles.md).
+  checkout. See [`external-postgresql-roles.md`](reference/external-postgresql-roles.md).
 - BLAKE3 CD-HS-ST sparse Merkle tree
 - Ed25519 where it remains load-bearing: signed admin requests, dataset
   headers, the persistent ingest key, signature envelopes, Tor identity
@@ -470,7 +470,7 @@ The app is self-contained — no external services are required to run a base no
 - External anchoring (RFC 3161 / OpenTimestamps), when configured: checkpoints
   can be timestamped by a TSA and committed to Bitcoin via OTS — giving outside parties
   verification paths that do not require trusting the Olympus federation. See
-  [`court-evidence.md`](court-evidence.md).
+  [`court-evidence.md`](reference/court-evidence.md).
 
 No trusted setup remains: the Groth16 ceremony and its circuits were retired
 and deleted (ADR-0045).
@@ -491,9 +491,9 @@ and deleted (ADR-0045).
 ## Where to look next
 
 - [`CHANGELOG.md`](../CHANGELOG.md) — what shipped when
-- [`docs/development.md`](development.md) — common workflows
-- [`docs/quickstart.md`](quickstart.md) — install / build from source
-- [`docs/court-evidence.md`](court-evidence.md) — anchoring verification protocol
-- [`docs/sbt-deployment.md`](sbt-deployment.md) — SBT issuance + offline verification
+- [`docs/guides/development.md`](guides/development.md) — common workflows
+- [`docs/guides/quickstart.md`](guides/quickstart.md) — install / build from source
+- [`docs/reference/court-evidence.md`](reference/court-evidence.md) — anchoring verification protocol
+- [`docs/guides/sbt-deployment.md`](guides/sbt-deployment.md) — SBT issuance + offline verification
 - [`docs/threat-model.md`](threat-model.md) — adversaries and assurances
 - [`docs/audits/2026-07-26-security-audit-report-v6.md`](audits/2026-07-26-security-audit-report-v6.md) — latest security audit (V6; supersedes [V5](audits/archive/SECURITY_AUDIT_REPORT_V5.md))

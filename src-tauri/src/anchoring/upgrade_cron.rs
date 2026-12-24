@@ -2,7 +2,7 @@
 //!
 //! Audit M-A3: `crate::anchoring::ots::try_upgrade` exists but was
 //! never invoked. v0.9 only ever shipped *pending* OTS receipts, and
-//! `docs/court-evidence.md` told courts to run `ots verify <receipt>`
+//! `docs/reference/court-evidence.md` told courts to run `ots verify <receipt>`
 //! against them — which fails on pending receipts because no Bitcoin
 //! commitment exists yet. This cron walks pending receipts shortly after
 //! startup and then every `interval_secs`, and asks each receipt's

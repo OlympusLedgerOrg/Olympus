@@ -5,7 +5,7 @@ funders, and auditors can see where the project is going and where they can
 help. It is intentionally directional, not a contract — dates are targets, and
 priorities shift with security findings and community input.
 
-- **Decision process:** [`docs/governance.md`](governance.md)
+- **Decision process:** [`docs/project/governance.md`](project/governance.md)
 - **How larger changes are proposed:** the RFC process in
   [`docs/rfcs/README.md`](rfcs/README.md)
 - **Release history & protocol changes:** [`CHANGELOG.md`](../CHANGELOG.md)
@@ -51,7 +51,7 @@ review**.
   review of `crates/olympus-crypto`, `src-tauri/`, `proofs/`, and `verifiers/`,
   with remediations tracked as public PRs (see `SECURITY.md`).
 - ☐ **In-band key rotation and revocation.** Procedures live in
-  [docs/key-rotation.md](key-rotation.md). Landed: SLH-DSA credential and
+  [docs/guides/key-rotation.md](guides/key-rotation.md). Landed: SLH-DSA credential and
   checkpoint keys pinned by key ID with validity windows (the Baby Jubjub authority-key
   registry of migration 0056 was retired by migration 0082), per-row-pinned checkpoint-bundle export,
   rotation integration tests, role-separated trust resolution (an
@@ -69,9 +69,9 @@ review**.
 - ☐ **Hardened, portable proof-bundle format** with stronger offline verifier
   tooling and sample packages for non-technical reviewers.
 - ☐ **Pilot deployment** alongside a real public-records / clerk workflow
-  (see [`GRANTS.md`](GRANTS.md)).
+  (see [`GRANTS.md`](project/GRANTS.md)).
 - ☐ **Multi-maintainer governance in effect** — at least two to three active
-  maintainers and a populated [`MAINTAINERS.md`](MAINTAINERS.md) roster, moving
+  maintainers and a populated [`MAINTAINERS.md`](project/MAINTAINERS.md) roster, moving
   governance from bootstrapping to steady-state.
 
 ## Later — post-1.0 (2027+)
@@ -90,6 +90,6 @@ Directional; not yet committed.
 1. **Security findings** take precedence over feature work — always.
 2. **Protocol-impacting changes** require an ADR and follow the RFC process.
 3. **Community input** via `roadmap`-tagged issues and RFCs shapes ordering;
-   maintainers reconcile competing priorities under `docs/governance.md`.
+   maintainers reconcile competing priorities under `docs/project/governance.md`.
 
 _Legend: ✅ done · 🔨 in progress · ☐ planned._

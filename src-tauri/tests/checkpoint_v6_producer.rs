@@ -999,7 +999,7 @@ async fn write_witnessed_exports(
     }
 }
 
-/// Opt-in because this needs all three CLI runtimes. See docs/checkpoint-bundle-schema.md.
+/// Opt-in because this needs all three CLI runtimes. See docs/reference/checkpoint-bundle-schema.md.
 #[tokio::test]
 #[ignore = "requires Node, Python, OpenSSL 3.5+ and the standalone Rust verifier"]
 async fn witnessed_export_matches_offline_clis() {

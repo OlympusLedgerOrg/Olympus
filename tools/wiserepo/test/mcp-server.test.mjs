@@ -24,7 +24,7 @@ import {
 // A real, allowlisted, tens-of-KB file. The agent policy refuses AGENTS.md
 // along with everything else outside the prose/UI allowlist, so the budget
 // tests need a fixture the local model may actually be shown.
-const BIG_ALLOWED_FILE = "docs/court-evidence.md";
+const BIG_ALLOWED_FILE = "docs/reference/court-evidence.md";
 const SUMMARIZE = { taskClass: "summarize" };
 
 test("mcpToolSubset exposes every tool when the allowlist is unset", () => {

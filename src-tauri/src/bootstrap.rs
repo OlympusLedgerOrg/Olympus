@@ -227,7 +227,7 @@ async fn ensure_dev_seed(pool: &PgPool) -> Result<[u8; 32], String> {
 /// it differs.
 ///
 /// This needs no operator confirmation flag: the
-/// ingest key was never protected against accidental swap (`docs/key-rotation.md`
+/// ingest key was never protected against accidental swap (`docs/guides/key-rotation.md`
 /// already documents "set the new `OLYMPUS_INGEST_SIGNING_KEY` and restart,
 /// no overlap window"), so recording every observed pubkey here is a strict
 /// improvement over the prior state (no record at all) with no new footgun —
@@ -332,7 +332,7 @@ pub async fn ensure_ingest_signing_key(pool: &PgPool, pubkey_hex: &str) -> Resul
 }
 
 /// `OLYMPUS_BLIND_SECRET_ROTATION=confirm` is the one-shot operator opt-in
-/// for a redaction-blind-secret change (docs/key-rotation.md), mirroring
+/// for a redaction-blind-secret change (docs/guides/key-rotation.md), mirroring
 /// [`authority_rotation_confirmed`]. Anything else — unset, empty, other
 /// values — refuses to adopt a fingerprint that differs from the registry's
 /// active row.
@@ -439,7 +439,7 @@ pub async fn ensure_redaction_blind_secret_fingerprint(
                 "bootstrap: OLYMPUS_REDACTION_BLIND_SECRET's fingerprint does not match \
                  the active redaction_blind_secret registry row. Refusing to adopt it — \
                  object-redaction ingest/issue will 503 until this is resolved. If this \
-                 is a deliberate rotation, follow docs/key-rotation.md and restart with \
+                 is a deliberate rotation, follow docs/guides/key-rotation.md and restart with \
                  OLYMPUS_BLIND_SECRET_ROTATION=confirm (rotating invalidates \
                  reproducibility of blindings for anything redacted under the prior \
                  secret); otherwise the env var is wrong or unset from a previous value."
@@ -483,7 +483,7 @@ pub async fn ensure_redaction_blind_secret_fingerprint(
                  windowed (valid_until = now) in the registry; unset \
                  OLYMPUS_BLIND_SECRET_ROTATION after this restart. Blindings for objects \
                  redacted under the prior secret can no longer be reproduced; see \
-                 docs/key-rotation.md."
+                 docs/guides/key-rotation.md."
             );
             Ok(true)
         }
