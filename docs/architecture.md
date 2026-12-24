@@ -32,7 +32,7 @@ Quality tooling across both halves: `cargo nextest`, `cargo test --doc`,
 Rust       → Tauri app, Axum HTTP server, cryptographic hot path: BLAKE3,
              Ed25519, SLH-DSA, SMT, canonicalization, embedded PostgreSQL,
              all DB operations, SBT issue/verify/revoke, anchoring
-             (RFC 3161 / Sigstore Rekor / OpenTimestamps), federation
+             (RFC 3161 / OpenTimestamps), federation
              (Tor hidden service + checkpoint gossip).
 TypeScript → React frontend in app/public-ui/.
 ```
@@ -135,8 +135,8 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 | BN254 scalar field (arkworks) | Range checks on decimal field-element encodings that wire formats still carry, such as the redaction `recipient_id`. Baby Jubjub, Pedersen and Poseidon were retired in ADR-0048 step 8, and no code computes them. The persistence-challenge digest still binds a legacy `poseidon_root` decimal string as opaque ASCII |
 | RISC Zero 3.2.0 | Fixed-image canonicalization receipt, composed with a signed BLAKE3 SMT membership proof as `canonicalization_receipt_inclusion` (ADR-0045) |
 | Tor (arti-client 0.49) | Federation hidden services + peer checkpoint gossip (optional `federation` feature) |
-| RFC 3161 | Accredited TSA receipts on every checkpoint (`anchoring/rfc3161.rs`) |
-| Sigstore Rekor | Append-only public transparency log entry per checkpoint (`anchoring/rekor.rs`) |
+| RFC 3161 | TSA receipts on checkpoints, when a TSA is configured (`anchoring/rfc3161.rs`) |
+| Sigstore Rekor | **Disabled.** The client code remains (`anchoring/rekor.rs`), but nothing is submitted |
 | OpenTimestamps + Bitcoin | Bitcoin-anchored receipts upgradeable from pending → full block-header path (`anchoring/ots.rs`) |
 
 ## Repository layout
@@ -158,7 +158,7 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 │   │   ├── canonicalization.rs     fixed-image RISC Zero receipt verification
 │   │   └── snapshot.rs             depth-32 BLAKE3 ledger snapshot (ADR-0048 step 4, ADR-0050)
 │   ├── src/federation/             Tor hidden service + peer gossip (feature = "federation")
-│   └── src/anchoring/              RFC 3161 + Rekor + OpenTimestamps clients
+│   └── src/anchoring/              RFC 3161 + OpenTimestamps clients (Rekor client disabled)
 ├── crates/olympus-crypto/          shared crypto utilities (no PyO3)
 ├── crates/olympus-manifest/        dataset manifests (ADR-0027) + content-addressed commitments (RFC-0000 draft)
 ├── clients/cli/                    standalone `olympus` dataset-manifest CLI
@@ -198,7 +198,7 @@ All routes mount on the embedded Axum server. Authentication is via
 | `/admin/users` (GET) | list users | `admin` |
 | `/key/admin/generate` | mint an admin key | `x-admin-key` header (`OLYMPUS_ADMIN_KEY`) |
 | `/key/admin/reload-keys` | hot-reload signing keys | `x-admin-key` header |
-| `/anchors` | RFC 3161 / Rekor / OTS receipts | `read` / `verify` / `admin` |
+| `/anchors` | RFC 3161 / OTS receipts, plus any older Rekor receipts | `read` / `verify` / `admin` |
 | `/anchors/{id}` | one anchor receipt (JSON metadata) | `read` / `verify` / `admin` |
 | `/anchors/{id}/receipt` | raw receipt bytes (verifier-friendly Content-Type) | `read` / `verify` / `admin` |
 | `/auth/*` | self-service auth (login / whoami / recovery) | varies |
@@ -328,16 +328,19 @@ claim, or an implicit remote prover.
 
 ## Anchoring
 
-External anchoring to three independent third-party services binds a
-signed checkpoint to time, evidence-grade:
+External anchoring binds a signed checkpoint to time through independent
+third-party services. It is optional, and each backend needs its own
+configuration:
 
 - **RFC 3161** TSA (`src-tauri/src/anchoring/rfc3161.rs`) — receipts
   stored verbatim for `openssl ts -verify`.
-- **Sigstore Rekor** (`src-tauri/src/anchoring/rekor.rs`) — signed
-  `hashedrekord/v0.0.1` entries; verifiable with `rekor-cli`.
 - **OpenTimestamps** (`src-tauri/src/anchoring/ots.rs`) — calendar
   receipts upgradeable to Bitcoin block headers; verifiable with
   `ots verify`.
+
+**Sigstore Rekor is disabled.** No dedicated Rekor signing key exists and no other
+key is borrowed for it, so `OLYMPUS_ANCHOR_REKOR_URL` only logs a warning.
+Receipts from older builds stay stored and can be checked with `rekor-cli`.
 
 The anchored payload is the **domain-separated** BLAKE3 digest
 `OLY:CHECKPOINT_ANCHOR:V3 || pq_message || lp(signature)`, not the raw
@@ -463,9 +466,8 @@ The app is self-contained — no external services are required to run a base no
 - Federation feature (`--features federation`): Tor hidden service, peer trust
   management, wire-v7 checkpoint gossip, SLH-DSA checkpoint co-signing,
   equivocation detection
-- External anchoring (RFC 3161 / Sigstore Rekor / OpenTimestamps): every
-  checkpoint can be co-signed by an accredited TSA, registered in a public
-  transparency log, and committed to Bitcoin via OTS — giving outside parties
+- External anchoring (RFC 3161 / OpenTimestamps), when configured: checkpoints
+  can be timestamped by a TSA and committed to Bitcoin via OTS — giving outside parties
   verification paths that do not require trusting the Olympus federation. See
   [`court-evidence.md`](court-evidence.md).
 
