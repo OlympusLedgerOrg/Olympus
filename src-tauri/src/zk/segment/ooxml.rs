@@ -63,7 +63,7 @@ fn malformed(detail: String) -> SegmentError {
 /// Parse a ZIP/OOXML package into `(part_name, decompressed_payload)` pairs,
 /// skipping directory entries, **sorted by name** (the canonical order). Rejects
 /// duplicate names so the `segment_id → name` mapping is unambiguous.
-fn read_parts(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, SegmentError> {
+pub(super) fn read_parts(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, SegmentError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| malformed(format!("not a readable ZIP: {e}")))?;
     if archive.len() > MAX_OOXML_PARTS {
@@ -116,7 +116,7 @@ fn read_parts(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, SegmentError> {
 /// The leaf content input for a part: `lp(part_name) || payload`. Binding the
 /// length-prefixed name (ADR-0005) prevents a payload from being relabelled
 /// under another part's identity without changing the leaf.
-fn part_content_bytes(name: &str, payload: &[u8]) -> Vec<u8> {
+pub(super) fn part_content_bytes(name: &str, payload: &[u8]) -> Vec<u8> {
     let mut v = lp(name.as_bytes());
     v.extend_from_slice(payload);
     v
@@ -126,7 +126,9 @@ fn part_content_bytes(name: &str, payload: &[u8]) -> Vec<u8> {
 /// and the root relationship part are universally mandatory; the main document
 /// part is discovered from the package-level `officeDocument` relationship so a
 /// non-standard (but valid) target name cannot bypass the guard.
-fn structural_part_names(parts: &[(String, Vec<u8>)]) -> Result<HashSet<String>, SegmentError> {
+pub(super) fn structural_part_names(
+    parts: &[(String, Vec<u8>)],
+) -> Result<HashSet<String>, SegmentError> {
     use quick_xml::events::Event;
     use quick_xml::{Reader, XmlVersion};
 
@@ -275,7 +277,7 @@ fn structural_part_names(parts: &[(String, Vec<u8>)]) -> Result<HashSet<String>,
 ///
 /// The bytes come from [`olympus_crypto::container::ooxml`] so this producer and
 /// the conformance-vector generator share one writer (audit V6 `I-01`).
-fn build_canonical_zip(parts: &[(String, Vec<u8>)]) -> Result<Vec<u8>, SegmentError> {
+pub(super) fn build_canonical_zip(parts: &[(String, Vec<u8>)]) -> Result<Vec<u8>, SegmentError> {
     container_ooxml::write_canonical_stored_zip(parts).map_err(|e| malformed(e.to_string()))
 }
 
@@ -344,7 +346,9 @@ fn redacted_parts(
 /// full re-decompression of every entry. For a Stored entry the uncompressed
 /// `size` IS the on-disk data length, so `artifact[offset..offset+len]` is the
 /// raw payload (ADR-0030 §3 `ooxml-part`).
-fn stored_data_spans(artifact: &[u8]) -> Result<HashMap<String, (u64, u64)>, SegmentError> {
+pub(super) fn stored_data_spans(
+    artifact: &[u8],
+) -> Result<HashMap<String, (u64, u64)>, SegmentError> {
     container_ooxml::stored_data_spans(artifact).map_err(|e| malformed(e.to_string()))
 }
 

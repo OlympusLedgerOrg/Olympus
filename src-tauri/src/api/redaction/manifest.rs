@@ -319,11 +319,12 @@ pub(crate) async fn load_object_manifest(
         }
     }
 
-    // `xml-word` ids are positional (words 0..W-1, skeleton W), so the same
+    // `xml-word` ids are positional (words 0..W-1, skeleton W), as are those of
+    // `ooxml-word` (words 0..W-1, parts W..N-1), so the same
     // density is required: a sparse row would pass the strictly-ascending check
     // above and only fail later, when re-emit or describe slides every label
     // onto the wrong word.
-    if format == SegmentFormat::XmlWord
+    if matches!(format, SegmentFormat::XmlWord | SegmentFormat::OoxmlWord)
         && !seg_rows
             .iter()
             .enumerate()
@@ -331,7 +332,10 @@ pub(crate) async fn load_object_manifest(
     {
         return Err(err(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "xml-word manifest segment ids must be dense (0..N-1).",
+            &format!(
+                "{} manifest segment ids must be dense (0..N-1).",
+                format.as_tag()
+            ),
         ));
     }
 

@@ -20,7 +20,7 @@ use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 
 use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
 use crate::state::{self, AppState};
-use crate::zk::segment::apply_redaction_with_spans;
+use crate::zk::segment::{apply_redaction_with_spans, SegmentFormat};
 
 use super::bundle_v4::{V4Error, V4Segment};
 use super::bundle_v5::{self, V5Bundle, V5Error};
@@ -210,9 +210,13 @@ pub fn build_redaction_artifact(
         .map(|s| (s.segment_id, (s.artifact_offset, s.artifact_length)))
         .collect();
 
-    // Only `ooxml-part` binds the part-name label into its leaf; every other
-    // format keys solely on the segment id, so its label is None in the bundle.
-    let is_ooxml = manifest.format == crate::zk::segment::SegmentFormat::OoxmlPart;
+    // Only the Office formats bind a part-name label into a leaf (`ooxml-word`
+    // labels its part segments and no word); every other format keys solely on the
+    // segment id, so its label is None in the bundle.
+    let is_ooxml = matches!(
+        manifest.format,
+        SegmentFormat::OoxmlPart | SegmentFormat::OoxmlWord
+    );
 
     let mut segments: Vec<V4Segment> = Vec::with_capacity(manifest.segments.len());
     for seg in &manifest.segments {

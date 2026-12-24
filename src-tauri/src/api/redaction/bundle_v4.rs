@@ -41,13 +41,14 @@ use thiserror::Error;
 use super::types::bn254_fr_modulus;
 
 /// Frozen format tags — mirror `crate::zk::segment::SegmentFormat::as_tag`.
-const FORMAT_TAGS: [&str; 6] = [
+const FORMAT_TAGS: [&str; 7] = [
     "pdf-object",
     "pdf-xref-stream",
     "text-line",
     "ooxml-part",
     "pdf-textrun",
     "xml-word",
+    "ooxml-word",
 ];
 
 /// `recipient_id` is a BN254 scalar-field element in decimal: at most 78
@@ -74,7 +75,8 @@ pub struct V4Segment {
     /// Byte range **into the redacted artifact** the recipient holds.
     pub artifact_offset: u64,
     pub artifact_length: u64,
-    /// Present (and bound into the leaf) for `ooxml-part`.
+    /// Present (and bound into the leaf) for `ooxml-part`, and for the part
+    /// segments of `ooxml-word`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub label: Option<String>,
     /// Revealed segments only: the 64-hex blinding so the recipient recomputes

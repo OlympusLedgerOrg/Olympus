@@ -37,6 +37,11 @@ use thiserror::Error;
 
 #[path = "segment/ooxml.rs"]
 pub mod ooxml;
+/// Office word segmentation: one leaf per word of every XML part plus one leaf per
+/// package part.
+#[cfg(feature = "ooxml-word-segmenter")]
+#[path = "segment/ooxml_word.rs"]
+pub mod ooxml_word;
 /// ADR-0029 Phase B word-run segmentation (next-phase; gated, not yet wired into
 /// ingest/dispatch — see `docs/plans/visual-box-redaction.md`).
 #[cfg(feature = "textrun-segmenter")]
@@ -99,6 +104,11 @@ pub enum SegmentFormat {
     /// (RFC-0002; [`xml_word`]). A manifest is only produced when the
     /// `xml-segmenter` feature is built; the tag itself round-trips regardless.
     XmlWord,
+    /// Office word granularity — one segment per word of every XML part, plus one
+    /// per package part ([`ooxml_word`]). A manifest is only produced when the
+    /// `ooxml-word-segmenter` feature is built; the tag itself round-trips
+    /// regardless.
+    OoxmlWord,
 }
 
 impl SegmentFormat {
@@ -112,6 +122,7 @@ impl SegmentFormat {
             SegmentFormat::OoxmlPart => "ooxml-part",
             SegmentFormat::PdfTextRun => "pdf-textrun",
             SegmentFormat::XmlWord => "xml-word",
+            SegmentFormat::OoxmlWord => "ooxml-word",
         }
     }
 
@@ -124,6 +135,7 @@ impl SegmentFormat {
             "ooxml-part" => Some(SegmentFormat::OoxmlPart),
             "pdf-textrun" => Some(SegmentFormat::PdfTextRun),
             "xml-word" => Some(SegmentFormat::XmlWord),
+            "ooxml-word" => Some(SegmentFormat::OoxmlWord),
             _ => None,
         }
     }
@@ -1041,6 +1053,10 @@ pub fn segmenter_for(format: SegmentFormat) -> Option<Box<dyn Segmenter>> {
         SegmentFormat::XmlWord => Some(Box::new(xml_word::XmlWordSegmenter)),
         #[cfg(not(feature = "xml-segmenter"))]
         SegmentFormat::XmlWord => None,
+        #[cfg(feature = "ooxml-word-segmenter")]
+        SegmentFormat::OoxmlWord => Some(Box::new(ooxml_word::OoxmlWordSegmenter)),
+        #[cfg(not(feature = "ooxml-word-segmenter"))]
+        SegmentFormat::OoxmlWord => None,
     }
 }
 
@@ -1104,6 +1120,18 @@ pub fn segment_document_with(
                 }
             }
         },
+        // An Office file whose words cannot be committed keeps the part granularity
+        // it had before the word format existed, for the reason given above.
+        #[cfg(feature = "ooxml-word-segmenter")]
+        Some(SegmentFormat::OoxmlPart) => ooxml_word::OoxmlWordSegmenter
+            .extract(bytes, blind)
+            .or_else(|word_error| {
+                tracing::info!(
+                    %word_error,
+                    "ooxml-word extraction failed; committing the document as ooxml-part"
+                );
+                ooxml::OoxmlSegmenter.extract(bytes, blind)
+            }),
         Some(other) => segmenter_for(other)
             .expect("detected format always has a segmenter")
             .extract(bytes, blind),
@@ -1407,6 +1435,7 @@ mod tests {
             SegmentFormat::OoxmlPart,
             SegmentFormat::PdfTextRun,
             SegmentFormat::XmlWord,
+            SegmentFormat::OoxmlWord,
         ] {
             assert_eq!(SegmentFormat::from_tag(f.as_tag()), Some(f));
         }
@@ -1437,6 +1466,10 @@ mod tests {
         assert!(segmenter_for(SegmentFormat::XmlWord).is_some());
         #[cfg(not(feature = "xml-segmenter"))]
         assert!(segmenter_for(SegmentFormat::XmlWord).is_none());
+        assert_eq!(
+            segmenter_for(SegmentFormat::OoxmlWord).is_some(),
+            cfg!(feature = "ooxml-word-segmenter")
+        );
     }
 
     #[test]
