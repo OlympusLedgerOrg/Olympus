@@ -75,7 +75,7 @@ rt_tokio_migrate = [
 
 # This crate is its own workspace root, so it does NOT inherit the repo root's
 # `[profile.dev] opt-level = 1` — `cargo test --manifest-path
-# pg-embed-local/Cargo.toml` was building every dependency unoptimized.
+# vendor/pg-embed-local/Cargo.toml` was building every dependency unoptimized.
 #
 # That is expensive here specifically: every `PgAccess` re-verifies the cached
 # PostgreSQL tree, SHA-256ing the 14 MB archive and the retained executables. At

@@ -33,12 +33,12 @@ exclude = [
   # excluding the crate meant nothing compiled them either, so concurrency
   # defects in this startup-critical tree shipped undetected. They spawn no
   # cluster, so the `vendored pg_embed unit tests` job in ci.yml runs them
-  # directly against `pg-embed-local/Cargo.lock` (`--lib`, sqlx dropped)
+  # directly against `vendor/pg-embed-local/Cargo.lock` (`--lib`, sqlx dropped)
   # without reopening the flake this exclusion prevents.
-  "pg-embed-local",
+  "vendor/pg-embed-local",
   # Vendored, minimally-patched ppv-lite86 (see [patch.crates-io] below).
   # Excluded so `--workspace` doesn't build the upstream crate's own targets.
-  "crates/ppv-lite86-patched",
+  "vendor/ppv-lite86-patched",
 ]
 resolver = "2"
 
@@ -53,8 +53,8 @@ resolver = "2"
 # bit-exactly via to_lanes/from_lanes. Byte-identical to upstream 0.2.20
 # otherwise. Drop this patch once an upstream release implements the generic
 # u64x4 shuffles, or nothing in the graph reaches that path.
-# See crates/ppv-lite86-patched/PROVENANCE.md.
-ppv-lite86 = { path = "crates/ppv-lite86-patched" }
+# See vendor/ppv-lite86-patched/PROVENANCE.md.
+ppv-lite86 = { path = "vendor/ppv-lite86-patched" }
 
 # Olympus-pinned Tauri fork. This commit is the fork/dev protected-branch merge
 # of 2026-12-19 (upstream sync of tauri-apps/tauri dev at edad2989, PR #20 on the

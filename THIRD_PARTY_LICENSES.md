@@ -34,14 +34,14 @@ dependency ranges must be resolved for the distributed wheel or environment.
 
 ## Vendored and downloaded components
 
-- `pg-embed-local/` is a modified upstream crate. Its [MIT license](pg-embed-local/LICENSE)
+- `vendor/pg-embed-local/` is a modified upstream crate. Its [MIT license](vendor/pg-embed-local/LICENSE)
   includes the upstream copyright notice.
-- `crates/ppv-lite86-patched/` retains its [MIT](crates/ppv-lite86-patched/LICENSE-MIT)
-  and [Apache](crates/ppv-lite86-patched/LICENSE-APACHE) licenses.
-  [Provenance](crates/ppv-lite86-patched/PROVENANCE.md) describes the patch.
+- `vendor/ppv-lite86-patched/` retains its [MIT](vendor/ppv-lite86-patched/LICENSE-MIT)
+  and [Apache](vendor/ppv-lite86-patched/LICENSE-APACHE) licenses.
+  [Provenance](vendor/ppv-lite86-patched/PROVENANCE.md) describes the patch.
   The packaged copy includes the upstream MIT notice.
-- `src-tauri/vendor/sigstore/trusted_root.json` is a pinned Sigstore trust
-  artifact. Its [provenance](src-tauri/vendor/sigstore/PROVENANCE.md) records
+- `vendor/sigstore/trusted_root.json` is a pinned Sigstore trust
+  artifact. Its [provenance](vendor/sigstore/PROVENANCE.md) records
   its origin and digest. The [repository version of the target](https://github.com/sigstore/root-signing/blob/c9bda74ad2221f938f7d2e0295ca3aad2da710a8/targets/trusted_root.json)
   is byte-identical to the vendored artifact. That exact commit contains the
   [Apache-2.0 license text](https://github.com/sigstore/root-signing/blob/c9bda74ad2221f938f7d2e0295ca3aad2da710a8/LICENSE),
@@ -61,7 +61,7 @@ dependency ranges must be resolved for the distributed wheel or environment.
 
 The [runtime archive inventory](supply-chain/postgres-runtime.json) records all
 four PostgreSQL 15.16.0 JARs accepted by the downloader, independently hashed
-against the pins in `pg-embed-local/src/pg_fetch.rs`. The inspection includes
+against the pins in `vendor/pg-embed-local/src/pg_fetch.rs`. The inspection includes
 native-library paths and symlink names inside the nested XZ tar archives.
 
 | Platform | Native-library entries | License/notice-named entries (JAR and tar) | Additional library examples |
@@ -142,8 +142,8 @@ includes the following files:
 |---------------|--------|
 | `LICENSE-APACHE-2.0` | Root [LICENSE](LICENSE) |
 | `NOTICE-Olympus` | Root [NOTICE](NOTICE) |
-| `LICENSE-pg-embed-MIT` | Vendored `pg-embed-local/LICENSE` |
-| `LICENSE-ppv-lite86-MIT` | Vendored `crates/ppv-lite86-patched/LICENSE-MIT` |
+| `LICENSE-pg-embed-MIT` | Vendored `vendor/pg-embed-local/LICENSE` |
+| `LICENSE-ppv-lite86-MIT` | Vendored `vendor/ppv-lite86-patched/LICENSE-MIT` |
 | `LICENSE-sigstore-root-signing-APACHE-2.0` | Sigstore root-signing repository LICENSE, commit `c9bda74ad2221f938f7d2e0295ca3aad2da710a8` |
 | `LICENSE-POSTGRESQL-15.16` | PostgreSQL REL_15_16 COPYRIGHT, commit `78bc85dd4455c302c345c550e0628a1522df108d` |
 | `LICENSE-OFL-1.1` | Font license and embedded font attribution |

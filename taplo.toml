@@ -1,8 +1,8 @@
 include = [ "**/*.toml" ]
 exclude = [
-  "crates/ppv-lite86-patched/**",
+  "vendor/ppv-lite86-patched/**",
   "node_modules/**",
-  "pg-embed-local/**",
+  "vendor/pg-embed-local/**",
   "target/**",
   "**/target/**",
 ]

@@ -144,9 +144,9 @@ test("clients/cli uses its locked, all-features invocation", () => {
 });
 
 test("pg-embed-local runs only its library tests, as CI does", () => {
-  const plan = planVerification(["pg-embed-local/src/lib.rs"]);
+  const plan = planVerification(["vendor/pg-embed-local/src/lib.rs"]);
   assert.deepEqual(commandsFor(plan, "pg-embed"), [
-    "cargo test --locked --manifest-path pg-embed-local/Cargo.toml --lib --no-default-features --features rt_tokio",
+    "cargo test --locked --manifest-path vendor/pg-embed-local/Cargo.toml --lib --no-default-features --features rt_tokio",
   ]);
 });
 

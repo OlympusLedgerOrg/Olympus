@@ -27,7 +27,7 @@ jobs:
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/pg-embed
-          key: pg-embed-bin-${{ runner.os }}-${{ hashFiles('pg-embed-local/src/pg_fetch.rs') }}
+          key: pg-embed-bin-${{ runner.os }}-${{ hashFiles('vendor/pg-embed-local/src/pg_fetch.rs') }}
       - name: Install headless binary build dependencies
         run: |
           sudo bash scripts/ensure-ubuntu-apt-sources.sh

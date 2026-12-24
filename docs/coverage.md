@@ -14,7 +14,7 @@ The eventual goal is **≥85% line coverage per module**:
 
 Excluded by design:
 - `verifiers/rust/` — has its own conformance test suite that doubles as coverage.
-- `pg-embed-local/` — vendored fork, not our code.
+- `vendor/pg-embed-local/` — vendored fork, not our code.
 - `fuzz/` — fuzz targets, not unit tests.
 
 ## Run locally
