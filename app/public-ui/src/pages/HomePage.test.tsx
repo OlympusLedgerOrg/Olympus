@@ -93,6 +93,7 @@ const redactCreateHook = {
   error: null,
   onFile: vi.fn(),
   toggleId: vi.fn(),
+  toggleIds: vi.fn(),
   clearSelection: vi.fn(),
   setRecipientId: vi.fn(),
   redact: vi.fn().mockResolvedValue(undefined),

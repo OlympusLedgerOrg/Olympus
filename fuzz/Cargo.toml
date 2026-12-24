@@ -21,9 +21,10 @@ doctest = false
 [features]
 # Mirror `olympus-desktop`'s default features of the same names, so the
 # mounted parser files compile the code a shipped build runs.
-default = [ "textrun-segmenter", "xml-segmenter" ]
+default = [ "textrun-segmenter", "xml-segmenter", "ooxml-word-segmenter" ]
 textrun-segmenter = [  ]
 xml-segmenter = [  ]
+ooxml-word-segmenter = [ "xml-segmenter" ]
 
 [dependencies]
 libfuzzer-sys = { version = "0.4", features = [ "arbitrary-derive" ] }

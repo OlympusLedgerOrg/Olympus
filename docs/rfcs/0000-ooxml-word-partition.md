@@ -49,21 +49,24 @@ no label.
 
 ## Redaction
 
-| segment     | hidden as                                                          |
-| ----------- | ------------------------------------------------------------------ |
-| word        | `REDACTED`, or `-9.99E+307` where the file format demands a number |
-| opaque part | an empty payload (as `ooxml-part`)                                 |
-| XML part    | never                                                              |
+| segment     | hidden as                                                                                                |
+| ----------- | -------------------------------------------------------------------------------------------------------- |
+| word        | `REDACTED`, or `-9.99E+307` where the file format demands a number, or `-1` for a stored character count |
+| opaque part | an empty payload (as `ooxml-part`)                                                                       |
+| XML part    | never                                                                                                    |
 
-Both word tokens are fixed, so neither discloses the hidden length. Both are one
-word under the tokenizer, so the word count does not change and every skeleton
+The word tokens are fixed, so none discloses the hidden length by itself (see
+_Character counts_ and _Limits_ for what else can). Each is one word under the
+tokenizer, so the word count does not change and every skeleton
 reproduces.
 
 The number token exists because `REDACTED` in a numeric spreadsheet cell makes
 the file invalid. Zero would be valid but reads as a genuine value. The token is
 near the largest magnitude a spreadsheet accepts, so it cannot be mistaken for
-data. Which of the two a producer writes is not a security matter: both are
-constants, so a verifier accepts either for any hidden word.
+data. The count token exists because the document properties demand a whole
+number, which neither other token is. Which one a producer writes is not a
+security matter: all are constants, so a verifier accepts any of them for any
+hidden word.
 
 ## Verifier recipe
 
@@ -72,7 +75,7 @@ constants, so a verifier accepts either for any hidden word.
 3. A word's span is its absolute range in the artifact. A part's span is its
    payload range. Bundle offsets, lengths and labels must equal the derived ones,
    and ids must be dense from 0.
-4. A hidden word's slice must equal one of the two tokens. A hidden opaque part
+4. A hidden word's slice must equal one of the three tokens. A hidden opaque part
    must be empty. A hidden XML part is refused.
 5. Recompute the revealed leaves, then fold, table hash, signature and nullifier
    as in ADR-0030.
@@ -106,7 +109,14 @@ picture (`thumbnail`), an embedded object that is not an Office file, or macros.
 Such a part can be hidden together with the words.
 
 Another occurrence in the visible text is not refused. It is the operator's
-choice, as in the other word formats.
+choice, as in the other word formats. Nor is a copy of a one-character word or of
+a common word such as "the", which would refuse almost every file.
+
+**Character counts.** `docProps/app.xml` can store the document's `Characters` and
+`CharactersWithSpaces`. The count less the visible characters is the length of the
+hidden text, exactly so when one word is hidden and the count is current. The
+producer refuses to hide any word while such a count stays readable, naming its
+segments, so the operator hides them too.
 
 ## Ingest
 
@@ -118,10 +128,16 @@ before. Existing records keep their format: the ledger is insert-only.
 
 As RFC-0001 and RFC-0002:
 
-1. Producer behind the non-default `ooxml-word-segmenter` feature. All three
-   verifiers refuse the tag **by name**.
+1. Producer behind the `ooxml-word-segmenter` feature, off by default, while all
+   three verifiers refused the tag **by name**.
 2. Verifier arms and shared vectors, then the feature default-on with the Redact
-   screen.
+   screen. This is the current state.
+
+Rolling back is one-way for committed records. A record committed as `ooxml-word`
+keeps that format, and uploading the file again does not change it. A build
+without the feature cannot redact such a record, so a deployment that has ingested
+Office files must keep it on every node that issues redactions. Recipients need a
+verifier from step 2 or later; older ones refuse the format.
 
 ## Limits
 
@@ -129,6 +145,9 @@ As RFC-0001 and RFC-0002:
 - A word in a picture is not text. Hide the picture.
 - Recalculation can disclose a hidden number: a visible `=B2*12` gives `B2` away.
   The producer finds equal copies, not values that can be worked out.
+- Layout can hint at a hidden length: a column fitted to its widest cell, a text box
+  sized to its text, or the stored line and page counts. A word split over several
+  runs shows one token per piece.
 - Not searched for copies: style and font names, printer settings, and the pixels
   of pictures.
 - A digital signature inside the Office file stops being valid, as it does for any

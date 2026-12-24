@@ -152,12 +152,6 @@ Prefer to build it yourself? See [`docs/quickstart.md`](docs/quickstart.md).
 
 ---
 
-## OpenAI Build Week 2026
-
-Olympus predates the July 13, 2026 submission window. The submission documents are archived in [`docs/archive/build-week-2026/`](docs/archive/build-week-2026/) — start with [`BUILD_WEEK.md`](docs/archive/build-week-2026/BUILD_WEEK.md) for the eligibility boundary. The judge-demo binary and its walkthrough have been retired; the desktop walkthrough in [`docs/DEMO.md`](docs/DEMO.md) is the current evaluation path.
-
----
-
 ## Trust & threat model
 
 Olympus is honest about what it protects and what it doesn't.
@@ -188,7 +182,7 @@ Olympus is designed to be audit-friendly, and external review is encouraged.
 | How Olympus is architected | [`docs/architecture.md`](docs/architecture.md) |
 | Threat model, for auditors and policymakers | [`docs/threat-model.md`](docs/threat-model.md) |
 | Latest security audit (July–August 2026 — V6) | [`docs/audits/2026-07-26-security-audit-report-v6.md`](docs/audits/2026-07-26-security-audit-report-v6.md) |
-| Prior audit rounds | [`V5`](docs/audits/archive/SECURITY_AUDIT_REPORT_V5.md) · archived: [`V1`](docs/audits/archive/SECURITY_AUDIT_REPORT.md), [`V2`](docs/audits/archive/SECURITY_AUDIT_REPORT_V2.md), [`V3`](docs/audits/archive/SECURITY_AUDIT_REPORT_V3.md), [`V4`](docs/audits/archive/SECURITY_AUDIT_REPORT_V4.md) |
+| Prior audit round | [`V5`](docs/audits/archive/SECURITY_AUDIT_REPORT_V5.md) (V1–V4 are in git history) |
 | Reporting a vulnerability | [`SECURITY.md`](SECURITY.md) |
 | Court and evidence workflows | [`docs/court-evidence.md`](docs/court-evidence.md) |
 | The RISC Zero canonicalization guest | [`proofs/README.md`](proofs/README.md) |

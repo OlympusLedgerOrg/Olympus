@@ -5,7 +5,7 @@
  *
  * Reads the build-time channel stamp from `/health` (see
  * `src-tauri/src/server/handlers.rs::release_metadata` and
- * `docs/archive/preview-release-channel.md`). The Rust const is the single
+ * `docs/release-channels.md`). The Rust const is the single
  * source of truth: it is stamped by `src-tauri/build.rs` into the binary it
  * describes, so it cannot drift from that binary the way a separate
  * frontend-side build define could.

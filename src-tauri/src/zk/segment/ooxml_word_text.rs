@@ -23,6 +23,9 @@ pub(super) enum WordKind {
     Text,
     /// A value that must stay a number. Hidden as `REDACTED_NUMBER`.
     Number,
+    /// The document's stored character count. Hidden as `REDACTED_COUNT`, and it has
+    /// to be when text is, because it gives the hidden length away.
+    CharacterCount,
     /// Cannot be hidden, but a person can read it: a formula, a formula's result, a
     /// field code. Counts as a copy of a hidden word.
     Bound,
@@ -32,7 +35,7 @@ pub(super) enum WordKind {
 
 impl WordKind {
     pub(super) fn is_redactable(self) -> bool {
-        matches!(self, Self::Text | Self::Number)
+        matches!(self, Self::Text | Self::Number | Self::CharacterCount)
     }
 }
 
@@ -244,6 +247,13 @@ fn kind_of(class: PartClass, stack: &[Frame<'_>]) -> WordKind {
             .map_or("", |at| stack[at].name)
     };
     let within = |names: &[&str]| stack.iter().any(|frame| names.contains(&frame.name));
+    // By element and not by part name: a relationship names the properties part.
+    if stack.len() == 2
+        && name(1) == "Properties"
+        && matches!(name(0), "Characters" | "CharactersWithSpaces")
+    {
+        return WordKind::CharacterCount;
+    }
     match class {
         PartClass::Structure => return WordKind::Ignored,
         PartClass::CustomData => return WordKind::Text,
@@ -555,6 +565,9 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
                     group: Some(word.group),
                     shown: Some(word.shown),
                     location: Some(match off_page(stack) {
+                        _ if word.kind == WordKind::CharacterCount => {
+                            format!("{place} (character count)")
+                        }
                         Some(note) => format!("{place} ({note})"),
                         None => place,
                     }),
