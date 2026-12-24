@@ -56,7 +56,7 @@ risc0-zkvm = { version = "=3.2.0", default-features = false, features = [
 #
 # `default = [ "cli" ]` keeps every existing invocation unchanged, including the
 # `cargo run --release -- verify --circuit ...` documented in
-# docs/court-evidence.md §2 and this crate's own CI.
+# docs/reference/court-evidence.md §2 and this crate's own CI.
 clap = { version = "4", features = [ "derive" ], optional = true }
 
 [features]

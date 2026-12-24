@@ -29,7 +29,7 @@
 //! Future contributors touching peer registration, Tor bootstrap, gossip, or
 //! checkpoint verification should keep these audit IDs in mind:
 //! **H-7, H-8, H-10, H-11/M-5, H-12/F-3, H-5** — see
-//! [docs/federation.md](../../../docs/federation.md) §1 "Security status"
+//! [docs/guides/federation.md](../../../docs/guides/federation.md) §1 "Security status"
 //! and [docs/audits/2026-05-25-zk-anchoring-federation.md](../../../docs/audits/2026-05-25-zk-anchoring-federation.md)
 //! for current status and mitigations. H-11/M-5 (null Groth16 proofs)
 //! no longer applies: ADR-0045 retired the Groth16 proof, so checkpoints
@@ -37,7 +37,7 @@
 //! witness and the SLH-DSA signature, under the key pinned for the peer,
 //! before it stores anything.
 //!
-//! See [docs/federation.md](../../../docs/federation.md) for the full
+//! See [docs/guides/federation.md](../../../docs/guides/federation.md) for the full
 //! operator runbook.
 
 pub mod api;

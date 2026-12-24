@@ -35,7 +35,7 @@ Verifying a bundle answers three questions:
 
 A checkpoint bundle says nothing about any particular document. Whether a
 specific document is in the log is a separate check (see
-[`docs/court-evidence.md`](../../../docs/court-evidence.md) §3).
+[`docs/reference/court-evidence.md`](../../../docs/reference/court-evidence.md) §3).
 
 ## The files
 
@@ -146,10 +146,10 @@ It cannot tell you whether those are the right ones. For a real bundle:
 - **The time** in the bundle (`signed_at_unix`) is what the node claims. To
   prove the checkpoint existed by a given date, check its timestamp receipts
   (RFC 3161 or OpenTimestamps, or Sigstore Rekor on older checkpoints) as described in
-  [`docs/court-evidence.md`](../../../docs/court-evidence.md) §3, steps 4–6.
+  [`docs/reference/court-evidence.md`](../../../docs/reference/court-evidence.md) §3, steps 4–6.
 
 The bundle format is specified in
-[`docs/checkpoint-bundle-schema.md`](../../../docs/checkpoint-bundle-schema.md).
+[`docs/reference/checkpoint-bundle-schema.md`](../../../docs/reference/checkpoint-bundle-schema.md).
 These files are copied from the shared test vectors in
 `verifiers/test_vectors/checkpoint_bundle_v9_vectors.json`, and
 `verifiers/javascript/test_reviewer_samples.js` fails if they drift from them or

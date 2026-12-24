@@ -1,6 +1,6 @@
 //! `olympus-verifier` — independent offline verifier CLI.
 //!
-//! `docs/court-evidence.md` §3 documents this binary so a court or opposing
+//! `docs/reference/court-evidence.md` §3 documents this binary so a court or opposing
 //! counsel can verify Olympus evidence without trusting Olympus's runtime.
 //! The Groth16 `verify` subcommand was removed with the Groth16 stack
 //! (ADR-0045 step 6).
@@ -130,7 +130,7 @@ enum Cmd {
     },
 
     /// Verify a local copy of the published checkpoint archive offline
-    /// (docs/checkpoint-history.md), and look one checkpoint up in it.
+    /// (docs/reference/checkpoint-history.md), and look one checkpoint up in it.
     #[command(name = "verify-checkpoint-history")]
     CheckpointHistory(CheckpointHistoryArgs),
 }

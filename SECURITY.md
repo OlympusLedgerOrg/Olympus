@@ -90,7 +90,7 @@ publicly reviewable and reproducible.
 
 For an incident that has already happened (a leaked key, a bad release, a compromised
 dependency or GitHub account), follow
-[`docs/incident-response.md`](docs/incident-response.md).
+[`docs/guides/incident-response.md`](docs/guides/incident-response.md).
 
 ---
 
@@ -154,7 +154,7 @@ The following are **by design** outside the current threat model:
 - **Key management** — In-band signing-key rotation, HSM integration, and
   revocation are future work. The currently-possible manual rotation
   procedures (and what each rotation breaks) are documented in
-  [docs/key-rotation.md](docs/key-rotation.md).
+  [docs/guides/key-rotation.md](docs/guides/key-rotation.md).
 - **Completeness guarantees** — Olympus cannot force submission of all records.
 - **Content confidentiality** — Documents are stored as hashes; access control
   to the raw content is a deployment concern.
@@ -185,7 +185,7 @@ The three `*_KEY_FILE` variables name a file; the other two hold the secret
 itself. When no checkpoint key file is configured, desktop first-operator setup
 creates one at `<app-data>/keys/checkpoint-pq.key`. Generate SLH-DSA keys with
 `olympus-pq-keygen`, a separate key for each role, as described in
-[docs/key-rotation.md](docs/key-rotation.md#post-quantum-signing-keys-checkpoint-credential-and-redaction).
+[docs/guides/key-rotation.md](docs/guides/key-rotation.md#post-quantum-signing-keys-checkpoint-credential-and-redaction).
 
 **These secrets must be protected with the following controls:**
 
@@ -198,14 +198,14 @@ creates one at `<app-data>/keys/checkpoint-pq.key`. Generate SLH-DSA keys with
    `OLYMPUS_INGEST_SIGNING_KEY` to disk or database, so your copy is the only
    durable one. A lost signing key cannot sign anything new, so a successor has to
    be generated and pinned. Rotate only by following
-   [docs/key-rotation.md](docs/key-rotation.md) (and immediately on suspected
+   [docs/guides/key-rotation.md](docs/guides/key-rotation.md) (and immediately on suspected
    compromise). After a routine rotation, keep the retired **public** key
    available so that historical signatures still verify. Checkpoint and credential
    keys are pinned by key ID in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` and
    `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`, with optional validity windows, until the
    node accepts an ADR-0041 genesis; after that the active trust list decides.
    Do not rotate the blinding secret as routine: see the
-   [runbook](docs/key-rotation.md#avoid-rotating-olympus_redaction_blind_secret).
+   [runbook](docs/guides/key-rotation.md#avoid-rotating-olympus_redaction_blind_secret).
 3. **Restrict process access** — Run the Olympus API in a container or VM with
    restricted process listing (`hidepid=2` for procfs) to prevent extraction
    of the environment-held secrets from `/proc/PID/environ`.
@@ -302,7 +302,7 @@ lost uses `POST /auth/recovery/admin-key`, which requires both
 current role is `admin`. It is exempt from the ADR-0036 signed-request gate,
 because its caller has lost the identity that would sign, but the key it issues
 is not: it must be enrolled before it can make a signed admin request. See the
-[runbook](docs/key-rotation.md#recovering-a-lost-or-expired-admin-key).
+[runbook](docs/guides/key-rotation.md#recovering-a-lost-or-expired-admin-key).
 
 ### Request Size Limits
 
@@ -355,7 +355,7 @@ Deploy Olympus behind a reverse proxy (nginx, HAProxy, AWS ALB) configured with:
   checkout.
 - **Least privilege** — Grant the runtime role only the reviewed table/column DML
   operations in the
-  [v0.10.0 external-role contract](docs/external-postgresql-roles.md). The
+  [v0.10.0 external-role contract](docs/reference/external-postgresql-roles.md). The
   neutral `NOLOGIN` role owns the database; the migration role directly owns
   the sole application schema and every migrated object. Bootstrap grants only
   migration `CONNECT WITH GRANT OPTION`; runtime database/schema access is

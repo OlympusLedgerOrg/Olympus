@@ -131,7 +131,7 @@ These are already accepted or documented. Report one only if the effect is worse
 if a document or the UI claims otherwise.
 
 - A stolen signing key can sign false statements, and there is no in-band notice for a compromised
-  checkpoint key ([key-rotation.md](../key-rotation.md)).
+  checkpoint key ([key-rotation.md](../guides/key-rotation.md)).
 - Olympus cannot prove that every record was submitted, or that submitted content is true.
 - Snapshot consistency does not prove that the sparse Merkle tree only grew between checkpoints
   ([ADR-0049](../adr/ADR-0049-snapshot-consistency-proofs.md), residual D6).
@@ -163,14 +163,14 @@ For the Olympus maintainer:
   [ADR index](../adr/README.md). Start with ADR-0005, 0022, 0030, 0031, 0040, 0041, 0044, 0045, 0048,
   0049, 0051 and 0052.
 - "Critical Invariants" in [AGENTS.md](../../AGENTS.md), the most detailed statement of the rules.
-- Formats: [checkpoint bundle](../checkpoint-bundle-schema.md) and
-  [proof bundle](../proof-bundle-v1.md).
+- Formats: [checkpoint bundle](../reference/checkpoint-bundle-schema.md) and
+  [proof bundle](../reference/proof-bundle-v1.md).
 - Shared test vectors in `verifiers/test_vectors/`, samples in `verifiers/samples/`, and fuzz targets
   in `fuzz/` and `verifiers/rust/fuzz/`.
 - Earlier [internal reviews](README.md). They are frozen at their dates, and some findings have since
   been fixed.
 
-[development.md](../development.md) covers setup. These commands run the core checks from the
+[development.md](../guides/development.md) covers setup. These commands run the core checks from the
 repository root:
 
 ```bash

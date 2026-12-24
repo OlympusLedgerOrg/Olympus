@@ -3,9 +3,9 @@
 One question, one local answer, policy first: the shell-side `local` tier.
 
 ```bash
-node tools/qwen-local/ask.mjs "what do I need to install first?" -f docs/quickstart.md
+node tools/qwen-local/ask.mjs "what do I need to install first?" -f docs/guides/quickstart.md
 node tools/qwen-local/ask.mjs --check -f README.md "summarize this repo"
-node tools/qwen-local/ask.mjs --json "what does this doc say?" -f docs/court-evidence.md
+node tools/qwen-local/ask.mjs --json "what does this doc say?" -f docs/reference/court-evidence.md
 ```
 
 Exit codes: `0` answered, `1` usage or local-file error, `2` Ollama unavailable,

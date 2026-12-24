@@ -4,7 +4,7 @@
 
 /**
  * Two tripwires for the preview release channel
- * (docs/release-channels.md).
+ * (docs/reference/release-channels.md).
  *
  * 1. CONTAINMENT. `OLYMPUS_RELEASE_CHANNEL=preview` resolves an absent
  *    `OLYMPUS_ENV` to preview mode (`src-tauri/src/env.rs`), waiving the
@@ -321,7 +321,9 @@ const main = () => {
   const errors = checkPreviewChannel();
   if (errors.length > 0) {
     for (const error of errors) console.error(`preview-channel: ${error}`);
-    console.error("\nSee docs/release-channels.md (sections D1 and D2) for why these hold.");
+    console.error(
+      "\nSee docs/reference/release-channels.md (sections D1 and D2) for why these hold.",
+    );
     process.exitCode = 1;
     return;
   }

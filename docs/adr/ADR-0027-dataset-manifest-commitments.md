@@ -143,7 +143,7 @@ in other languages only re-verify, consistent with the language-ownership rule.
   committed blob: authenticated by its ledger anchor, but not folded into
   `manifest_root` and not covered by a record proof.
   The canonical overview is
-  [`docs/dataset-provenance.md`](../dataset-provenance.md).
+  [`docs/reference/dataset-provenance.md`](../reference/dataset-provenance.md).
 - **Follow-on (RFC-0000).** [RFC-0000](../rfcs/0000-content-addressed-dataset-commitments.md)
   proposes content-addressed item keys, so a rights holder can derive the key
   from their own copy instead of relying on a committer-chosen `record_id`. Its

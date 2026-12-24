@@ -328,7 +328,7 @@ prefix, digest and signed-message helper in `olympus-crypto` with its pinned
 test; (2) the route, taxonomy, limiter and `smt_committed` reconciliation walk in
 `src-tauri` (the response envelope stays there too, per §1's boundary); (3) the
 independent digest re-derivation in `verifiers/rust` pinned to a golden vector,
-plus a `docs/federation.md` section. No hash, circuit, vkey, ceremony, key or
+plus a `docs/guides/federation.md` section. No hash, circuit, vkey, ceremony, key or
 migration change.
 
 **Still required.** Option 3's documentation duty is not discharged by this

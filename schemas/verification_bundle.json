@@ -3,7 +3,7 @@
   "$id": "https://olympus-protocol.org/schemas/verification_bundle.json",
   "title": "Olympus Verification Bundle",
   "description": "Self-contained bundle for offline verification of an Olympus shard commitment. Contains canonicalization provenance, the shard header, Ed25519 signature, optional RFC 3161 timestamp token, and optional Merkle inclusion proofs.",
-  "$comment": "Shard verification bundle (canonicalization provenance + shard header). This is NOT the checkpoint bundle: checkpoint bundles are schema olympus-checkpoint-bundle/v9 (v8 minus the ed25519 block; superseded v8/v7/v6 refused by name as UNANCHORED), specified in docs/checkpoint-bundle-schema.md and schemas/checkpoint_bundle.json. The Ed25519 signature/pubkey here belong to the shard header, not to the retired checkpoint anchor leg.",
+  "$comment": "Shard verification bundle (canonicalization provenance + shard header). This is NOT the checkpoint bundle: checkpoint bundles are schema olympus-checkpoint-bundle/v9 (v8 minus the ed25519 block; superseded v8/v7/v6 refused by name as UNANCHORED), specified in docs/reference/checkpoint-bundle-schema.md and schemas/checkpoint_bundle.json. The Ed25519 signature/pubkey here belong to the shard header, not to the retired checkpoint anchor leg.",
   "type": "object",
   "required": ["bundle_version", "canonicalization", "shard_header", "signature", "pubkey"],
   "$defs": {

@@ -540,7 +540,7 @@ Two more scorer gaps the 9B exposed, both false fails on correct answers:
 - **"from X to Y"** names X as the replaced value. It is now positional like the
   negations: only a value between `from` and `to` in one clause is attributed,
   so "moves the clamp from 1 to `lastPage - 1`" still scores as a phantom.
-- **A `../` link target.** `[docs/development.md](../docs/development.md)` was
+- **A `../` link target.** `[docs/guides/development.md](../docs/guides/development.md)` was
   reported as a fabricated citation. `src/citations.mjs` now strips a leading
   `../` once the literal path fails, the same fallback it uses for diff-header
   `a/`/`b/` prefixes, and accepts the remainder only if it exists inside the repo.
@@ -583,8 +583,8 @@ This is not hypothetical. The original case set named `crates/`, `src-tauri/`,
 landed, all nine cases blocked and the eval scored nothing. The fix was to
 re-scope the cases, never the policy: the fixture is now committed at
 `app/public-ui/src/pager.js`, and the five `qa` cases read
-`docs/architecture.md`, `docs/quickstart.md`, `docs/development.md`,
-`docs/c2pa-bridge.md` and `app/public-ui/src/App.tsx`. `test/eval.test.mjs`
+`docs/architecture.md`, `docs/guides/quickstart.md`, `docs/guides/development.md`,
+`docs/reference/c2pa-bridge.md` and `app/public-ui/src/App.tsx`. `test/eval.test.mjs`
 asserts every golden case's paths against the policy, so a case that could not
 run fails a test instead of quietly emptying its suite.
 
@@ -631,7 +631,7 @@ schemas costs ~0.7k tokens on every request; the local `.mcp.json` exposes only
 `olympus_context,repo_qa` (~0.26k), and every MCP tool is also a shell command
 below (one `runTool()`, two entry points, so the shell covers the same work at
 no prompt cost). The local `.claude/settings.local.json` therefore keeps it
-**enabled** while rejecting Serena. The switch is the *local*, gitignored
+**enabled**. The switch is the *local*, gitignored
 config — `disabledMcpjsonServers` in `.claude/settings.local.json`, and the
 server list in `~/.agents/mcp.json` for Freebuff — never the committed
 `.mcp.json`, which keeps the entry. MCP servers are loaded when a client
@@ -705,23 +705,18 @@ all — what its Connectors screen writes is the home file — so keep the entry
 ### Codex
 
 Codex does **not** read `.mcp.json`, and this repo gitignores `.codex/`, so a
-working registration cannot be committed. Add both servers once per machine in
+working registration cannot be committed. Add the server once per machine in
 `~/.codex/config.toml` (or `.codex/config.toml` in a trusted project):
 
 ```toml
 [mcp_servers.wiserepo]
 command = "node"
 args = ["C:/path/to/Olympus/tools/wiserepo/bin/mcp-launcher.mjs"]
-
-[mcp_servers.serena]
-command = "node"
-args = ["C:/path/to/Olympus/tools/serena/bin/mcp-launcher.mjs"]
 ```
 
-Use absolute, forward-slash paths. The launchers pin the server's cwd to this
+Use absolute, forward-slash paths. The launcher pins the server's cwd to this
 checkout, so the argument is the only part that must not be relative to
-whatever directory Codex happens to spawn from. Serena additionally needs
-`SERENA_BIN` (see `tools/serena/README.md`) in the environment Codex inherits.
+whatever directory Codex happens to spawn from.
 `codex mcp add <name> -- node <absolute-launcher>` writes the same table.
 
 ### Verifying a host actually registered it

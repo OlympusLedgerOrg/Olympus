@@ -54,7 +54,7 @@ pub(super) struct ExternalPgSessionProbe {
     pub(super) owns_database: bool,
     // Probed but not yet asserted: `validate_external_pg_session` gates on
     // `has_current_schema_create`, not ownership. Asserting ownership here is
-    // a policy change (docs/external-postgresql-roles.md says the migrator
+    // a policy change (docs/reference/external-postgresql-roles.md says the migrator
     // owns the application schema) — tracked as a follow-up, not slipped
     // into a dead-code cleanup.
     #[allow(dead_code)]

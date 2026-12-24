@@ -46,7 +46,7 @@ pub mod monitor_checkpoint;
 /// OpenTimestamps receipts checked against Bitcoin headers the caller trusts.
 pub mod bitcoin_time;
 
-/// Offline reader of a published checkpoint history (`docs/checkpoint-history.md`).
+/// Offline reader of a published checkpoint history (`docs/reference/checkpoint-history.md`).
 pub mod checkpoint_history;
 
 /// Node-hash domain prefix and separator — must match

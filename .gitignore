@@ -115,9 +115,9 @@ build-log.txt
 # Tracked despite the broad *.txt ignore: the supply-chain job reads a per-lockfile `cargo-audit-ignore.txt`
 # next to the lockfile under audit. Untracked, it is simply absent in CI and the
 # scoped exception silently does nothing, which is how it failed the first time.
-# (The repo-root `cargo-audit-baseline.txt` predates the `*.txt` rule and stays
-# tracked because .gitignore does not apply to already-tracked files.)
 !**/cargo-audit-ignore.txt
+# The scoped cargo-audit baseline the same job reads.
+!supply-chain/cargo-audit-baseline.txt
 # Hash-pinned SBOM validator environment, installed by CI with --require-hashes.
 !.github/actions/validate-sboms/requirements.txt
 .aider*

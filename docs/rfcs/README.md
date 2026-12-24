@@ -26,7 +26,7 @@ Open an RFC for any of:
 - New cross-language **verifier** contracts or wire/bundle formats.
 
 For these, an RFC is required in addition to (not instead of) the normal PR +
-review + ADR requirements in [`docs/governance.md`](../governance.md).
+review + ADR requirements in [`docs/project/governance.md`](../project/governance.md).
 
 ## When an RFC is *not* required
 
@@ -41,7 +41,7 @@ pull request. If you are unsure, open a `governance`-tagged issue and ask.
    pull request. Discussion happens on the PR.
 2. **Review.** Maintainers and reviewers comment. The author iterates. The
    minimum comment window and quorum follow the decision rules in
-   [`docs/governance.md`](../governance.md).
+   [`docs/project/governance.md`](../project/governance.md).
 3. **Disposition.** The RFC is **Accepted**, **Rejected**, or **Postponed** by
    maintainer (lazy) consensus, or by vote if consensus cannot be reached.
    Rejected/postponed RFCs are kept for the historical record.
@@ -58,6 +58,7 @@ pull request. If you are unsure, open a `governance`-tagged issue and ask.
 | [RFC-0002](0002-xml-word-partition.md) | XML word redaction over a partition of the document | Steps 1–2 landed |
 | [RFC-0000](0000-ooxml-word-partition.md) | Word redaction for Office files (`ooxml-word`) | Draft |
 | [RFC-0000](0000-transparency-receipts.md) | SCITT-style transparency receipts for Olympus bundles | Draft |
+| [RFC-0000](0000-pdf-text-flow.md) | PDF word redaction that hides the word's width (`pdf-textflow`) | Draft |
 | [RFC-0000](0000-width-preserving-redaction.md) | Width-preserving redaction for `pdf-textrun` | Draft |
 | [RFC-0000](0000-commercial-deployment-licensing.md) | Commercial deployment licensing with open verification | Draft |
 | [RFC-0000](0000-contributor-license-agreement.md) | Contributor license agreement and commercial licensing readiness | Draft |

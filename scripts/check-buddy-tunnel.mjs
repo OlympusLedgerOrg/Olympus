@@ -17,7 +17,7 @@ import { pathToFileURL } from "node:url";
 
 export const BUDDY_FILES = [
   ".env.peer.example",
-  "docs/federation.md",
+  "docs/guides/federation.md",
   "scripts/firewall-peer-mac.sh",
   "scripts/firewall-peer-windows.ps1",
 ];
