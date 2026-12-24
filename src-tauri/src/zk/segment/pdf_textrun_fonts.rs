@@ -38,6 +38,9 @@ pub(super) struct ShownText {
     pub(super) one_byte_codes: bool,
 }
 
+/// A character code of one subset font: the font, the code's length and its value.
+pub(super) type SubsetCode = (usize, u8, u32);
+
 /// Most `bfchar` and `bfrange` entries read from one CMap. A two-byte code space
 /// has 65,536 codes, so a real CMap stays below this; one past it is treated as
 /// unreadable.
@@ -276,11 +279,26 @@ struct Font {
     /// Simple fonts: codes an `/Encoding /Differences` list renames to a glyph
     /// whose name says its letter.
     differences: HashMap<u8, char>,
+    /// Identifies a font that holds only the letters the document uses; `None` for
+    /// any other font.
+    subset: Option<usize>,
 }
 
 impl Font {
     fn read(&self, bytes: &[(u8, usize)]) -> Vec<Read> {
         let raw: Vec<u8> = bytes.iter().map(|&(b, _)| b).collect();
+        let mut out = Vec::with_capacity(raw.len());
+        for (i, code) in self.codes(&raw) {
+            match self.text(code) {
+                Some(text) => out.extend(text.chars().map(|c| (Some(c), bytes[i].1))),
+                None => out.push((None, bytes[i].1)),
+            }
+        }
+        out
+    }
+
+    /// The character codes of a show string, each with its index in `raw`.
+    fn codes<'b>(&self, raw: &'b [u8]) -> Vec<(usize, &'b [u8])> {
         let mut out = Vec::with_capacity(raw.len());
         let mut i = 0usize;
         while i < raw.len() {
@@ -305,11 +323,7 @@ impl Font {
                 }
             }
             .max(1);
-            let code = &rest[..n];
-            match self.text(code) {
-                Some(text) => out.extend(text.chars().map(|c| (Some(c), bytes[i].1))),
-                None => out.push((None, bytes[i].1)),
-            }
+            out.push((i, &rest[..n]));
             i += n;
         }
         out
@@ -569,6 +583,7 @@ impl<'a> FontTable<'a> {
                 codes: Codes::FromToUnicode,
                 to_unicode: Some(map),
                 differences: HashMap::new(),
+                subset: None,
             };
             let read = font.read(bytes);
             if read.iter().all(|(c, _)| c.is_some()) && !out.contains(&read) {
@@ -582,6 +597,41 @@ impl<'a> FontTable<'a> {
             readings: out,
             one_byte_codes: true,
         }
+    }
+
+    /// The character codes of `bytes` in every subset font it may be shown with, each
+    /// with the source offset of its first byte. White space is left out.
+    ///
+    /// `work` is charged for every font and code. `None` once it is spent: a content
+    /// stream shared by many pages has a font per page for each of its strings.
+    pub(super) fn subset_codes(
+        &mut self,
+        obj: u32,
+        name: &[u8],
+        bytes: &[(u8, usize)],
+        remaining: &mut usize,
+        work: &mut usize,
+    ) -> Option<Vec<(SubsetCode, usize)>> {
+        let raw: Vec<u8> = bytes.iter().map(|&(b, _)| b).collect();
+        let mut out = Vec::new();
+        for font in self.resolve(obj, name, remaining) {
+            *work = work.checked_sub(1)?;
+            let Some(font_id) = font.subset else {
+                continue;
+            };
+            let codes = font.codes(&raw);
+            *work = work.checked_sub(codes.len())?;
+            for (i, code) in codes {
+                let is_space = font
+                    .text(code)
+                    .is_some_and(|text| text.chars().all(char::is_whitespace));
+                // A code is at most four bytes.
+                if let Some(value) = code_value(code).filter(|_| !is_space) {
+                    out.push(((font_id, code.len() as u8, value), bytes[i].1));
+                }
+            }
+        }
+        Some(out)
     }
 
     fn resolve(&mut self, obj: u32, name: &[u8], remaining: &mut usize) -> Vec<Rc<Font>> {
@@ -616,6 +666,16 @@ impl<'a> FontTable<'a> {
     }
 
     fn font(&mut self, dict: &[u8], remaining: &mut usize) -> Font {
+        // A subset's name starts with six capitals and a plus (ISO 32000-1 §9.6.4). A
+        // Type 3 font lists its letters one by one.
+        let is_subset = name_after(dict, b"/Subtype").as_deref() == Some("Type3")
+            || name_after(dict, b"/BaseFont").is_some_and(|name| {
+                name.split_once('+').is_some_and(|(tag, _)| {
+                    tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase())
+                })
+            });
+        // The dictionary's place in the document names the font.
+        let subset = is_subset.then_some(dict.as_ptr() as usize);
         let to_unicode = value_after(dict, b"/ToUnicode")
             .and_then(leading_ref)
             .and_then(|id| self.cmap(id, remaining));
@@ -630,6 +690,7 @@ impl<'a> FontTable<'a> {
                 codes: Codes::Single,
                 to_unicode,
                 differences: table.map(differences).unwrap_or_default(),
+                subset,
             };
         }
         // `/ToUnicode /Identity-H`: the codes are already UTF-16.
@@ -651,6 +712,7 @@ impl<'a> FontTable<'a> {
             codes,
             to_unicode,
             differences: HashMap::new(),
+            subset,
         }
     }
 
@@ -728,6 +790,7 @@ mod tests {
             codes,
             to_unicode: CMap::parse(cmap).map(Rc::new),
             differences: HashMap::new(),
+            subset: None,
         }
     }
 
@@ -771,6 +834,7 @@ mod tests {
             codes,
             to_unicode: None,
             differences: HashMap::new(),
+            subset: None,
         };
         assert_eq!(read(&font(Codes::Utf16), &[0, 0x4a, 0, 0xe9]), text("Jé"));
         assert_eq!(read(&font(Codes::Utf8), "Jé".as_bytes()), text("Jé"));
@@ -786,6 +850,7 @@ mod tests {
             differences: differences(
                 b"<< /Differences [1 /J /a.sc 5 /eacute /uni0042 /seven /g12] >>",
             ),
+            subset: None,
         };
         assert_eq!(read(&font, &[1, 2, 5, 6, 7]), text("JaeB7"));
         assert_eq!(read(&font, b"ok"), text("ok"));

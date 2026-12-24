@@ -263,6 +263,15 @@ pub enum SegmentError {
          at object granularity and redact whole objects instead"
     )]
     RedactedTextUnreadable { id: u32, count: usize },
+    /// A redacted word uses a letter that no visible text uses, in an embedded font
+    /// that holds only the letters the document uses.
+    #[error(
+        "redacted word segment {id} uses a letter that appears nowhere else in its \
+         embedded font, and the font would still list that letter; {count} redacted \
+         word(s) are affected. Export the document again with complete fonts embedded, \
+         or commit it at object granularity and redact the text and its font instead"
+    )]
+    RedactedLetterInFont { id: u32, count: usize },
     /// A redacted XML word is also readable in markup, which the skeleton leaf
     /// binds and no word leaf can hide.
     #[error(
