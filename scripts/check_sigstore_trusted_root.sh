@@ -7,12 +7,12 @@
 # CI:           wired into .github/workflows/ci.yml.
 #
 # What this DOES check: that the bytes in
-# `src-tauri/vendor/sigstore/trusted_root.json` are the target Sigstore's TUF
+# `vendor/sigstore/trusted_root.json` are the target Sigstore's TUF
 # metadata currently names, by walking timestamp -> snapshot -> targets and
 # comparing the declared sha256 with the vendored file.
 #
 # What this does NOT check: TUF signatures. Olympus ships no TUF client (see
-# src-tauri/vendor/sigstore/PROVENANCE.md for why). A human verifies signatures
+# vendor/sigstore/PROVENANCE.md for why). A human verifies signatures
 # out-of-band when taking a new pin. Treat a red run as "upstream moved, go
 # re-vendor deliberately", not as "upstream is compromised".
 #
@@ -25,7 +25,7 @@
 set -euo pipefail
 
 TUF_BASE="https://tuf-repo-cdn.sigstore.dev"
-VENDORED="src-tauri/vendor/sigstore/trusted_root.json"
+VENDORED="vendor/sigstore/trusted_root.json"
 TARGET_NAME="trusted_root.json"
 
 for tool in curl python3 sha256sum; do
@@ -129,7 +129,7 @@ DRIFT: the vendored Sigstore trust root is not the currently published target.
   upstream : $UPSTREAM_SHA
 
 This is expected when Sigstore rotates or republishes its trust root. Follow
-"Rotating the pin" in src-tauri/vendor/sigstore/PROVENANCE.md — which includes
+"Rotating the pin" in vendor/sigstore/PROVENANCE.md — which includes
 verifying the TUF signatures out-of-band before trusting the new bytes. Note
 that receipts already stored against a key that disappears will stop verifying.
 EOF

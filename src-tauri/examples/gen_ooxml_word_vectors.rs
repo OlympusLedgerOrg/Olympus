@@ -6,19 +6,18 @@
 //!
 //! ```text
 //! cargo run -p olympus-desktop --features ooxml-word-segmenter --example gen_ooxml_word_vectors
-//!   → verifiers/test_vectors/ooxml_word_v4_vectors.json
+//!   → verifiers/test_vectors/ooxml_word_vectors.json
 //! ```
 //!
 //! Like `gen_xml_word_vectors`, this drives the shipping producer's transform and
-//! signs with the historical V4 key, because
-//! `olympus-crypto`'s `gen_redaction_v5_bundle_vectors` re-signs the first case for
-//! V5. Each negative names the reason all three verifiers must give.
+//! writes unsigned segment tables; `olympus-crypto`'s
+//! `gen_redaction_v5_bundle_vectors` signs the first case as V5. Each negative
+//! names the reason all three verifiers must give.
 
 use std::collections::HashSet;
 
-use ed25519_dalek::SigningKey;
 use olympus_crypto::container::ooxml::write_canonical_stored_zip;
-use olympus_tauri_lib::api::redaction::{bundle_v4, redact::build_redaction_artifact};
+use olympus_tauri_lib::api::redaction::{redact::build_redaction_artifact, table};
 use olympus_tauri_lib::zk::segment::ooxml_word::OoxmlWordSegmenter;
 use olympus_tauri_lib::zk::segment::ooxml_word_text::describe_segments;
 use olympus_tauri_lib::zk::segment::{BlindInput, SegmentManifest, Segmenter};
@@ -26,7 +25,6 @@ use serde_json::{json, Value};
 
 /// Test-only values, shared with `gen_xml_word_vectors`.
 const SECRET: [u8; 32] = [0x5a; 32];
-const ED25519_SEED: [u8; 32] = [0x37; 32];
 const RECIPIENT: &str = "424242";
 
 const CONTENT_TYPES: &str = "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>";
@@ -104,14 +102,13 @@ fn cases() -> Vec<(&'static str, Vec<u8>, &'static [&'static str])> {
 fn build_bundle(doc: &[u8], manifest: &SegmentManifest, hidden: &HashSet<u32>) -> Value {
     let (artifact, segments) =
         build_redaction_artifact(doc, manifest, hidden, &SECRET).expect("artifact");
-    let bundle = bundle_v4::assemble_and_sign(
+    let bundle = table::unsigned_table(
         &manifest.original_root_hex,
         manifest.format.as_tag(),
         RECIPIENT,
         segments,
-        &ED25519_SEED,
     )
-    .expect("sign the V4 fixture");
+    .expect("build the segment table");
     let mut value = serde_json::to_value(&bundle).expect("serialize");
     value["artifact_hex"] = hex::encode(artifact).into();
     value
@@ -227,17 +224,14 @@ fn main() {
             .push(json!({ "name": name, "original_hex": hex::encode(&doc), "bundle": bundle }));
     }
 
-    let issuer = SigningKey::from_bytes(&ED25519_SEED).verifying_key();
     let out = json!({
         "format": "ooxml-word",
-        "issuer_ed25519_pubkey_hex": hex::encode(issuer.to_bytes()),
-        "version": 4,
         "cases": cases_json,
         "negatives": negatives,
     });
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../verifiers/test_vectors/ooxml_word_v4_vectors.json"
+        "/../verifiers/test_vectors/ooxml_word_vectors.json"
     );
     let text = serde_json::to_string_pretty(&out).expect("serialize");
     std::fs::write(path, text + "\n").expect("write vectors");

@@ -22,11 +22,12 @@ use crate::api::middleware::auth::{AuthenticatedKey, RateLimit};
 use crate::state::{self, AppState};
 use crate::zk::segment::{apply_redaction_with_spans, SegmentFormat};
 
-use super::bundle_v4::{V4Error, V4Segment};
 use super::bundle_v5::{self, V5Bundle, V5Error};
 use super::cpu::run_parse;
 use super::embedded::embed_in_pdf;
 use super::manifest::{load_object_manifest, validate_redaction_selection, ManifestSelector};
+use super::staging::RedactionWarning;
+use super::table::{TableError, TableSegment};
 use super::types::{
     err, require_redact_scope, ApiError, RedactionRedactRequest, RedactionRedactResponse,
 };
@@ -113,8 +114,8 @@ pub(crate) async fn perform_redaction(
     let signing_key = std::sync::Arc::clone(signing_key);
     let (task_manifest, task_set) = (manifest.clone(), redacted_set.clone());
     let task_recipient = recipient_id.to_owned();
-    let (artifact, bundle) = run_parse(move || {
-        produce_bundle(
+    let (artifact, bundle, warnings) = run_parse(move || {
+        let (artifact, bundle) = produce_bundle(
             &original,
             &task_manifest,
             &task_set,
@@ -122,7 +123,10 @@ pub(crate) async fn perform_redaction(
             blind_secret.as_slice(),
             &signing_key,
         )
-        .map_err(produce_err)
+        .map_err(produce_err)?;
+        let warnings = width_warnings(&original, &task_manifest, &task_set)
+            .map_err(|e| produce_err(e.into()))?;
+        Ok((artifact, bundle, warnings))
     })
     .await?;
 
@@ -151,7 +155,38 @@ pub(crate) async fn perform_redaction(
         proof_embedded: embedded.is_some(),
         redacted_base64: STANDARD.encode(embedded.as_ref().unwrap_or(&artifact)),
         bundle,
+        warnings,
     }))
+}
+
+/// Warn about hidden PDF words whose width the artifact still shows (threat model T4b).
+fn width_warnings(
+    original: &[u8],
+    manifest: &crate::zk::segment::SegmentManifest,
+    redacted: &HashSet<u32>,
+) -> Result<Vec<RedactionWarning>, crate::zk::segment::SegmentError> {
+    #[cfg(feature = "textrun-segmenter")]
+    if manifest.format == SegmentFormat::PdfTextRun {
+        use super::staging::{RedactionWarningCode, RedactionWarningSeverity};
+        let words = crate::zk::segment::pdf_textrun::measurable_words(original, redacted)?;
+        if !words.is_empty() {
+            return Ok(vec![RedactionWarning {
+                code: RedactionWarningCode::WordWidth,
+                severity: RedactionWarningSeverity::Warning,
+                message: format!(
+                    "{} hidden word(s) can still be measured: this PDF places the text after \
+                     them separately, so the gap shows how wide they were. That can be enough \
+                     to pick one name from a short list. If it matters, do not share this file: \
+                     commit the PDF at object granularity and hide the whole text block.",
+                    words.len()
+                ),
+                object_ids: words.iter().map(u32::to_string).collect(),
+            }]);
+        }
+    }
+    #[cfg(not(feature = "textrun-segmenter"))]
+    let _ = (original, manifest, redacted);
+    Ok(Vec::new())
 }
 
 /// Failure from the pure producer core, [`produce_bundle`].
@@ -205,14 +240,14 @@ pub fn produce_bundle(
 }
 
 /// Build the artifact and the version-independent BLAKE3 segment table.
-/// The historical V4 fixture generators also use this transform.
+/// The cross-language fixture generators also use this transform.
 #[doc(hidden)]
 pub fn build_redaction_artifact(
     original: &[u8],
     manifest: &crate::zk::segment::SegmentManifest,
     redacted_set: &HashSet<u32>,
     blind_secret: &[u8],
-) -> Result<(Vec<u8>, Vec<V4Segment>), ProduceError> {
+) -> Result<(Vec<u8>, Vec<TableSegment>), ProduceError> {
     let content_digest = blake3::hash(original);
     let content_hash_raw = content_digest.as_bytes();
 
@@ -234,7 +269,7 @@ pub fn build_redaction_artifact(
         SegmentFormat::OoxmlPart | SegmentFormat::OoxmlWord
     );
 
-    let mut segments: Vec<V4Segment> = Vec::with_capacity(manifest.segments.len());
+    let mut segments: Vec<TableSegment> = Vec::with_capacity(manifest.segments.len());
     for seg in &manifest.segments {
         let id = seg.segment_id;
         let &(artifact_offset, artifact_length) =
@@ -249,7 +284,7 @@ pub fn build_redaction_artifact(
             let blinding = manifest.blinding(blind_secret, content_hash_raw, id);
             (Some(hex::encode(*blinding)), None)
         };
-        segments.push(V4Segment {
+        segments.push(TableSegment {
             segment_id: id,
             redacted,
             artifact_offset,
@@ -266,27 +301,27 @@ pub fn build_redaction_artifact(
 /// Map a producer-core error to an HTTP status, preserving the split the
 /// handler had before [`produce_bundle`] was extracted: a refused transform is
 /// the caller's `422`, a missing span is our `500`, and bundle assembly keeps
-/// [`v4_err`]'s finer-grained mapping.
+/// [`table_err`]'s finer-grained mapping.
 fn produce_err(e: ProduceError) -> ApiError {
     match e {
         ProduceError::Segment(_) => err(StatusCode::UNPROCESSABLE_ENTITY, &format!("{e}")),
         ProduceError::MissingSpan(_) => err(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e}")),
-        ProduceError::Bundle(V5Error::Table(inner)) => v4_err(inner),
+        ProduceError::Bundle(V5Error::Table(inner)) => table_err(inner),
         ProduceError::Bundle(_) => err(StatusCode::INTERNAL_SERVER_ERROR, &format!("{e}")),
     }
 }
 
 /// Map a shared segment-table assembly error to an HTTP status: caller-shape problems (bad
 /// recipient id, structural rules) are `422`; everything else is `500`.
-fn v4_err(e: V4Error) -> ApiError {
+fn table_err(e: TableError) -> ApiError {
     let status = match e {
-        V4Error::NonCanonicalDecimal { .. }
-        | V4Error::NonCanonicalHex { .. }
-        | V4Error::CountMismatch { .. }
-        | V4Error::TooManySegments { .. }
-        | V4Error::NonAscendingIds(_)
-        | V4Error::BadOoxmlStructure(_)
-        | V4Error::BadFormat => StatusCode::UNPROCESSABLE_ENTITY,
+        TableError::NonCanonicalDecimal { .. }
+        | TableError::NonCanonicalHex { .. }
+        | TableError::CountMismatch { .. }
+        | TableError::TooManySegments { .. }
+        | TableError::NonAscendingIds(_)
+        | TableError::BadOoxmlStructure(_)
+        | TableError::BadFormat => StatusCode::UNPROCESSABLE_ENTITY,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     err(status, &format!("bundle: {e}"))

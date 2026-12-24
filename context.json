@@ -21,7 +21,7 @@
     "excluded": [
       "verifiers/rust (separate workspace — needs --manifest-path)",
       "verifiers/rust/fuzz",
-      "pg-embed-local",
+      "vendor/pg-embed-local",
       "clients/cli",
       "clients/python/native (optional PyO3 backend, built by maturin)",
       "proofs/zkvm/canonicalization/guest",

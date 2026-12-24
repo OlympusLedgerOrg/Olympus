@@ -6,11 +6,11 @@ name: Nightly Fuzz (3h)
 # fuzzing depth. This workflow runs every target for a real budget on a
 # schedule instead, where a long runtime doesn't block anyone's PR.
 #
-# Each of the 11 targets gets the FULL 3-hour budget, run in parallel across
-# 11 separate runners (a matrix job), not a 3-hour budget divided eleven ways
+# Each of the 12 targets gets the FULL 3-hour budget, run in parallel across
+# 12 separate runners (a matrix job), not a 3-hour budget divided eleven ways
 # -- splitting it would dilute the one thing this workflow exists to buy over
 # the PR smoke test: real per-target depth. Wall-clock for the whole nightly
-# run is therefore ~3 hours (plus setup), not 33.
+# run is therefore ~3 hours (plus setup), not 36.
 #
 # `fuzz_args` carries per-target libFuzzer flags. The document-parser targets
 # set a per-input -timeout because the parser DoS bugs the V8 audit found are
@@ -65,6 +65,13 @@ jobs:
             fuzz_root: fuzz
             cache_workspace: "fuzz -> fuzz/target"
             cache_key: nightly-root-fuzz
+          # Seeded from the committed fuzz/corpus/fuzz_canonicalize_bytes/.
+          - target: fuzz_canonicalize_bytes
+            workdir: fuzz
+            fuzz_root: fuzz
+            cache_workspace: "fuzz -> fuzz/target"
+            cache_key: nightly-root-fuzz
+            fuzz_args: -dict=canonical_json.dict
           # Document parsers (src-tauri/src/zk/, compiled by path into the
           # root fuzz crate; see fuzz/src/lib.rs).
           - target: fuzz_pdf_segment

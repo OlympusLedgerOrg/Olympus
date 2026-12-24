@@ -20,7 +20,6 @@
 
 # Cross-language verifiers + golden vectors
 /verifiers/         @OlympusLedgerOrg
-/test_vectors/      @OlympusLedgerOrg
 
 # Documentation
 /docs/              @OlympusLedgerOrg

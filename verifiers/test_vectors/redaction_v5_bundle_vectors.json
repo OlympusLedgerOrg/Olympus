@@ -459,7 +459,7 @@
       "table_hash_hex": "f86063259ab8fa1c98e8eb442c66d61a3fea4448ddd7d74b7e78f8766b4d8b30"
     }
   ],
-  "description": "ADR-0048 step 5 V5 redaction bundles: producer-generated V4 bundles (redaction_textrun_v4_vectors.json, xml_word_v4_vectors.json case 0, then the four cases of redaction_formats_v4_vectors.json, then ooxml_word_v4_vectors.json case 0) re-signed under the V5 payload domain with an SLH-DSA-SHA2-256s issuer key. The table hash and nullifier are unchanged from V4. The key uses FIPS 205 slh_keygen_internal(seed, seed + 1, seed + 2) with each byte repeated 32 times; signatures are hedged with randomizer_hex. Regenerate with `cargo run --release -p olympus-crypto --features redaction-v5 --example gen_redaction_v5_bundle_vectors`.",
+  "description": "ADR-0048 step 5 V5 redaction bundles: producer-generated unsigned segment tables (redaction_textrun_vectors.json, xml_word_vectors.json case 0, then the four cases of redaction_formats_vectors.json, then ooxml_word_vectors.json case 0) signed under the V5 payload domain with an SLH-DSA-SHA2-256s issuer key. The key uses FIPS 205 slh_keygen_internal(seed, seed + 1, seed + 2) with each byte repeated 32 times; signatures are hedged with randomizer_hex. Regenerate with `cargo run --release -p olympus-crypto --features redaction-v5 --example gen_redaction_v5_bundle_vectors`.",
   "issuer_key_id_hex": "d9898f05ae81b7a56a76cc043ff68dd2e102046954e201a7acae4b8cf4e12ef8",
   "issuer_public_key_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b36b9eae0e608af4706fab65263e93ea77b76821cbc3d6ad67d6bcfd8988d5213",
   "issuer_seed": 9,

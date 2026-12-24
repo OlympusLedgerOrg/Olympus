@@ -35,7 +35,6 @@ app/public-ui/src/wasm/
 **/*seed*.json
 **/*vector*.json
 **/*vectors*.json
-test_vectors/
 verifiers/test_vectors/
 # Byte-for-byte copies of checkpoint_bundle_v9_vectors.json cases;
 # test_reviewer_samples.js compares them against JSON.stringify(_, null, 2).
@@ -46,8 +45,8 @@ verifiers/samples/**/*.json
 clients/cli/tests/fixtures/
 
 # Vendored or patched upstream trees should stay close to upstream.
-crates/ppv-lite86-patched/
-pg-embed-local/
+vendor/ppv-lite86-patched/
+vendor/pg-embed-local/
 proofs/vendor/
 .semgrep/p-rust-snapshot.yml
 

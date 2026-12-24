@@ -6,7 +6,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/pg-embed-archive.yml"
-      - "pg-embed-local/src/pg_fetch.rs"
+      - "vendor/pg-embed-local/src/pg_fetch.rs"
       - "scripts/pg-embed-ci-archive.sh"
   schedule:
     - cron: "21 5 * * 2"

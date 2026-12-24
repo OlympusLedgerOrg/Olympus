@@ -119,7 +119,7 @@ fn pdf_strings(b: &[u8]) -> Vec<(usize, usize, WordKind)> {
 
 /// The bytes a PDF string's content stands for (ISO 32000-1 §7.3.4), each with
 /// the offset in `content` it came from.
-fn decode_string_at(content: &[u8], kind: WordKind) -> Vec<(u8, usize)> {
+pub(super) fn decode_string_at(content: &[u8], kind: WordKind) -> Vec<(u8, usize)> {
     let mut out = Vec::with_capacity(content.len());
     match kind {
         WordKind::Literal => {
@@ -369,11 +369,7 @@ fn collect_needles(
     remaining: &mut usize,
     needles: &mut Needles,
 ) {
-    let segment_at = |offset: usize| {
-        let next = co.words.partition_point(|&(start, _, _)| start <= offset);
-        let index = next.checked_sub(1)?;
-        (offset < co.words[index].1).then_some(base + index as u32)
-    };
+    let segment_at = |offset: usize| co.word_at(offset).map(|index| base + index as u32);
     let is_redacted = |&(start, end, _): &(usize, usize, WordKind)| {
         let first = co.words.partition_point(|&(_, e, _)| e <= start);
         co.words[first..]
@@ -549,7 +545,7 @@ pub(crate) fn redacted_text_leaks(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::{content_objects, PdfTextRunSegmenter};
     use super::*;
     use crate::zk::segment::{BlindInput, SegmentError, Segmenter, MAX_INFLATE};
@@ -574,7 +570,12 @@ mod tests {
     }
 
     /// [`pdf`] with extra entries in the `/Pages` node and the page.
-    fn pdf_with_resources(pages: &str, page: &str, content: &[u8], extra: &[Vec<u8>]) -> Vec<u8> {
+    pub(in super::super) fn pdf_with_resources(
+        pages: &str,
+        page: &str,
+        content: &[u8],
+        extra: &[Vec<u8>],
+    ) -> Vec<u8> {
         let mut bodies: Vec<Vec<u8>> = vec![
             b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
             format!("<< /Type /Pages /Kids [3 0 R] /Count 1 {pages} >>").into_bytes(),
@@ -894,7 +895,8 @@ mod tests {
 
     #[test]
     fn a_glyph_word_with_no_copy_still_redacts() {
-        let content = format!("{} Tj {} Tj", glyphs("Smith"), glyphs("public"));
+        // The visible words use every letter of the hidden one.
+        let content = format!("{} Tj {} Tj", glyphs("Smith"), glyphs("Such timber"));
         let doc = glyph_pdf(&content, &[info("Annual report")]);
         let m = PdfTextRunSegmenter.extract(&doc, SECRET).unwrap();
         let (artifact, _) = PdfTextRunSegmenter
@@ -904,6 +906,68 @@ mod tests {
         let hidden = hidden.trim_matches(['<', '>']).as_bytes();
         assert!(find(&doc, hidden).is_some());
         assert!(find(&artifact, hidden).is_none());
+    }
+
+    #[test]
+    fn a_letter_only_a_hidden_word_uses_stays_in_a_subset_font() {
+        let redact = |content: &str, objects: &[Vec<u8>], ids: &[u32]| {
+            let content = format!("BT /F1 12 Tf {content} ET");
+            let doc = pdf_with_resources("", FONT_RESOURCES, content.as_bytes(), objects);
+            let m = PdfTextRunSegmenter.extract(&doc, SECRET).unwrap();
+            PdfTextRunSegmenter.apply_redaction_with_spans(&doc, &m, ids)
+        };
+        let words = |list: &[&str]| -> String {
+            list.iter().map(|w| format!("{} Tj ", glyphs(w))).collect()
+        };
+
+        // `Z` and `o` are nowhere else.
+        let font = glyph_font();
+        assert!(matches!(
+            redact(&words(&["Zoe", "Smith", "ended"]), &font, &[0, 1]),
+            Err(SegmentError::RedactedLetterInFont { id: 0, count: 2 })
+        ));
+        // `n` and `d` are only in `ended`.
+        assert!(matches!(
+            redact(&words(&["Zoe", "Smith", "ended"]), &font, &[2]),
+            Err(SegmentError::RedactedLetterInFont { id: 2, count: 1 })
+        ));
+        redact(&words(&["Zoe", "size", "Zone"]), &font, &[0]).unwrap();
+
+        // The same letters in a font that does not say what its codes mean.
+        let mut mute = font.clone();
+        mute[0] =
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+X /Encoding /Identity-H >>".to_vec();
+        assert!(matches!(
+            redact(&words(&["Zoe", "size"]), &mute, &[0]),
+            Err(SegmentError::RedactedLetterInFont { .. })
+        ));
+
+        // A whole font lists every letter anyway.
+        let mut whole = font;
+        whole[0] = String::from_utf8(whole[0].clone())
+            .unwrap()
+            .replace("ABCDEF+", "")
+            .into_bytes();
+        redact(&words(&["Zoe", "size"]), &whole, &[0]).unwrap();
+    }
+
+    #[test]
+    fn a_visible_letter_counts_only_in_its_own_font() {
+        // `Smith` is also visible, but in F2.
+        let simple = |name: &str| {
+            format!("<< /Type /Font /Subtype /TrueType /BaseFont /{name} >>").into_bytes()
+        };
+        let doc = pdf_with_resources(
+            "",
+            "/Resources << /Font << /F1 5 0 R /F2 6 0 R >> >>",
+            b"BT /F1 12 Tf (Smith) Tj /F2 12 Tf (Smith) Tj ET",
+            &[simple("ABCDEF+A"), simple("GHIJKL+B")],
+        );
+        let m = PdfTextRunSegmenter.extract(&doc, SECRET).unwrap();
+        assert!(matches!(
+            PdfTextRunSegmenter.apply_redaction_with_spans(&doc, &m, &[0]),
+            Err(SegmentError::RedactedLetterInFont { id: 0, count: 1 })
+        ));
     }
 
     #[test]

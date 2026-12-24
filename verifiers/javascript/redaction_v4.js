@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-// ADR-0048 step 7: the BLAKE3 redaction commitment and V4 bundle encoders, an
-// independent port of `olympus_crypto::redaction_v4`.
+// ADR-0048 step 7: the BLAKE3 redaction commitment, the segment table and the
+// V5 bundle payload, an independent port of `olympus_crypto::redaction_v4`.
+// The Ed25519-signed V4 bundle is retired; the table keeps its
+// `OLY:REDACTION:TABLE:V4` tag, which every V5 bundle signs.
 //
 //   content  = BLAKE3("OLY:REDACT:CONTENT:V1" || lp(u32be(segment_id)) || lp(bytes))
 //   key      = BLAKE3.derive_key("OLY:REDACT:BLIND:V2", blind_secret)
@@ -27,7 +29,6 @@ const LEAF_DOMAIN = utf8("OLY:REDACT:LEAF:V1");
 const NODE_DOMAIN = utf8("OLY:REDACT:NODE:V1");
 const ROOT_DOMAIN = utf8("OLY:REDACT:ROOT:V1");
 const TABLE_DOMAIN = utf8("OLY:REDACTION:TABLE:V4");
-const BUNDLE_DOMAIN = utf8("OLY:REDACTION_BUNDLE:V4");
 const BUNDLE_V5_DOMAIN = utf8("OLY:REDACTION_BUNDLE:V5");
 const NULLIFIER_DOMAIN = utf8("OLY:REDACTION:NULLIFIER:V1");
 const MIN_SEGMENTS = 2;
@@ -115,7 +116,7 @@ function foldRoot(leaves) {
 }
 
 // rows: [{ segmentId, redacted, artifactOffset, artifactLength, label (bytes), valueHex }]
-function tableHashV4(rows) {
+function tableHash(rows) {
   const parts = [TABLE_DOMAIN];
   for (const r of rows) {
     parts.push(
@@ -130,32 +131,10 @@ function tableHashV4(rows) {
   return blake3(concat(...parts));
 }
 
-function signingMessageV4(originalRootHex, format, segmentCount, recipientId, tableHash) {
-  return signingMessage(
-    BUNDLE_DOMAIN,
-    originalRootHex,
-    format,
-    segmentCount,
-    recipientId,
-    tableHash,
-  );
-}
-
-// ADR-0048 step 5: the V5 payload is the V4 layout under its own domain.
+// ADR-0048 step 5: the V5 bundle payload.
 function signingMessageV5(originalRootHex, format, segmentCount, recipientId, tableHash) {
-  return signingMessage(
-    BUNDLE_V5_DOMAIN,
-    originalRootHex,
-    format,
-    segmentCount,
-    recipientId,
-    tableHash,
-  );
-}
-
-function signingMessage(domain, originalRootHex, format, segmentCount, recipientId, tableHash) {
   return concat(
-    domain,
+    BUNDLE_V5_DOMAIN,
     lp(utf8(originalRootHex)),
     lp(utf8(format)),
     u32be(segmentCount),
@@ -179,10 +158,9 @@ module.exports = {
     node: "OLY:REDACT:NODE:V1",
     root: "OLY:REDACT:ROOT:V1",
     table: "OLY:REDACTION:TABLE:V4",
-    bundle: "OLY:REDACTION_BUNDLE:V4",
     nullifier: "OLY:REDACTION:NULLIFIER:V1",
   },
-  // ADR-0048 step 5. Kept out of DOMAINS, which mirrors the V4 vectors.
+  // ADR-0048 step 5. Kept out of DOMAINS, which mirrors the commitment vectors.
   BUNDLE_V5_DOMAIN: "OLY:REDACTION_BUNDLE:V5",
   contentDigest,
   deriveBlinding,
@@ -192,8 +170,7 @@ module.exports = {
   revealedLeaf,
   treeDepth,
   foldRoot,
-  tableHashV4,
-  signingMessageV4,
+  tableHash,
   signingMessageV5,
   redactionNullifier,
 };

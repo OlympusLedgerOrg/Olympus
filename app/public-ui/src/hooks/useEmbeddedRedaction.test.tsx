@@ -53,7 +53,7 @@ beforeEach(() => {
 describe("useEmbeddedRedaction", () => {
   it("checks the artifact alone, under the keys the node pins", async () => {
     expect(await settle(carrierFile(BUNDLE))).toMatchObject({ status: "genuine" });
-    const [, artifact, , format, keys] = verify.mock.calls[0];
+    const [, artifact, format, keys] = verify.mock.calls[0];
     expect(new TextDecoder().decode(artifact)).toBe(CARRIER_ARTIFACT);
     expect(format).toBe("pdf-object");
     expect(keys).toEqual([PIN.publicKeyHex]);

@@ -6,6 +6,13 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Added
 
+- **Word redaction in PDFs checks two more leaks.** An embedded font usually holds
+  only the letters the document uses, so a letter that only the hidden words use would
+  stay listed in it: such a redaction is now refused. Where the PDF places the text
+  after a hidden word separately, the gap still shows how wide the word was:
+  `POST /redaction/redact` now says so in `warnings` (`wordWidth`), and the Redact
+  screen shows it with the result. The warning is a hint: justified and centred lines
+  can give a width away without it.
 - **Hide words in Word, Excel and PowerPoint files (`ooxml-word`).** Office
   uploads now commit one leaf per word plus one per package part, so words, cell
   values and pictures can be hidden one by one
@@ -18,7 +25,7 @@ All notable changes to the Olympus protocol are documented in this file.
   or other visible occurrences of the word. A file it cannot cut into
   words still commits as `ooxml-part`, and existing records are unchanged. The
   Rust, JavaScript and in-app verifiers read the new shared
-  `verifiers/test_vectors/ooxml_word_v4_vectors.json`; older verifiers refuse the
+  `verifiers/test_vectors/ooxml_word_vectors.json`; older verifiers refuse the
   format.
 - **Notice for password-protected PDFs.** Adding an encrypted PDF on the
   commit page or the verify screen now says, before it is recorded, that it
@@ -282,6 +289,23 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Removed
 
+- **Verifiers stop accepting the Ed25519-signed V4 redaction bundle.** The
+  producer has minted only V5 bundles since ADR-0048 step 5, so no current
+  bundle is affected. The offline Rust verifier drops `BundleVersion`, the
+  Ed25519 `verify_bundle` and `Bundle::signature_hex`; `verify_bundle_v5` is
+  now `verify_bundle`, and the crate no longer depends on `ed25519-dalek`. The
+  JavaScript reference and the in-app auditor refuse a bundle stating
+  `"version": 4`, and `verifyRedactionBundle` no longer takes an Ed25519 key.
+  The desktop's `api::redaction::bundle_v4` module becomes `table`, which
+  builds the unsigned segment table a V5 bundle signs. The four format
+  fixtures (`redaction_formats_vectors.json`,
+  `redaction_textrun_vectors.json`, `xml_word_vectors.json`,
+  `ooxml_word_vectors.json`, each formerly `*_v4_vectors.json`) now hold
+  unsigned tables, and `redaction_v5_bundle_vectors.json` signs the same
+  tables, byte for byte unchanged. The `OLY:REDACTION:TABLE:V4` tag stays,
+  because every V5 bundle signs it. `olympus_crypto::redaction_v4` keeps its
+  V4 bundle encoders for now.
+
 - **Baby Jubjub, Pedersen and Poseidon (ADR-0048 step 8).** The vendored
   `light-poseidon` and `babyjubjub-permissive` crates are deleted.
   `olympus-crypto` 0.11.0 drops the `poseidon`, `snapshot` and `redaction`
@@ -367,6 +391,13 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Changed
 
+- **Two `olympus-crypto` modules lose their version suffix (breaking).**
+  `trust_wire_v2` is now `trust_wire` and `persistence_challenge_v2` is now
+  `persistence_challenge` (`olympus-crypto` 0.15.0). The types, functions,
+  domain tags and wire bytes are unchanged. The version bump rebuilds the
+  canonicalization guest, whose image ID moves from `055138b1…1d9f` to
+  `687503efb6508f3f08e841e2536eff6e99826949d851ef0cb36b6de39aa89b31`;
+  receipts for the old image must be re-proven. See ADR-0040.
 - **Rust SMT proof verification requires an expected root (breaking).**
   `olympus_crypto::smt::verify_existence_proof`, `verify_nonexistence_proof`
   and `verify_proof` (`olympus-crypto` 0.14.0) take `&[u8; 32]` instead of

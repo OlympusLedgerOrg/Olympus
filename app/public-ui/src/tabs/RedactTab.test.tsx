@@ -104,7 +104,7 @@ function doneResult(redactedObjIds: number[]): RedactDocumentResponse {
     redactedBase64: "QUJD",
     proofEmbedded: false,
     bundle: {
-      version: 4,
+      version: 5,
       original_root: "cd".repeat(32),
       format: "pdf-object",
       segment_count: 3,
@@ -127,7 +127,11 @@ function doneResult(redactedObjIds: number[]): RedactDocumentResponse {
             },
       ),
       nullifier: "ef".repeat(32),
-      signature_hex: "00".repeat(64),
+      slh_dsa: {
+        suite: "slh-dsa-sha2-256s",
+        key_id_hex: "d9".repeat(32),
+        signature_hex: "00".repeat(29_792),
+      },
     },
   };
 }
@@ -359,6 +363,18 @@ describe("<RedactTab> (browser path)", () => {
     // …and labels the bundle button DOWNLOAD (not SAVE).
     fireEvent.click(screen.getByText("DOWNLOAD_BUNDLE.json"));
     expect(hook.downloadBundle).toHaveBeenCalled();
+  });
+
+  it("shows what the hidden words can still give away", () => {
+    const message = "1 hidden word(s) can still be measured";
+    const hook = makeHook({
+      stage: "done",
+      manifest: manifest([1, 2, 3]),
+      selectedIds: [2],
+      result: { ...doneResult([2]), warnings: [{ code: "wordWidth", message }] },
+    });
+    renderWithSkin(<RedactTab hook={hook} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(message);
   });
 
   it("surfaces an error message", () => {

@@ -12,7 +12,7 @@ change log see [`CHANGELOG.md`](../CHANGELOG.md).
 Tauri 2 desktop binary
 ├── Frontend       — React + TypeScript + Vite + Tailwind  (app/public-ui/)
 ├── Axum server    — embedded HTTP API                     (src-tauri/src/server/, api/)
-├── pg_embed       — embedded PostgreSQL                   (pg-embed-local/)
+├── pg_embed       — embedded PostgreSQL                   (vendor/pg-embed-local/)
 ├── sqlx           — migrations + queries                  (migrations/)
 └── ZK runtime     — RISC Zero receipt verification for canonicalization
                      (no Groth16; Baby Jubjub and Poseidon retired, ADR-0048)
@@ -163,7 +163,7 @@ currently **`canonical_v2`** (see [`CHANGELOG.md`](../CHANGELOG.md)).
 ├── crates/olympus-manifest/        dataset manifests (ADR-0027) + content-addressed commitments (RFC-0000 draft)
 ├── clients/cli/                    standalone `olympus` dataset-manifest CLI
 ├── clients/python/                 verify-only Python SDK (`olympus-manifest`)
-├── pg-embed-local/                 pg_embed fork with workspace-local patches
+├── vendor/pg-embed-local/                 pg_embed fork with workspace-local patches
 ├── migrations/                     sqlx migrations (0001 … 0083)
 ├── proofs/
 │   └── zkvm/                       pinned RISC Zero canonicalization guest + build script
@@ -317,8 +317,8 @@ failed.
 The `redaction_validity` circuit was removed earlier (ADR-0030): redaction
 is a signed Merkle fold, not a SNARK. Current V5 bundles carry an
 SLH-DSA-SHA2-256s signature over a variable-depth BLAKE3 fold of
-per-segment hiding leaves (ADR-0048 steps 5 and 7); Ed25519 appears only
-in historical V4 bundle verification.
+per-segment hiding leaves (ADR-0048 steps 5 and 7). The Ed25519-signed V4
+bundle is retired, and no verifier accepts it.
 
 RISC Zero receipt verification is cross-platform and remains available in the
 native Windows desktop. Local receipt generation is compiled only with the

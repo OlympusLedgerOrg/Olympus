@@ -4,7 +4,7 @@
 //! Serde JSON **storage** form of V2 trust-list snapshots and signed
 //! transition files (ADR-0041 amendment 1).
 //!
-//! The rules of [`crate::trust_wire`] carry over unchanged. JSON is storage
+//! The V1 storage rules carry over unchanged. JSON is storage
 //! only and is never hashed or signed: the digest is always recomputed with
 //! [`snapshot_digest_v2`](crate::trust_list::snapshot_digest_v2) over the
 //! decoded snapshot, after [`TrustListSnapshotV2::validate`]. Bytes are
@@ -24,7 +24,9 @@
 //! * The transition file says `format_version: 2`. A V1 file, or a V1
 //!   snapshot inside a V2 file, does not decode: there is no V1-to-V2 bridge.
 //!
-//! This module replaces [`crate::trust_wire`] once its consumers move to V2.
+//! The V1 module is retired; this is the only trust-list storage form. The
+//! wire version lives in `format_version` and the type names, not the module
+//! name.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

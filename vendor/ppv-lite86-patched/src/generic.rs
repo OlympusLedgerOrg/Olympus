@@ -756,7 +756,7 @@ impl Words4 for u64x4_generic {
     // — i.e. on aarch64 (Apple Silicon) — breaking blake-hash/Blake-512 and
     // therefore BJJ keygen. Implemented bit-exactly via to_lanes/from_lanes,
     // matching both the adjacent generic u32x4 implementation and the x86
-    // SIMD implementations. See crates/ppv-lite86-patched/PROVENANCE.md.
+    // SIMD implementations. See vendor/ppv-lite86-patched/PROVENANCE.md.
     #[inline(always)]
     fn shuffle1230(self) -> Self {
         let [a, b, c, d] = self.to_lanes();

@@ -233,9 +233,8 @@ async fn ensure_dev_seed(pool: &PgPool) -> Result<[u8; 32], String> {
 /// improvement over the prior state (no record at all) with no new footgun —
 /// a supersession only ever *adds* a resolvable history entry for
 /// `GET /redaction/issuer-key`, it never revokes trust in already-issued
-/// bundles (those remain valid regardless of what this registry says; see
-/// `api/redaction/bundle_v4.rs`, whose `verify` takes the issuer verifying
-/// key from the caller, never from this table).
+/// bundles (verifiers take the issuer key from the caller, never from this
+/// table).
 ///
 /// Called once per successful key resolution at startup
 /// (`state::resolve_ingest_signing_key`'s result), from both the desktop

@@ -540,6 +540,7 @@ pub(crate) async fn redact_by_path(
         "bundle": bundle,
         "savedPath": saved_path,
         "proofEmbedded": proof_embedded,
+        "warnings": json_resp.get("warnings").cloned().unwrap_or(serde_json::json!([])),
     }))
 }
 

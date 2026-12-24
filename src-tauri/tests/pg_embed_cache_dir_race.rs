@@ -27,7 +27,7 @@
 //! it holds, which is why this test races the whole walk repeatedly rather than
 //! once — see `ROUNDS`.
 //!
-//! This test lives here rather than in `pg-embed-local/src/pg_access.rs`
+//! This test lives here rather than in `vendor/pg-embed-local/src/pg_access.rs`
 //! because the vendored crate is excluded from the workspace (`cargo test -p
 //! pg-embed` refuses: "requires dev-dependencies and is not a member of the
 //! workspace") and CI never runs its test suite. `ensure_private_directory` is

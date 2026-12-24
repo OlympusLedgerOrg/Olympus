@@ -56,7 +56,7 @@ this crate.
 
 ## Wiring
 
-- `[patch.crates-io] ppv-lite86 = { path = "crates/ppv-lite86-patched" }` in the
+- `[patch.crates-io] ppv-lite86 = { path = "vendor/ppv-lite86-patched" }` in the
   workspace `Cargo.toml`.
 - Listed in the workspace `exclude` so `--workspace` does not build the
   upstream crate's own targets.

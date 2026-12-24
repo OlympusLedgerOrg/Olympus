@@ -73,7 +73,7 @@ jobs:
             rust-app:
               - 'src-tauri/**'
               - 'crates/**'
-              - 'pg-embed-local/**'
+              - 'vendor/pg-embed-local/**'
               - 'migrations/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -194,7 +194,7 @@ jobs:
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
               - 'scripts/inventory-postgres-runtime.py'
-              - 'pg-embed-local/src/pg_fetch.rs'
+              - 'vendor/pg-embed-local/src/pg_fetch.rs'
               - '**/cargo-audit-ignore.txt'
               - 'deny.toml'
               - 'supply-chain/**'
@@ -1239,7 +1239,7 @@ jobs:
   # The fetch is pg_embed's own acquisition path: the `#[ignore]`d
   # `acquire_twice_reuses_the_published_cache` test acquires PostgreSQL 15.16
   # for linux/amd64 into the machine cache, verifying the package against the
-  # SHA-256 pinned in `pg-embed-local/src/pg_fetch.rs`. Those are the same
+  # SHA-256 pinned in `vendor/pg-embed-local/src/pg_fetch.rs`. Those are the same
   # fetch settings the Olympus harness uses (`PG_V15`, defaults), so it
   # publishes the same tree. It runs only on a cache miss, so it always
   # starts cold, which is the only state in which that test means anything
@@ -1272,7 +1272,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/pg-embed
-          key: pg-embed-bin-${{ runner.os }}-${{ hashFiles('pg-embed-local/src/pg_fetch.rs') }}
+          key: pg-embed-bin-${{ runner.os }}-${{ hashFiles('vendor/pg-embed-local/src/pg_fetch.rs') }}
 
       - name: Install Rust stable
         if: steps.pg-cache.outputs.cache-hit != 'true'
@@ -1290,7 +1290,7 @@ jobs:
         if: steps.pg-cache.outputs.cache-hit != 'true'
         run: |
           set -uo pipefail
-          args=(--locked --manifest-path pg-embed-local/Cargo.toml
+          args=(--locked --manifest-path vendor/pg-embed-local/Cargo.toml
             --lib --no-default-features --features rt_tokio)
           cargo test "${args[@]}" --no-run || exit 1
           log="$RUNNER_TEMP/pg-fetch.log"
@@ -1392,7 +1392,7 @@ jobs:
         uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: pg-embed-local -> target
+          workspaces: vendor/pg-embed-local -> target
           # `cache-targets: false`: keep the crate registry cache but not
           # target/. This build is a couple of minutes cold, and its ~400 MB
           # entry would compete for the repo's 10 GB cache with the desktop
@@ -1403,7 +1403,7 @@ jobs:
       # jobs there is no apt step to stall on.
       - name: Library unit tests
         run: >-
-          cargo test --locked --manifest-path pg-embed-local/Cargo.toml
+          cargo test --locked --manifest-path vendor/pg-embed-local/Cargo.toml
           --lib --no-default-features --features rt_tokio
 
       # The workspace lint gate cannot reach this crate: `cargo fmt --all` and
@@ -1413,7 +1413,7 @@ jobs:
       # calls 1.89's `File::try_lock`) sat here unnoticed. `--all-targets` so the
       # test code is linted too.
       - name: cargo fmt --check
-        run: cargo fmt --manifest-path pg-embed-local/Cargo.toml --all --check
+        run: cargo fmt --manifest-path vendor/pg-embed-local/Cargo.toml --all --check
 
       # `rt_tokio_migrate`, not the `rt_tokio` the test step uses. `--all-targets`
       # only builds targets whose `required-features` are satisfied, so under
@@ -1424,7 +1424,7 @@ jobs:
       # every target and every line the narrower set did.
       - name: cargo clippy (-D warnings)
         run: >-
-          cargo clippy --locked --manifest-path pg-embed-local/Cargo.toml
+          cargo clippy --locked --manifest-path vendor/pg-embed-local/Cargo.toml
           --all-targets --no-default-features --features rt_tokio_migrate
           -- -D warnings
 
@@ -1507,7 +1507,7 @@ jobs:
         uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: pg-embed-local -> target
+          workspaces: vendor/pg-embed-local -> target
           key: integration
           # As in `pg-embed-lib`: registry only, no target/.
           cache-targets: false
@@ -1573,7 +1573,7 @@ jobs:
           done
 
   # ── Vendored Sigstore trust root provenance ──────────────────────────────────
-  # Fails CI if `src-tauri/vendor/sigstore/trusted_root.json` is no longer the
+  # Fails CI if `vendor/sigstore/trusted_root.json` is no longer the
   # target Sigstore's TUF metadata publishes. That file supplies the Rekor log
   # key `anchoring::rekor::verify_set` checks signed entry timestamps against,
   # so a silent rotation upstream would otherwise surface as receipts that stop
@@ -1586,7 +1586,7 @@ jobs:
   # Sigstore rotated. The step is still visible, and exit 3 (network) is
   # deliberately distinguished from exit 1 (drift) in the script.
   #
-  # See `src-tauri/vendor/sigstore/PROVENANCE.md` for the rotation procedure,
+  # See `vendor/sigstore/PROVENANCE.md` for the rotation procedure,
   # including verifying TUF signatures out-of-band — which this check does not
   # do, because Olympus ships no TUF client.
   sigstore-trusted-root-provenance:
@@ -1697,6 +1697,12 @@ jobs:
       - name: Fuzz signature envelope (30 s)
         working-directory: fuzz
         run: cargo +nightly-2026-07-20 fuzz run fuzz_signature_envelope -- -max_total_time=30
+
+      # Seeded from the committed fuzz/corpus/fuzz_canonicalize_bytes/; the
+      # dictionary carries JSON tokens, escapes and bad UTF-8 sequences.
+      - name: Fuzz canonical JSON (30 s)
+        working-directory: fuzz
+        run: cargo +nightly-2026-07-20 fuzz run fuzz_canonicalize_bytes -- -max_total_time=30 -dict=canonical_json.dict
 
       # Nothing linted the canonical-crypto fuzz harness either: it is its own Cargo root, so the
       # workspace fmt/clippy gates never reached it. Nightly is needed to
@@ -2006,7 +2012,7 @@ jobs:
         run: cargo deny --locked --all-features --manifest-path clients/python/native/Cargo.toml check licenses sources
 
       - name: cargo deny check (vendored pg-embed licenses + sources)
-        run: cargo deny --locked --all-features --manifest-path pg-embed-local/Cargo.toml check licenses sources
+        run: cargo deny --locked --all-features --manifest-path vendor/pg-embed-local/Cargo.toml check licenses sources
 
       - name: Cache cargo-vet binary
         id: cache-cargo-vet

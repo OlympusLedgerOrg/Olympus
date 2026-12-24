@@ -51,7 +51,7 @@ use axum::{
 use serde::Deserialize;
 use sqlx::PgPool;
 
-use olympus_crypto::persistence_challenge_v2::PersistenceChallengeAnswerV2;
+use olympus_crypto::persistence_challenge::PersistenceChallengeAnswerV2;
 use olympus_crypto::smt::{
     verify_existence_proof_against_shard_root, verify_nonexistence_proof_against_shard_root, Proof,
 };
@@ -1079,7 +1079,7 @@ mod wire_contract {
         checkpoint_pq_key_id, checkpoint_pq_message, CheckpointPqSignature, CHECKPOINT_PQ_SUITE,
     };
     use olympus_crypto::checkpoint_v6::CheckpointV6;
-    use olympus_crypto::persistence_challenge_v2::{
+    use olympus_crypto::persistence_challenge::{
         sign_persistence_challenge_v2, verify_persistence_challenge_v2,
     };
     use olympus_crypto::signature_envelope::SlhDsaSigningKey;

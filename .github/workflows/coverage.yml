@@ -48,7 +48,7 @@ jobs:
               - 'src-tauri/**'
               - 'crates/**'
               - 'proofs/**'
-              - 'pg-embed-local/**'
+              - 'vendor/pg-embed-local/**'
               - 'migrations/**'
               - 'verifiers/rust/src/**'
               - '!verifiers/rust/src/bin/**'
@@ -165,14 +165,14 @@ jobs:
       # Same key as `pg-embed-warm` in ci.yml, which keeps `main`'s entry
       # resident (rationale there). Restore only: that job owns the entry. A hit
       # is no more trusted than a download, because pg_embed re-hashes the cached
-      # archive against the SHA-256 pinned in `pg-embed-local/src/pg_fetch.rs`
+      # archive against the SHA-256 pinned in `vendor/pg-embed-local/src/pg_fetch.rs`
       # and rejects a tree that is writable or owned by another user.
       - name: Restore embedded PostgreSQL binaries
         id: pg-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/pg-embed
-          key: pg-embed-bin-${{ runner.os }}-${{ hashFiles('pg-embed-local/src/pg_fetch.rs') }}
+          key: pg-embed-bin-${{ runner.os }}-${{ hashFiles('vendor/pg-embed-local/src/pg_fetch.rs') }}
 
       # On a miss (a PR that changes pg_fetch.rs, or an evicted entry), fetch
       # once here the way `pg-embed-warm` does, so a 429 is retried with a
@@ -183,7 +183,7 @@ jobs:
         if: steps.pg-cache.outputs.cache-hit != 'true'
         run: |
           set -uo pipefail
-          args=(--locked --manifest-path pg-embed-local/Cargo.toml
+          args=(--locked --manifest-path vendor/pg-embed-local/Cargo.toml
             --lib --no-default-features --features rt_tokio)
           cargo test "${args[@]}" --no-run || exit 1
           log="$RUNNER_TEMP/pg-fetch.log"

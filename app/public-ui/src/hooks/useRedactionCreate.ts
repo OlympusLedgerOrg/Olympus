@@ -389,6 +389,7 @@ export function useRedactionCreate() {
           bundle: RedactionBundle;
           savedPath: string | null;
           proofEmbedded: boolean;
+          warnings?: RedactDocumentResponse["warnings"];
         }>("redact_by_path", {
           path: s.filePath,
           redactedObjIds: [...s.selectedIds],
@@ -405,6 +406,7 @@ export function useRedactionCreate() {
           redactedBase64: "",
           bundle: tauriResult.bundle,
           proofEmbedded: tauriResult.proofEmbedded,
+          warnings: tauriResult.warnings,
         };
         setState((prev) => ({
           ...prev,

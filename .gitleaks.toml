@@ -25,3 +25,14 @@ paths = [ '''^proofs/keys/PROVENANCE\.md$''' ]
 description = "dataset compact-proof test vectors — public BLAKE3 query keys and roots, not secrets"
 targetRules = [ "generic-api-key" ]
 paths = [ '''^verifiers/test_vectors/dataset_compact_proof_vectors\.json$''' ]
+
+[[allowlists]]
+description = "ADR-0042 federation event test vector — a public resource key in a fixture, not a secret (moved from test_vectors/)"
+targetRules = [ "generic-api-key" ]
+# Both must match: only the fixture's known resource key is exempt, so a new
+# generic-api-key match in this file still fails the scan.
+condition = "AND"
+paths = [ '''^verifiers/test_vectors/federation_event_v1\.json$''' ]
+regexes = [
+  '''7c98251a7a2a1efa87e074c987c140c62e94398ca223cf5c6b50400c6a51d7c1''',
+]
