@@ -49,7 +49,8 @@ We follow a **coordinated disclosure** model:
    - If we cannot reproduce the issue we will ask for clarification before
      closing.
 
-5. **Scope** — see the threat model (`docs/threat-model.md`) for the audit perimeter; a dedicated pentest scope document is planned.
+5. **Scope** — see the [threat model](docs/threat-model.md) and the
+   [external audit scope](docs/audits/core-external-audit-scope.md).
 
 ### Contact
 
@@ -81,7 +82,8 @@ We welcome independent audits of Olympus protocol and implementation layers
   (or no credit, if you would rather stay anonymous); a coordinated disclosure
   timeline you agree to; and the commitment above not to pursue researchers
   acting in good faith.
-- **Audit scope baseline:** `docs/pentest-scope.md` (planned)
+- **Audit scope baseline:** [`docs/audits/core-external-audit-scope.md`](docs/audits/core-external-audit-scope.md)
+  (draft; no auditor engaged)
 
 Post-audit remediations are tracked as regular pull requests so fixes remain
 publicly reviewable and reproducible.

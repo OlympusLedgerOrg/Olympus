@@ -19,7 +19,8 @@ when the code changes; a later round supersedes an earlier one.
 | [Tauri IPC](2026-05-25-tauri-ipc.md) | 2026-05-25 | Tauri command surface. |
 | [ZK, anchoring, federation](2026-05-25-zk-anchoring-federation.md) | 2026-05-25 | Crypto, anchoring, federation. |
 | [Federation, ingest, verifiers](2026-04-19-federation-ingest-verifiers.md) | 2026-04-19 | Quorum, parser provenance, cross-language parity. |
-| [External audit scope](manifest-external-audit-scope.md) | — | Scope brief; engagement pending. |
+| [External audit scope: core](core-external-audit-scope.md) | — | Draft scope brief; no auditor engaged. |
+| [External audit scope: dataset manifests](manifest-external-audit-scope.md) | — | Scope brief; engagement pending. |
 
 Earlier rounds (V1–V5) are frozen: V1–V4 are in [`archive/`](archive/); V5 is at
 `docs/SECURITY_AUDIT_REPORT_V5.md` or, once filed, in `archive/`.

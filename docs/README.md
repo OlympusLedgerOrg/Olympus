@@ -98,6 +98,7 @@ See [adr/README.md](adr/README.md) for the full index.
 
 - **[Federation Runbook](federation.md)** — Multi-node setup, Tor hidden services, audit status
 - **[Incident response](incident-response.md)** — Leaked keys, bad releases, compromised dependencies or accounts
+- **[External audit scope: core](audits/core-external-audit-scope.md)** — draft brief for the independent v1.0 security audit
 - **[SBT Deployment](sbt-deployment.md)** — Native Soulbound Tokens, issuance, verification
 - **[Governance](governance.md)** — Decision-making, roles, security response
 
