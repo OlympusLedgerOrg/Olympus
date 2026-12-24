@@ -46,13 +46,17 @@ const host = (target: string) => (URL.canParse(target) ? new URL(target).host : 
 export function ShardPanel({ snapshot, now }: Props) {
   const feed = snapshot.shards;
   const only = "data" in feed ? feed.data.at(0) : undefined;
+  const checkpoint = only && snapshot.checkpoints[only.shard_id];
+  const tip = checkpoint && "data" in checkpoint ? checkpoint.data : null;
   return (
     <Panel
       title="Shard"
       size="side"
       action={
         only && (
-          <span data-old={feed.state === "stale" || undefined}>
+          <span className="gm-status" data-old={feed.state === "stale" || undefined}>
+            {/* Keyed by checkpoint, so the rings run again only for a new one. */}
+            {tip && <span key={tip.checkpointId} className="gm-beat" aria-hidden="true" />}
             <Pill tone={only.active ? "ok" : "neutral"}>{only.active ? "Open" : "Closed"}</Pill>
           </span>
         )
