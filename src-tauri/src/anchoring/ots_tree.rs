@@ -69,6 +69,69 @@ pub(super) fn extract_pending_commitment(
         })
 }
 
+/// Public calendar operators whose servers a pending receipt may name, as in
+/// the OpenTimestamps reference client's default whitelist.
+const PUBLIC_CALENDAR_SUFFIXES: [&str; 3] = [
+    ".calendar.opentimestamps.org",
+    ".calendar.eternitywall.com",
+    ".calendar.catallaxy.com",
+];
+
+/// The calendar to ask for the upgrade of a receipt submitted to
+/// `submitted_url`.
+///
+/// That is `submitted_url` when the receipt names it. A pool address such as
+/// `https://a.pool.opentimestamps.org` instead hands the digest to a calendar
+/// with its own address, which is the one the receipt names. The receipt is
+/// remote input, so that address is used only if it belongs to a public
+/// calendar operator; anything else could aim this node's requests elsewhere.
+pub(super) fn upgrade_calendar(
+    receipt: &[u8],
+    initial_msg: &[u8],
+    submitted_url: &str,
+) -> Result<String, OtsParseError> {
+    let tree = parse_tree(receipt, initial_msg)?;
+    let submitted = submitted_url.trim_end_matches('/');
+    if find_pending(&tree, submitted.as_bytes())?.is_some() {
+        return Ok(submitted.to_owned());
+    }
+    find_public_calendar(&tree)?.ok_or_else(|| OtsParseError::UrlNotFound {
+        url: submitted_url.to_owned(),
+    })
+}
+
+fn find_public_calendar(node: &Timestamp) -> Result<Option<String>, OtsParseError> {
+    for item in &node.items {
+        let found = match item {
+            Item::Attestation { tag, payload } if *tag == PENDING_TAG => {
+                std::str::from_utf8(pending_url(payload)?)
+                    .ok()
+                    .filter(|url| is_public_calendar(url))
+                    .map(str::to_owned)
+            }
+            Item::Attestation { .. } => None,
+            Item::Operation { child, .. } => find_public_calendar(child)?,
+        };
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
+}
+
+/// Exactly `https://<host>` under a listed operator: the character set leaves
+/// no room for a port, user info, path, query or fragment.
+fn is_public_calendar(url: &str) -> bool {
+    url.strip_prefix("https://").is_some_and(|host| {
+        host.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+            && PUBLIC_CALENDAR_SUFFIXES.iter().any(|suffix| {
+                host.strip_suffix(suffix)
+                    .is_some_and(|name| !name.is_empty())
+            })
+    })
+}
+
 pub(super) fn require_bitcoin_after(
     receipt: &[u8],
     initial_msg: &[u8],
@@ -668,6 +731,73 @@ mod tests {
             Item::Operation { child, .. } => take_upgrade(child, url),
             Item::Attestation { .. } => None,
         })
+    }
+
+    /// Pool addresses hand a digest to a calendar with another address. These
+    /// are the pairs three live receipts showed on 2026-12-24; matching only
+    /// the submitted address left every one of them pending forever.
+    #[test]
+    fn a_pool_receipt_upgrades_at_the_calendar_it_names() {
+        for (pool, calendar) in [
+            (
+                "https://a.pool.opentimestamps.org",
+                "https://alice.btc.calendar.opentimestamps.org",
+            ),
+            (
+                "https://b.pool.opentimestamps.org",
+                "https://bob.btc.calendar.opentimestamps.org",
+            ),
+            (
+                "https://a.pool.eternitywall.com",
+                "https://finney.calendar.eternitywall.com",
+            ),
+        ] {
+            let receipt = pending(calendar, b"nonce");
+            let named = upgrade_calendar(&receipt, &[7; 32], pool).unwrap();
+            assert_eq!(named, calendar);
+            let (_, bitcoin) =
+                merge_calendar_upgrade(&receipt, &[7; 32], &named, &bitcoin_upgrade(850_000))
+                    .unwrap();
+            assert_eq!(bitcoin.block_height, 850_000);
+        }
+    }
+
+    #[test]
+    fn a_receipt_naming_the_submitted_calendar_keeps_it() {
+        // An operator's own calendar needs no listing.
+        let own = "http://127.0.0.1:14788";
+        let receipt = pending(own, b"nonce");
+        assert_eq!(
+            upgrade_calendar(&receipt, &[7; 32], &format!("{own}/")).unwrap(),
+            own
+        );
+    }
+
+    #[test]
+    fn a_receipt_cannot_redirect_the_upgrade_to_an_unlisted_address() {
+        for url in [
+            "https://evil.example",
+            "http://alice.btc.calendar.opentimestamps.org",
+            "http://127.0.0.1:5432",
+            "https://evil.example/.calendar.opentimestamps.org",
+            "https://evil.example#.calendar.opentimestamps.org",
+            "https://evil.example?.calendar.opentimestamps.org",
+            "https://alice.calendar.opentimestamps.org@evil.example",
+            "https://user@alice.calendar.opentimestamps.org",
+            "https://alice.calendar.opentimestamps.org:8443",
+            "https://alice.calendar.opentimestamps.org.evil.example",
+            "https://evilcalendar.opentimestamps.org",
+            "https://.calendar.opentimestamps.org",
+        ] {
+            let receipt = pending(url, b"nonce");
+            assert!(
+                matches!(
+                    upgrade_calendar(&receipt, &[7; 32], "https://a.pool.opentimestamps.org"),
+                    Err(OtsParseError::UrlNotFound { .. })
+                ),
+                "{url} must be refused"
+            );
+        }
     }
 
     #[test]
