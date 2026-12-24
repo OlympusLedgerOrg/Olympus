@@ -1,0 +1,102 @@
+/* SPDX-FileCopyrightText: 2026 Olympus Contributors
+ * SPDX-License-Identifier: Apache-2.0 */
+
+/* The three status animations. Every rule here is GLITCH only and off under
+   reduced motion (motion.test.ts holds the file to that). Each one decorates
+   a state that is already drawn in full, so without it nothing is missing,
+   and no text waits for one. */
+@media (prefers-reduced-motion: no-preference) {
+  /* 1. Verdict stamp: the seal only. The sentence and the chip never move. */
+  html.skin-glitch .proof-result-panel[data-word="VALID"] .verdict-seal {
+    animation: seal-stamp 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  html.skin-glitch .proof-result-panel[data-word="VALID"] .verdict-seal::after {
+    animation: seal-ring 0.45s 0.12s ease-out;
+  }
+  html.skin-glitch .proof-result-panel[data-word="INVALID"] .verdict-seal {
+    animation: seal-glitch 0.35s steps(6, end);
+  }
+  html.skin-glitch .proof-result-panel[data-word="UNANCHORED"] .verdict-seal {
+    animation: seal-fade 0.45s ease-out;
+  }
+
+  /* 2. Pipeline pulse: one light crosses each completed rail in turn, then the
+     stage that is really pending glows amber. Later stages stay still. */
+  html.skin-glitch .gm-stages > li[data-flow="pass"] .gm-rail > span {
+    animation: rail-travel 3.6s calc(var(--stage) * 0.6s) linear infinite;
+  }
+  html.skin-glitch .gm-stages > li[data-flow="stall"] .gm-rail > span {
+    animation: rail-stall 1.2s ease-in-out infinite;
+  }
+
+  /* 3. Checkpoint heartbeat: three rings when a checkpoint is first seen, not
+     an endless pulse that would suggest checkpoints keep arriving. */
+  html.skin-glitch .gm-beat {
+    animation: beat-ring 1.6s ease-out 3;
+  }
+}
+
+@keyframes seal-stamp {
+  from {
+    transform: scale(1.6);
+  }
+  60% {
+    transform: scale(0.92);
+  }
+}
+@keyframes seal-ring {
+  from {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(2.2);
+  }
+}
+@keyframes seal-glitch {
+  20% {
+    transform: translate(-3px, 1px) skewX(-12deg);
+  }
+  45% {
+    transform: translate(3px, -1px) skewX(10deg);
+  }
+  70% {
+    transform: translate(-2px, 0);
+  }
+}
+@keyframes seal-fade {
+  from {
+    opacity: 0.2;
+  }
+}
+@keyframes rail-travel {
+  from {
+    left: 0;
+    opacity: 1;
+  }
+  16% {
+    left: 100%;
+    opacity: 1;
+  }
+  17%,
+  to {
+    left: 100%;
+    opacity: 0;
+  }
+}
+@keyframes rail-stall {
+  50% {
+    opacity: 1;
+  }
+}
+@keyframes beat-ring {
+  from {
+    opacity: 0.8;
+    transform: scale(0.5);
+  }
+  to {
+    opacity: 0;
+    transform: scale(2.4);
+  }
+}

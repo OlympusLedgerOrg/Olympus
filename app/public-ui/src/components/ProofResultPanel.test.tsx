@@ -103,6 +103,16 @@ describe("<ProofResultPanel>", () => {
     expect(screen.getByText("NOT FOUND")).toBeInTheDocument();
   });
 
+  it("keys the stamp to the word shown, with the words in place from the first frame", () => {
+    const { container } = render(
+      <ProofResultPanel verdict={makeVerdict({ raw: { ...BASE_RAW, snapshot_root: null } })} />,
+    );
+    // An unanchored match must not get the VALID stamp.
+    expect(container.querySelector('[data-word="UNANCHORED"] .verdict-seal')).not.toBeNull();
+    expect(container.querySelector('[data-word="VALID"]')).toBeNull();
+    expect(screen.getByRole("heading")).toBeVisible();
+  });
+
   it("renders the failed verdict path as INVALID with its reason", () => {
     render(<ProofResultPanel verdict={makeVerdict({ verdict: "failed" })} />);
     expect(screen.getByText("INVALID", { selector: "strong" }).parentElement).toHaveTextContent(

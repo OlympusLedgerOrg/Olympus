@@ -23,6 +23,8 @@ export interface Stage {
   label: string;
   note: string;
   tone: Tone;
+  /** No current reading, which is not the same as pending. */
+  unread?: true;
 }
 
 /** Weakest first. */
@@ -61,6 +63,7 @@ const unknown = (title: string, meaning: string, note: string): Stage => ({
   label: "Unknown now",
   note,
   tone: "warn",
+  unread: true,
 });
 
 function checkpointStage(s: ConsoleSnapshot): Stage {
@@ -300,6 +303,32 @@ export function deriveProgress(s: ConsoleSnapshot, now: number): Progress[] {
     stamped,
     none("Elapsed", "not tracked"),
   ];
+}
+
+/** `pass`: done. `stall`: the stage records are really waiting at. */
+export type Flow = "pass" | "stall";
+
+/**
+ * Where the pipeline's light goes: across the finished stages, then to a stall
+ * at the first pending one. It stops with no stall at a stage that is unread,
+ * has no receipt, or is not tracked, because none of those is pending.
+ */
+export function deriveFlow(s: ConsoleSnapshot): (Flow | undefined)[] {
+  const [committed, checkpoint, timestamp] = deriveStages(s);
+  const flow: (Flow | undefined)[] = [undefined, undefined, undefined, undefined];
+  if (committed.tone !== "ok") return flow;
+  flow[0] = "pass";
+  if (checkpoint.unread) return flow;
+  if (checkpoint.tone !== "ok") {
+    if (checkpoint.tone === "warn") flow[1] = "stall";
+    return flow;
+  }
+  flow[1] = "pass";
+  if (timestamp.unread) return flow;
+  const stage = bitcoinStage(s);
+  if (stage === "pending") flow[2] = "stall";
+  else if (stage === "verified") flow[2] = "pass";
+  return flow;
 }
 
 export function deriveStages(s: ConsoleSnapshot): Stage[] {
