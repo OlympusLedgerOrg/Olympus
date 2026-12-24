@@ -486,9 +486,8 @@ pub async fn schedule_ots_retry(
 
 /// Insert an upgraded successor while retaining the pending receipt's evidence.
 /// The pending row's lease/backoff bookkeeping is cleared in the same statement.
-/// The caller must already have matched the structural OTS terminal against an
-/// operator-pinned Bitcoin mainnet header. The verification details are stored
-/// beside the immutable successor receipt, and `verified_at` is set only here.
+/// The embedded Bitcoin attestation is not yet checked against any header, so
+/// `verified_at` stays NULL; [`append_verified_evidence`] records that check.
 pub async fn append_upgraded_receipt(
     pool: &PgPool,
     id: Uuid,

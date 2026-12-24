@@ -4,10 +4,11 @@
 //! never invoked. v0.9 only ever shipped *pending* OTS receipts, and
 //! `docs/court-evidence.md` told courts to run `ots verify <receipt>`
 //! against them — which fails on pending receipts because no Bitcoin
-//! commitment exists yet. This cron walks pending receipts every
-//! `interval_secs` and asks each receipt's originating calendar to
-//! upgrade it (typically within ~6h of submission, once the calendar
-//! has folded the commitment into a Bitcoin block).
+//! commitment exists yet. This cron walks pending receipts shortly after
+//! startup and then every `interval_secs`, and asks each receipt's
+//! originating calendar to upgrade it (typically within ~6h of
+//! submission, once the calendar has folded the commitment into a
+//! Bitcoin block).
 //!
 //! Tunable via `OLYMPUS_ANCHOR_OTS_UPGRADE_INTERVAL_SECS`
 //! (default 21600 = 6h, floored at 300s to avoid hammering the
@@ -33,6 +34,14 @@ pub const DEFAULT_UPGRADE_INTERVAL_SECS: u64 = 21600;
 /// well above the lower bound where the cron would consume meaningful
 /// calendar bandwidth on a single-node install.
 const MIN_UPGRADE_INTERVAL_SECS: u64 = 300;
+
+/// Delay before the first tick, long enough for startup to settle.
+///
+/// It must not be the full interval: that wait restarts with the process, so
+/// an app closed within six hours of every launch would never upgrade a
+/// receipt. Restarting often cannot hammer a calendar, because a receipt that
+/// was already tried carries its next attempt time in the database.
+const STARTUP_DELAY_SECS: u64 = 60;
 
 /// Number of pending receipts to attempt per tick. Bound so a backlog
 /// of thousands of receipts doesn't get fan-out into thousands of
@@ -115,24 +124,40 @@ pub fn spawn(
     tracing::info!(
         "ots upgrade cron: starting (interval={interval_secs}s, per_tick_limit={PER_TICK_LIMIT})"
     );
-    Some(tokio::spawn(async move {
-        // Sleep one tick before the first attempt so newly-submitted
-        // receipts have a chance to enter Bitcoin before we ask.
-        tokio::time::sleep(Duration::from_secs(interval_secs)).await;
-        loop {
-            if ots_calendars_configured {
-                if let Err(e) = upgrade_pending_receipts(&pool, &http).await {
-                    tracing::warn!("ots evidence cron: upgrade stage failed: {}", e);
+    Some(tokio::spawn(run_on_schedule(
+        Duration::from_secs(STARTUP_DELAY_SECS),
+        Duration::from_secs(interval_secs),
+        move || {
+            let (pool, http, trusted_headers_path) =
+                (pool.clone(), http.clone(), trusted_headers_path.clone());
+            async move {
+                if ots_calendars_configured {
+                    if let Err(e) = upgrade_pending_receipts(&pool, &http).await {
+                        tracing::warn!("ots evidence cron: upgrade stage failed: {}", e);
+                    }
+                }
+                if let Some(path) = trusted_headers_path.as_deref() {
+                    if let Err(e) = verify_upgraded_receipts(&pool, path).await {
+                        tracing::warn!("ots evidence cron: verification stage failed: {}", e);
+                    }
                 }
             }
-            if let Some(path) = trusted_headers_path.as_deref() {
-                if let Err(e) = verify_upgraded_receipts(&pool, path).await {
-                    tracing::warn!("ots evidence cron: verification stage failed: {}", e);
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(interval_secs)).await;
-        }
-    }))
+        },
+    )))
+}
+
+/// Run `tick` once after `startup_delay`, then again `interval` after each
+/// tick finishes.
+async fn run_on_schedule<F, Fut>(startup_delay: Duration, interval: Duration, mut tick: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    tokio::time::sleep(startup_delay).await;
+    loop {
+        tick().await;
+        tokio::time::sleep(interval).await;
+    }
 }
 
 /// One tick: list pending receipts, try to upgrade each, persist
@@ -391,6 +416,33 @@ mod tests {
         handle.abort();
     }
 
+    /// The first tick must follow the startup delay, not the interval. It used
+    /// to wait a whole interval, so a node restarted more often than every six
+    /// hours never upgraded or verified anything.
+    #[tokio::test]
+    async fn first_tick_does_not_wait_for_the_interval() {
+        let (sent, mut ticks) = tokio::sync::mpsc::unbounded_channel();
+        let cron = tokio::spawn(run_on_schedule(
+            Duration::from_millis(1),
+            Duration::from_secs(DEFAULT_UPGRADE_INTERVAL_SECS),
+            move || {
+                sent.send(()).expect("test is listening");
+                std::future::ready(())
+            },
+        ));
+        tokio::time::timeout(Duration::from_secs(10), ticks.recv())
+            .await
+            .expect("first tick waited for the interval")
+            .expect("cron stopped");
+        // The interval still separates the first tick from the second.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), ticks.recv())
+                .await
+                .is_err()
+        );
+        cron.abort();
+    }
+
     #[test]
     fn default_interval_constants_are_self_consistent() {
         // The floor must be at most the default — otherwise a fresh
@@ -400,6 +452,7 @@ mod tests {
         // OTS-side rate limits sit in the ~1/hour range; the floor
         // shouldn't be tighter than 60s.
         const { assert!(MIN_UPGRADE_INTERVAL_SECS >= 60) };
+        const { assert!(STARTUP_DELAY_SECS < MIN_UPGRADE_INTERVAL_SECS) };
     }
 
     #[test]
