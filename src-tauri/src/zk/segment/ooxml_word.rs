@@ -24,7 +24,7 @@ use zeroize::Zeroizing;
 use super::ooxml::{
     build_canonical_zip, part_content_bytes, read_parts, stored_data_spans, structural_part_names,
 };
-use super::ooxml_word_copies::refuse_copies;
+use super::ooxml_word_copies::{refuse_character_count, refuse_copies};
 use super::ooxml_word_text::WordKind;
 use super::xml_word::{scan_word_spans, skeleton_preimage, WordSpan, REDACTED_XML_WORD};
 use super::{
@@ -37,6 +37,10 @@ use super::{
 /// never taken for a real value the way `0` would be. The format allows it for
 /// any hidden word, as it does [`REDACTED_XML_WORD`].
 pub const REDACTED_NUMBER: &[u8] = b"-9.99E+307";
+
+/// Destruction token for a stored character count. The file format wants a whole
+/// number there, which neither other token is; no real count is negative.
+pub const REDACTED_COUNT: &[u8] = b"-1";
 
 /// A package part: its name and its decompressed payload.
 pub(super) type Part = (String, Vec<u8>);
@@ -186,6 +190,7 @@ impl OoxmlWordSegmenter {
             }
         }
 
+        refuse_character_count(&info, &redacted)?;
         refuse_copies(&package, &info, &redacted)?;
 
         let Package { mut parts, words } = package;
@@ -202,6 +207,7 @@ impl OoxmlWordSegmenter {
                 out.extend_from_slice(match (redacted.contains(&id), info[id as usize].kind) {
                     (false, _) => &old[start..end],
                     (true, WordKind::Number) => REDACTED_NUMBER,
+                    (true, WordKind::CharacterCount) => REDACTED_COUNT,
                     (true, _) => REDACTED_XML_WORD,
                 });
                 moved.push((at, out.len()));
@@ -239,7 +245,7 @@ impl Segmenter for OoxmlWordSegmenter {
         if !package
             .classify()?
             .iter()
-            .any(|word| word.kind.is_redactable())
+            .any(|word| matches!(word.kind, WordKind::Text | WordKind::Number))
         {
             return Err(SegmentError::Unsupported("ooxml-word"));
         }
@@ -663,6 +669,105 @@ mod tests {
             assert_eq!(label, name);
             redact(&doc, &[word[0], id]).unwrap();
         }
+    }
+
+    /// The hidden length a reader works out: the stored count less what is visible.
+    fn length_from_count(parts: &[Part]) -> Option<usize> {
+        let count = text_of(parts, "docProps/app.xml")
+            .split_once("<Characters>")?
+            .1
+            .split_once('<')?
+            .0
+            .parse::<usize>()
+            .ok()?;
+        let body = text_of(parts, "word/document.xml");
+        let visible: usize = body
+            .split("<w:t xml:space=\"preserve\">")
+            .skip(1)
+            .filter_map(|rest| rest.split_once('<'))
+            .flat_map(|(text, _)| text.split_whitespace())
+            .filter(|word| *word != "REDACTED")
+            .map(|word| word.chars().count())
+            .sum();
+        count.checked_sub(visible)
+    }
+
+    #[test]
+    fn a_stored_character_count_must_be_hidden_with_the_text() {
+        // Word counts characters without and with spaces.
+        let doc = docx(
+            &run("Pay Smith now"),
+            &[(
+                "docProps/app.xml",
+                "<Properties><Pages>1</Pages><Characters>11</Characters>\
+                 <CharactersWithSpaces>13</CharactersWithSpaces></Properties>",
+            )],
+        );
+        // Unhidden, the count is what the reader needs: 11 - "Pay" - "now" = "Smith".
+        let manifest = OoxmlWordSegmenter.extract(&doc, BLIND).unwrap();
+        let mut hidden = ids(&doc, "Smith");
+        let body = text_of(&read_parts(&doc).unwrap(), "word/document.xml").to_owned();
+        let leaky = [
+            (
+                "docProps/app.xml".to_owned(),
+                text_of(&read_parts(&doc).unwrap(), "docProps/app.xml")
+                    .as_bytes()
+                    .to_vec(),
+            ),
+            (
+                "word/document.xml".to_owned(),
+                body.replace("Smith", "REDACTED").into_bytes(),
+            ),
+        ];
+        assert_eq!(length_from_count(&leaky), Some("Smith".len()));
+
+        // So it is refused until both counts are hidden, naming what is left.
+        let counts: Vec<u32> = rows(&doc)
+            .iter()
+            .filter(|row| row.location.as_deref() == Some("Document properties (character count)"))
+            .map(|row| row.segment_id)
+            .collect();
+        assert_eq!(counts.len(), 2);
+        for count in &counts {
+            let Err(SegmentError::CharacterCount { ids }) =
+                OoxmlWordSegmenter.apply_redaction(&doc, &manifest, &hidden)
+            else {
+                panic!("a readable count must be refused");
+            };
+            assert!(ids.contains(count) && !ids.iter().any(|id| hidden.contains(id)));
+            hidden.push(*count);
+        }
+
+        let parts = redact(&doc, &hidden).unwrap();
+        assert_eq!(length_from_count(&parts), None);
+        assert_eq!(
+            text_of(&parts, "docProps/app.xml"),
+            "<Properties><Pages>1</Pages><Characters>-1</Characters>\
+             <CharactersWithSpaces>-1</CharactersWithSpaces></Properties>"
+        );
+    }
+
+    #[test]
+    fn a_character_count_is_not_searched_for_as_text() {
+        // Its digits also stand in a comment, which is no copy of hidden text.
+        let count = "<Properties><Characters>11</Characters></Properties>";
+        let doc = docx(
+            &(run("Pay Smith now") + "<!-- 11 -->"),
+            &[("props/extended.xml", count)],
+        );
+        let id = ids(&doc, "11");
+        assert_eq!(id.len(), 1, "found outside docProps too");
+        redact(&doc, &[ids(&doc, "Smith")[0], id[0]]).unwrap();
+    }
+
+    #[test]
+    fn a_character_count_alone_is_nothing_to_hide() {
+        let count = "<Properties><Characters>0</Characters></Properties>";
+        let doc = docx("", &[("docProps/app.xml", count)]);
+        assert!(matches!(
+            OoxmlWordSegmenter.extract(&doc, BLIND),
+            Err(SegmentError::Unsupported("ooxml-word"))
+        ));
     }
 
     #[test]
