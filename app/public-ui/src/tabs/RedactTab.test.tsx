@@ -156,6 +156,7 @@ function makeHook(overrides: Partial<Hook> = {}): Hook {
     onFile: vi.fn(),
     onFilePath: vi.fn(),
     toggleId: vi.fn(),
+    toggleIds: vi.fn(),
     clearSelection: vi.fn(),
     setRecipientId: vi.fn(),
     redact: vi.fn(),

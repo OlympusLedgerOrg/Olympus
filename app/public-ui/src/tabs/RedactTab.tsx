@@ -252,7 +252,7 @@ export default function RedactTab({ hook }: RedactTabProps) {
           bytes={hook.documentBytes}
           selectedIds={hook.selectedIds}
           busy={busy}
-          onToggle={hook.toggleId}
+          onToggleIds={hook.toggleIds}
           onClear={hook.clearSelection}
         />
       )}
