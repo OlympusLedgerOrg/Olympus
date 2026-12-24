@@ -265,7 +265,7 @@ are copied from the run (ids shortened where marked).
 
 - Release build, `--features federation`, or the Docker harness.
 - `/zk/*` endpoints.
-- Federation/Tor, anchoring backends (RFC 3161, Rekor, OpenTimestamps).
+- Federation/Tor, anchoring backends (RFC 3161, OpenTimestamps).
 - External PostgreSQL; production mode; hard-kill recovery; concurrent clients.
 - Whether explicitly derived development keys survive a restart.
 - Fetching and verifying BLAKE3 ledger evidence on a headless node (the
