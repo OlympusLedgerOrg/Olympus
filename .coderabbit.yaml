@@ -194,7 +194,7 @@ reviews:
         - `--no-verify`, `--no-gpg-sign`, or skip-hooks flags.
         - New step that runs untrusted PR code with `pull_request_target`
           + `secrets` access.
-        - Changes to `cargo-audit-baseline.txt` that ADD an ignore without
+        - Changes to `supply-chain/cargo-audit-baseline.txt` that ADD an ignore without
           a justification comment (existing entries each have a 1-2 line
           rationale).
     - path: "docs/adr/**"
