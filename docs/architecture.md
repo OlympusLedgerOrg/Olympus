@@ -201,6 +201,7 @@ All routes mount on the embedded Axum server. Authentication is via
 | `/anchors` | RFC 3161 / OTS receipts, plus any older Rekor receipts | `read` / `verify` / `admin` |
 | `/anchors/{id}` | one anchor receipt (JSON metadata) | `read` / `verify` / `admin` |
 | `/anchors/{id}/receipt` | raw receipt bytes (verifier-friendly Content-Type) | `read` / `verify` / `admin` |
+| `/anchors/calendars/reachability` | whether this node can reach its configured OTS calendars (submits nothing) | `admin` role + scope, or `x-admin-key` |
 | `/auth/*` | self-service auth (login / whoami / recovery) | varies |
 | `/public/stats`, `/v1/public/stats` | counters for the frontend home page | (none) |
 

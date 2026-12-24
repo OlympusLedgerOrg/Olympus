@@ -30,6 +30,9 @@ import {
 import "./godmode.css";
 import "../../styles/motion.css";
 
+/** A read-only control to show with a finding, by the finding's ID. */
+export type FindingControls = Partial<Record<string, ReactNode>>;
+
 const OVERALL: Record<Overall, { label: string; tone: Tone }> = {
   nominal: { label: "All systems nominal", tone: "ok" },
   attention: { label: "Needs attention", tone: "warn" },
@@ -133,7 +136,7 @@ function HealthStats({ snapshot, now }: { snapshot: ConsoleSnapshot; now: number
   );
 }
 
-function Finding({ item, full }: { item: Attention; full: boolean }) {
+function Finding({ item, full, control }: { item: Attention; full: boolean; control?: ReactNode }) {
   const { label, tone } = SEVERITY[item.severity];
   return (
     <li data-tone={tone}>
@@ -165,13 +168,24 @@ function Finding({ item, full }: { item: Attention; full: boolean }) {
             )}
           </>
         )}
+        {control}
       </div>
     </li>
   );
 }
 
 /** The most severe finding when none is critical. */
-function Banner({ item, rest, note }: { item: Attention; rest: number; note: string | null }) {
+function Banner({
+  item,
+  rest,
+  note,
+  control,
+}: {
+  item: Attention;
+  rest: number;
+  note: string | null;
+  control?: ReactNode;
+}) {
   const { label, tone } = SEVERITY[item.severity];
   return (
     <div className="gm-banner" data-tone={tone}>
@@ -194,6 +208,7 @@ function Banner({ item, rest, note }: { item: Attention; rest: number; note: str
           </p>
         )}
       </div>
+      {control}
       {note && <p className="gm-banner-note">{note}</p>}
     </div>
   );
@@ -209,11 +224,13 @@ function Alerts({
   others,
   overall,
   note,
+  controls,
 }: {
   critical: Attention[];
   others: Attention[];
   overall: Overall;
   note: string | null;
+  controls: FindingControls;
 }) {
   if (critical.length === 0 && others.length === 0) {
     const { label, tone } =
@@ -237,7 +254,12 @@ function Alerts({
   if (critical.length === 0) {
     return (
       <section className="gm-alerts" aria-label="Alerts">
-        <Banner item={others[0]} rest={others.length - 1} note={note} />
+        <Banner
+          item={others[0]}
+          rest={others.length - 1}
+          note={note}
+          control={controls[others[0].id]}
+        />
       </section>
     );
   }
@@ -251,7 +273,7 @@ function Alerts({
     <section className="gm-alerts" aria-label="Alerts">
       <ul className="gm-critical">
         {critical.map((a) => (
-          <Finding key={a.id} item={a} full />
+          <Finding key={a.id} item={a} full control={controls[a.id]} />
         ))}
       </ul>
       {rest.length > 0 && (
@@ -272,10 +294,12 @@ export default function GodmodeConsole({
   snapshot,
   now,
   actions,
+  controls = {},
 }: {
   snapshot: ConsoleSnapshot;
   now: number;
   actions?: ReactNode;
+  controls?: FindingControls;
 }) {
   const overallState = deriveOverall(snapshot, now);
   const overall = OVERALL[overallState];
@@ -314,13 +338,19 @@ export default function GodmodeConsole({
         </div>
       </header>
 
-      <Alerts critical={critical} others={others} overall={overallState} note={federationNote} />
+      <Alerts
+        critical={critical}
+        others={others}
+        overall={overallState}
+        note={federationNote}
+        controls={controls}
+      />
 
       {listed.length > 0 && (
         <Panel title="Attention" size="full" id={ATTENTION_ID}>
           <ul className="gm-list gm-findings">
             {listed.map((a) => (
-              <Finding key={a.id} item={a} full={false} />
+              <Finding key={a.id} item={a} full={false} control={controls[a.id]} />
             ))}
           </ul>
           {critical.length > 0 && federationNote && <p className="gm-note">{federationNote}</p>}
