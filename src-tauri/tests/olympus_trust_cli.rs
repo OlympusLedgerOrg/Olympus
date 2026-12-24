@@ -18,7 +18,7 @@ use olympus_crypto::trust_list::{
     RotationPolicy, RotationPolicyProfile, TrustListSnapshotV2, TrustRole, TrustTransitionKind,
     TrustedIssuerEntry, TRUST_PQ_PUBLIC_KEY_LEN, TRUST_SNAPSHOT_FORMAT_VERSION_V2,
 };
-use olympus_crypto::trust_wire_v2::{TrustTransitionFileV2, TrustTransitionFileWireV2};
+use olympus_crypto::trust_wire::{TrustTransitionFileV2, TrustTransitionFileWireV2};
 
 /// A well-formed key. These tests never verify a signature, so the bytes
 /// need not be a real SLH-DSA public key.

@@ -57,7 +57,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use olympus_crypto::trust_list::{
     PqPubKey, TrustListError, TrustRole, TrustTransitionKind, TrustedIssuerEntry,
 };
-use olympus_crypto::trust_wire_v2::TrustTransitionFileV2;
+use olympus_crypto::trust_wire::TrustTransitionFileV2;
 
 /// Which pin variable a pin came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
