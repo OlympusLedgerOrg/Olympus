@@ -92,6 +92,32 @@ async fn get_anchor_with_malformed_uuid_is_4xx() {
     );
 }
 
+const REACHABILITY: &str = "/anchors/calendars/reachability";
+
+#[tokio::test]
+async fn calendar_reachability_needs_an_admin_key() {
+    let h = common::boot().await;
+    let anonymous = h.client.get(common::url(h, REACHABILITY)).send().await;
+    assert_eq!(anonymous.expect("GET").status(), 401);
+
+    // `read` and `verify` open the other /anchors routes, but not this one: it
+    // makes the node contact third parties.
+    let (_, key) = common::register_user(h, "calendar-check").await;
+    let resp = common::get_with_key(&h.client, &common::url(h, REACHABILITY), &key).await;
+    assert_eq!(resp.status(), 403);
+}
+
+/// The harness configures no calendar, so nothing outside is contacted.
+#[tokio::test]
+async fn calendar_reachability_with_none_configured_is_an_empty_list() {
+    let h = common::boot().await;
+    let resp = common::get_with_key(&h.client, &common::url(h, REACHABILITY), &h.api_key).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.expect("JSON");
+    assert_eq!(body["calendars"], serde_json::json!([]));
+    assert!(body["checked_at"].is_string());
+}
+
 /// Migration `0054_immutable_ots_evidence` makes anchor-receipt evidence
 /// append-only in the database, not merely by caller convention: verification
 /// advances by inserting a successor row (`supersedes_receipt_id`), never by
