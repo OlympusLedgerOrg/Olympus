@@ -29,7 +29,7 @@
 //! (accredited authority signed the timestamp); an auditor cross-checks
 //! against Rekor (the log shows the same hash entered when claimed); and
 //! anyone can independently re-verify against Bitcoin without trusting the
-//! Olympus federation, the TSA, or Sigstore. See `docs/court-evidence.md`.
+//! Olympus federation, the TSA, or Sigstore. See `docs/reference/court-evidence.md`.
 
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -792,7 +792,7 @@ mod tests {
     #[test]
     fn config_default_has_one_hour_interval() {
         // Pin the cadence so a future "default" change has to update this test
-        // and the operator-facing default in docs/court-evidence.md together.
+        // and the operator-facing default in docs/reference/court-evidence.md together.
         assert_eq!(AnchoringConfig::default().interval_secs, 3600);
     }
 

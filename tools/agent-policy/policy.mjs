@@ -31,9 +31,7 @@ import { fileURLToPath } from "node:url";
 export const POLICY_PATH = fileURLToPath(new URL("./policy.json", import.meta.url));
 
 /**
- * The shared crypto boundary. One list, two consumers: this module merges it
- * into `deny`, and `tools/serena/bin/sync-ignores.mjs` writes it into
- * `.serena/project.yml`. Keeping them apart is what let the two drift.
+ * The shared crypto boundary: one list, which this module merges into `deny`.
  */
 export const CRYPTO_PATHS_PATH = fileURLToPath(new URL("./crypto-paths.json", import.meta.url));
 

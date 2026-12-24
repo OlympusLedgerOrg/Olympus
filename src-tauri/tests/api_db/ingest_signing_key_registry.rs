@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Historical redaction/ingest issuer keys (migration 0057,
-//! docs/key-rotation.md — key-rotation series part 4.5).
+//! docs/guides/key-rotation.md — key-rotation series part 4.5).
 //!
 //! Exercises `bootstrap::ensure_ingest_signing_key` — called automatically at
 //! startup with the resolved Ed25519 verifying key — directly against the

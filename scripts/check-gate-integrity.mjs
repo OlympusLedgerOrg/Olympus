@@ -36,7 +36,6 @@ export const GATE_PATHS = [
   ".gitleaks.toml",
   ".gitleaks-baseline.json",
   "deny.toml",
-  "cargo-audit-baseline.txt",
   "supply-chain/",
   "scripts/check-gate-integrity.mjs",
   "scripts/check-gate-integrity.test.mjs",

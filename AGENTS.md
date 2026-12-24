@@ -52,8 +52,8 @@ pnpm install                           # JS deps
 pnpm --filter public-ui build          # production frontend build
 ```
 
-`docs/development.md` owns the rest (nextest, doctests, fmt, clippy,
-`scripts/dev.py`, feature-gated runs); `docs/quickstart.md` owns
+`docs/guides/development.md` owns the rest (nextest, doctests, fmt, clippy,
+`scripts/dev.py`, feature-gated runs); `docs/guides/quickstart.md` owns
 first-time setup. `cargo tauri build` needs no ceremony run: the Groth16
 stack is retired (ADR-0045), and its circuits, keys and setup scripts are
 deleted. Migrations
@@ -80,13 +80,11 @@ Never read whole: `target/`, `node_modules/`.
 The documentation index is [`docs/README.md`](docs/README.md) — start there for
 any narrative doc instead of guessing a path.
 
-MCP: the committed config registers both servers; locally `.claude/settings.local.json`
-rejects Serena (23 schemas, ~7.7k tokens), while wiserepo exposes only
-`olympus_context,repo_qa` (~0.26k; `WISEREPO_MCP_TOOLS` changes it, the other three
-stay CLI-only). The same work runs free from the shell: the wiserepo CLI
+MCP: the committed config registers one server, wiserepo, which exposes only
+`olympus_context,repo_qa` (~0.26k tokens; `WISEREPO_MCP_TOOLS` changes it, the other
+three stay CLI-only). The same work runs free from the shell: the wiserepo CLI
 (`tools/wiserepo/README.md`) and `node tools/qwen-local/ask.mjs` (`ollama serve`
-must be running). See the tool READMEs for the switches; removing Serena from
-that rejection list turns it back on.
+must be running).
 
 ## Architecture
 
@@ -262,8 +260,7 @@ conclusions against source, tests and gates.
   source and running tests; never delegate the verdict to the local model or graph.
 - **Symbol location** — `code_search` / `rg -n` (no model): *where* a symbol is
   defined and *who* references it, never whether the change is correct. Qwen
-  explains code but is a 7B hint, not a finding; Serena stays disabled locally
-  (~7.7k tokens; `tools/serena/README.md` owns the switch).
+  explains code but is a 7B hint, not a finding.
 
 `node tools/model-router/route.mjs "<task>" [--paths <path>]` names the tier and
 model; `tools/agent-policy/` owns the deny-set/path rules and the

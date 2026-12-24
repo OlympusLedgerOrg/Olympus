@@ -76,7 +76,7 @@ These are no longer scaffolds. Don't re-implement them here:
   signing identity publishing two different roots at the same
   `checkpoint_timestamp` or `tree_size`, inside the same transaction that
   stores the incoming peer checkpoint (closing the detect-then-store race
-  the module's own doc comments describe). See `docs/federation.md`.
+  the module's own doc comments describe). See `docs/guides/federation.md`.
 
 ### Monitor API and MMD — implemented by this revision
 

@@ -106,7 +106,7 @@ test("directory entries protect every file under them, and only those", () => {
     "supply-chain/config.toml",
     "deny.toml",
     ".gitleaks.toml",
-    "cargo-audit-baseline.txt",
+    "supply-chain/cargo-audit-baseline.txt",
     ".github/dependabot.yml",
     "docs/supply-chain/notes.md",
     "src-tauri/deny.toml",

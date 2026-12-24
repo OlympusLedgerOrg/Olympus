@@ -5,9 +5,9 @@ Thanks for your interest in contributing. Before you start:
 - **Code of Conduct** — participation is governed by
   [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
 - **Governance & decisions** — how changes are reviewed, voted on, and released
-  is documented in [`docs/governance.md`](docs/governance.md).
+  is documented in [`docs/project/governance.md`](docs/project/governance.md).
 - **Who maintains what / how to become a maintainer** —
-  [`MAINTAINERS.md`](docs/MAINTAINERS.md).
+  [`MAINTAINERS.md`](docs/project/MAINTAINERS.md).
 - **Proposing substantial changes** — protocol, ZK, threat-model, or governance
   changes go through the [RFC process](docs/rfcs/README.md) (most PRs do not
   need one).
@@ -15,8 +15,8 @@ Thanks for your interest in contributing. Before you start:
   wanted.
 - **Reporting a vulnerability** — do not open a public issue; follow
   [`SECURITY.md`](SECURITY.md).
-- **Getting set up** — [`docs/quickstart.md`](docs/quickstart.md) and
-  [`docs/development.md`](docs/development.md).
+- **Getting set up** — [`docs/guides/quickstart.md`](docs/guides/quickstart.md) and
+  [`docs/guides/development.md`](docs/guides/development.md).
 
 ## Reporting documentation and setup problems
 

@@ -46,7 +46,7 @@ pub mod monitor_checkpoint;
 /// OpenTimestamps receipts checked against Bitcoin headers the caller trusts.
 pub mod bitcoin_time;
 
-/// Offline reader of a published checkpoint history (`docs/checkpoint-history.md`).
+/// Offline reader of a published checkpoint history (`docs/reference/checkpoint-history.md`).
 pub mod checkpoint_history;
 
 /// Node-hash domain prefix and separator — must match
@@ -55,7 +55,7 @@ const NODE_PREFIX: &[u8] = b"OLY:NODE:V1";
 const HASH_SEPARATOR: &[u8] = b"|";
 
 /// **Legacy** binary-Merkle leaf domain, kept only for the pre-SMT pipeline
-/// this verifier still accepts (e.g. `test_vectors/proofs/end_to_end.json`).
+/// this verifier still accepts (e.g. `verifiers/test_vectors/end_to_end.json`).
 /// It is NOT the current leaf domain: the authoritative leaf hash is the
 /// ADR-0005 structured binary prefix in `olympus_crypto::leaf_hash`
 /// (`olympus-crypto` pins `LEAF_PREFIX` as a legacy marker for the same

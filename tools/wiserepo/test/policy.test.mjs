@@ -44,10 +44,10 @@ test("grep hits are checked even when no file list is given", async () => {
 
 test("an allowlisted path still reaches gatherContext", async () => {
   const context = await gatherContext({
-    files: ["docs/court-evidence.md"],
+    files: ["docs/reference/court-evidence.md"],
     taskClass: "summarize",
   });
-  assert.match(context, /## docs\/court-evidence\.md/);
+  assert.match(context, /## docs\/reference\/court-evidence\.md/);
 });
 
 test("the refusal is final: it names the path and says not to work around it", async () => {

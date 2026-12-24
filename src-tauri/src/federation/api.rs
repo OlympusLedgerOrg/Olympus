@@ -545,7 +545,7 @@ pub fn tor_router() -> Router<AppState> {
 /// becomes unreachable until the operator re-publishes the new one and
 /// peers re-add this node. Gated on `admin` scope and only enabled when
 /// federation has been bootstrapped at least once (so
-/// `federation_state_dir` is populated). See `docs/federation.md`.
+/// `federation_state_dir` is populated). See `docs/guides/federation.md`.
 async fn rotate_identity(
     State(state): State<AppState>,
     auth: AuthenticatedKey,
@@ -574,7 +574,7 @@ async fn rotate_identity(
         "wiped_entries": removed,
         "next_step": "Restart the Olympus desktop process to bring up a fresh hidden service. \
                       The new .onion address will be logged at startup. Existing peers must be \
-                      re-added with the new address — see docs/federation.md.",
+                      re-added with the new address — see docs/guides/federation.md.",
     })))
 }
 

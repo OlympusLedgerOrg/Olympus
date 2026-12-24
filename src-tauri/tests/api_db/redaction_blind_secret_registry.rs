@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Redaction blind-secret fingerprint registry (migration 0059,
-//! docs/key-rotation.md — follow-up to "Require independent redaction blind
+//! docs/guides/key-rotation.md — follow-up to "Require independent redaction blind
 //! secret in production").
 //!
 //! Exercises `bootstrap::ensure_redaction_blind_secret_fingerprint` directly

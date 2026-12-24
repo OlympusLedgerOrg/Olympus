@@ -572,7 +572,7 @@ both sets, not a practical attack cost for either.
 
 **Why now.** The code already signs with 256s: `olympus-crypto`'s
 `checkpoint_pq` and the hybrid envelope use `Sha2_256s`, and
-`docs/checkpoint-bundle-schema.md` already specifies the 59,584-character
+`docs/reference/checkpoint-bundle-schema.md` already specifies the 59,584-character
 signature for bundle v5. Keeping 256s needs no code change, no new vectors,
 no key regeneration and no re-signing. Switching after v1 would need a new
 suite name, new vectors, new keys and a dual-version decision under
@@ -686,7 +686,7 @@ checkpoint key; the
 against the static pins in `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`, with no
 rotation, until the ADR-0041 amendment gives trusted issuers a
 post-quantum key. Trust-list signers remain BJJ until that amendment.
-`docs/sbt-deployment.md` describes the formats.
+`docs/guides/sbt-deployment.md` describes the formats.
 
 ## Amendment (2026-12-17): credential statements bind the quorum policy (audit M8)
 

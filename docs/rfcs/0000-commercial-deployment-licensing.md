@@ -15,7 +15,7 @@ supported deployments and integration would fund independent audits,
 maintenance and development.
 
 The current project license and contribution policy remain in force during
-review. This RFC is a proposal under [governance](../governance.md), subject to
+review. This RFC is a proposal under [governance](../project/governance.md), subject to
 the governance review window and approval before any licensing cutover.
 
 ## Detailed design
@@ -77,7 +77,7 @@ continue operating under those terms. The cutover does not alter historical
 commits or their license grants.
 
 Production sales also depend on supported deployment and independent audit
-readiness. The current [headless node](../headless-node.md) is an evaluation
+readiness. The current [headless node](../guides/headless-node.md) is an evaluation
 binary.
 
 ## Alternatives and risks

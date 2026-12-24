@@ -359,7 +359,7 @@ exact canonical bytes. `resource_key` is the existing shard-bound 32-byte
 ledger key.
 
 The positive interoperability fixture
-[`test_vectors/federation_event_v1.json`](../../test_vectors/federation_event_v1.json)
+[`verifiers/test_vectors/federation_event_v1.json`](../../verifiers/test_vectors/federation_event_v1.json)
 contains the source and canonical payload, payload/resource/key hashes, complete
 preimage, message digest, reduced BJJ field message, deterministic test key,
 expected signature, and `expected_valid = true`. Rust and every standalone

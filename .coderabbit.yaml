@@ -194,7 +194,7 @@ reviews:
         - `--no-verify`, `--no-gpg-sign`, or skip-hooks flags.
         - New step that runs untrusted PR code with `pull_request_target`
           + `secrets` access.
-        - Changes to `cargo-audit-baseline.txt` that ADD an ignore without
+        - Changes to `supply-chain/cargo-audit-baseline.txt` that ADD an ignore without
           a justification comment (existing entries each have a 1-2 line
           rationale).
     - path: "docs/adr/**"
@@ -448,7 +448,7 @@ reviews:
         mode: warning
         instructions: |
           Applies to prose asserting behaviour: docs/rfcs/**, docs/adr/**,
-          docs/threat-model.md, docs/federation.md, README.md, CLAUDE.md, the
+          docs/threat-model.md, docs/guides/federation.md, README.md, CLAUDE.md, the
           PR description itself, and Rust doc comments (/// and //!).
 
           FAIL if the PR adds or edits a sentence claiming a check,

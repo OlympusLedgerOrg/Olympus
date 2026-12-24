@@ -217,5 +217,5 @@ validate the current packaging changes.
 - Inspect actual release assets, including the notice resources, downloaded
   dependencies and native libraries.
 - Run the release provenance scripts described in
-  [Release provenance](docs/release-provenance.md). Level 3 checks SBOM and
+  [Release provenance](docs/reference/release-provenance.md). Level 3 checks SBOM and
   installer attestations, and does not certify license completeness.

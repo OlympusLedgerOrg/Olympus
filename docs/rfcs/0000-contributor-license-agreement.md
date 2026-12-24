@@ -33,7 +33,7 @@ without transferring ownership from contributors.
   It does not confer project governance rights.
 - After the governance process approves a final version, publish that version
   at an immutable commit, with a documented effective date. Update
-  `CONTRIBUTING.md`, `docs/governance.md`, `docs/MAINTAINERS.md`, `README.md`,
+  `CONTRIBUTING.md`, `docs/project/governance.md`, `docs/project/MAINTAINERS.md`, `README.md`,
   `docs/README.md`, and `.github/PULL_REQUEST_TEMPLATE.md` together so that the
   contribution and merge instructions consistently require DCO and the CLA.
   Keep the project license unchanged by this adoption.
