@@ -4,6 +4,7 @@
 use axum::{http::StatusCode, Json};
 use serde::{Deserialize, Serialize};
 
+use super::staging::RedactionWarning;
 use crate::api::middleware::auth::AuthenticatedKey;
 use crate::zk::pdf_describe::{ObjectDescription, SegmentDescription};
 
@@ -133,6 +134,9 @@ pub struct RedactionRedactResponse {
     /// Whether `redacted_base64` also carries `bundle`. The bundle binds the
     /// artifact alone, so a verifier must first split the two.
     pub proof_embedded: bool,
+    /// What the hidden units can still give away. The redaction went ahead; it is for
+    /// the person redacting to decide whether to share the result.
+    pub warnings: Vec<RedactionWarning>,
 }
 
 #[derive(Serialize)]

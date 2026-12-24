@@ -46,7 +46,7 @@
 //!
 //! Coordinates are ADR-0037 normalized page space via [`PageFrame`]: origin at
 //! the bottom-left of the **displayed** page, `/Rotate` applied, clipped.
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::Serialize;
 
@@ -57,7 +57,7 @@ use crate::zk::pdf_syntax::{
     balanced_dict, decoded_stream, dict_region, find, int_after, is_delim, is_ws, name_after,
     reals_after, refs_after, skip_ws, value_after,
 };
-use crate::zk::segment::pdf_textrun::{content_objects, word_group_text, WordKind};
+use crate::zk::segment::pdf_textrun::{content_objects, word_group_text, ContentObj, WordKind};
 use crate::zk::segment::pdf_xref::logical_objects;
 use crate::zk::segment::{SegmentError, MAX_INFLATE};
 
@@ -112,113 +112,162 @@ pub(crate) fn page_word_boxes(
     // spend it — so the content set here is the set they would see.
     let mut remaining = MAX_INFLATE;
     let objs = content_objects(&bodies, &mut remaining);
+    Ok(PageWalk::new(&bodies, &objs).words(page_num))
+}
 
-    let dicts: BTreeMap<u32, &[u8]> = bodies
-        .iter()
-        .map(|(&id, (_generation, body))| (id, dict_region(body.as_slice())))
-        .collect();
-    let page_of = resolve_pages(&dicts);
-    let Some(frame) = page_frames(&dicts, &page_of).get(&page_num).copied() else {
-        return Ok(None);
-    };
+/// A parsed document, ready to place the words of any of its pages.
+pub(crate) struct PageWalk<'a> {
+    objs: &'a [ContentObj],
+    dicts: BTreeMap<u32, &'a [u8]>,
+    /// Object id → 1-based page.
+    page_of: HashMap<u32, u32>,
+    /// Zero-based page → its frame.
+    frames: BTreeMap<u32, PageFrame>,
+    /// 1-based page → its page object, whose `/Resources` name the fonts the
+    /// content streams use.
+    page_ids: BTreeMap<u32, u32>,
+}
 
-    // The owning page object — its `/Resources` name the fonts the content
-    // streams use.
-    let page_id = dicts.iter().find_map(|(&id, dict)| {
-        (name_after(dict, b"/Type").as_deref() == Some("Page")
-            && page_of.get(&id) == Some(&(page_num + 1)))
-        .then_some(id)
-    });
-    let fonts = page_id.map(|id| page_fonts(id, &dicts)).unwrap_or_default();
-
-    let (page_width, page_height) = frame.normalized_size();
-    let mut out = PageWordBoxes {
-        page_num,
-        page_width,
-        page_height,
-        rotation: frame.rotation,
-        words: Vec::new(),
-        omitted: 0,
-    };
-
-    // Word ids are positional: build them in exactly the order
-    // `pdf_textrun::describe_segments` does (content object, then stream order),
-    // and increment across objects that are not on this page too. A joined TJ
-    // word is one id, but every piece start maps to it so the walk can place the
-    // whole word.
-    let mut next_id = 0u32;
-    for co in &objs {
-        let on_page = page_of.get(&co.obj_id) == Some(&(page_num + 1));
-        if !on_page {
-            next_id += co.words.len() as u32;
-            continue;
-        }
-
-        let base = next_id;
-        let mut word_at: HashMap<usize, (usize, u32)> = HashMap::new();
-        for (word_index, group) in co.pieces.iter().enumerate() {
-            let id = base + word_index as u32;
-            for &(s, e, _) in group {
-                word_at.insert(s, (e, id));
+impl<'a> PageWalk<'a> {
+    /// `objs` are the word-bearing content objects of `bodies`.
+    pub(crate) fn new(bodies: &'a BTreeMap<u32, (u16, Vec<u8>)>, objs: &'a [ContentObj]) -> Self {
+        let dicts: BTreeMap<u32, &[u8]> = bodies
+            .iter()
+            .map(|(&id, (_generation, body))| (id, dict_region(body.as_slice())))
+            .collect();
+        let page_of = resolve_pages(&dicts);
+        let frames = page_frames(&dicts, &page_of);
+        let mut page_ids = BTreeMap::new();
+        for (&id, dict) in &dicts {
+            if name_after(dict, b"/Type").as_deref() == Some("Page") {
+                if let Some(&page) = page_of.get(&id) {
+                    page_ids.entry(page).or_insert(id);
+                }
             }
         }
-        next_id += co.words.len() as u32;
-
-        let mut boxes: Vec<(u32, (f32, f32, f32, f32))> = Vec::new();
-        let mut state = TextState::new(&fonts);
-        walk(
-            &co.content,
-            &mut state,
-            &word_at,
-            &frame,
-            page_num + 1,
-            &mut boxes,
-        );
-        let mut placed: HashMap<u32, Vec<(f32, f32, f32, f32)>> = HashMap::new();
-        for (id, rect) in boxes {
-            placed.entry(id).or_default().push(rect);
-        }
-
-        for (word_index, group) in co.pieces.iter().enumerate() {
-            let id = base + word_index as u32;
-            let Some(rects) = placed.remove(&id) else {
-                out.omitted += 1;
-                continue;
-            };
-            // A joined word needs a box for every piece. One missing width
-            // would otherwise produce a half-word box that misleads the click.
-            if rects.len() != group.len() {
-                out.omitted += 1;
-                continue;
-            }
-            let mut left = f32::INFINITY;
-            let mut bottom = f32::INFINITY;
-            let mut right = f32::NEG_INFINITY;
-            let mut top = f32::NEG_INFINITY;
-            for (x, y, w, h) in rects {
-                left = left.min(x);
-                bottom = bottom.min(y);
-                right = right.max(x + w);
-                top = top.max(y + h);
-            }
-            out.words.push(WordBox {
-                segment_id: id,
-                text: word_group_text(&co.content, group),
-                x: left,
-                y: bottom,
-                w: right - left,
-                h: top - bottom,
-            });
+        Self {
+            objs,
+            dicts,
+            page_of,
+            frames,
+            page_ids,
         }
     }
 
-    // Keep the listing in committed segment-id order.
-    out.words.sort_by_key(|w| w.segment_id);
+    /// The zero-based pages that show a word in `ids`.
+    pub(crate) fn pages_of(&self, ids: &HashSet<u32>) -> BTreeSet<u32> {
+        let mut out = BTreeSet::new();
+        let mut next = 0u32;
+        for co in self.objs {
+            let end = next + co.words.len() as u32;
+            if (next..end).any(|id| ids.contains(&id)) {
+                out.extend(self.page_of.get(&co.obj_id).and_then(|p| p.checked_sub(1)));
+            }
+            next = end;
+        }
+        out
+    }
 
-    // `describe_segments` emits words for every content object, including the
-    // ones no page resolves; those ids are still counted above so the ids here
-    // line up. Nothing else to do with them — this listing is per page.
-    Ok(Some(out))
+    /// Word boxes for one page, or `None` when the page (or its `/MediaBox`) does
+    /// not resolve.
+    pub(crate) fn words(&self, page_num: u32) -> Option<PageWordBoxes> {
+        let (objs, page_of) = (self.objs, &self.page_of);
+        let frame = self.frames.get(&page_num).copied()?;
+        let fonts = self
+            .page_ids
+            .get(&(page_num + 1))
+            .map(|&id| page_fonts(id, &self.dicts))
+            .unwrap_or_default();
+
+        let (page_width, page_height) = frame.normalized_size();
+        let mut out = PageWordBoxes {
+            page_num,
+            page_width,
+            page_height,
+            rotation: frame.rotation,
+            words: Vec::new(),
+            omitted: 0,
+        };
+
+        // Word ids are positional: build them in exactly the order
+        // `pdf_textrun::describe_segments` does (content object, then stream order),
+        // and increment across objects that are not on this page too. A joined TJ
+        // word is one id, but every piece start maps to it so the walk can place the
+        // whole word.
+        let mut next_id = 0u32;
+        for co in objs {
+            let on_page = page_of.get(&co.obj_id) == Some(&(page_num + 1));
+            if !on_page {
+                next_id += co.words.len() as u32;
+                continue;
+            }
+
+            let base = next_id;
+            let mut word_at: HashMap<usize, (usize, u32)> = HashMap::new();
+            for (word_index, group) in co.pieces.iter().enumerate() {
+                let id = base + word_index as u32;
+                for &(s, e, _) in group {
+                    word_at.insert(s, (e, id));
+                }
+            }
+            next_id += co.words.len() as u32;
+
+            let mut boxes: Vec<(u32, (f32, f32, f32, f32))> = Vec::new();
+            let mut state = TextState::new(&fonts);
+            walk(
+                &co.content,
+                &mut state,
+                &word_at,
+                &frame,
+                page_num + 1,
+                &mut boxes,
+            );
+            let mut placed: HashMap<u32, Vec<(f32, f32, f32, f32)>> = HashMap::new();
+            for (id, rect) in boxes {
+                placed.entry(id).or_default().push(rect);
+            }
+
+            for (word_index, group) in co.pieces.iter().enumerate() {
+                let id = base + word_index as u32;
+                let Some(rects) = placed.remove(&id) else {
+                    out.omitted += 1;
+                    continue;
+                };
+                // A joined word needs a box for every piece. One missing width
+                // would otherwise produce a half-word box that misleads the click.
+                if rects.len() != group.len() {
+                    out.omitted += 1;
+                    continue;
+                }
+                let mut left = f32::INFINITY;
+                let mut bottom = f32::INFINITY;
+                let mut right = f32::NEG_INFINITY;
+                let mut top = f32::NEG_INFINITY;
+                for (x, y, w, h) in rects {
+                    left = left.min(x);
+                    bottom = bottom.min(y);
+                    right = right.max(x + w);
+                    top = top.max(y + h);
+                }
+                out.words.push(WordBox {
+                    segment_id: id,
+                    text: word_group_text(&co.content, group),
+                    x: left,
+                    y: bottom,
+                    w: right - left,
+                    h: top - bottom,
+                });
+            }
+        }
+
+        // Keep the listing in committed segment-id order.
+        out.words.sort_by_key(|w| w.segment_id);
+
+        // `describe_segments` emits words for every content object, including the
+        // ones no page resolves; those ids are still counted above so the ids here
+        // line up. Nothing else to do with them — this listing is per page.
+        Some(out)
+    }
 }
 
 // ── Fonts ─────────────────────────────────────────────────────────────────────

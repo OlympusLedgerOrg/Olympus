@@ -438,6 +438,8 @@ export function getPageWords(
  * snake_case (the `RedactionBundle` type has no `rename_all`).
  */
 export interface RedactDocumentResponse {
+  /** What the hidden units can still give away. Absent from older servers. */
+  warnings?: Array<{ code: string; message: string }>;
   /** Base64 of the redacted artifact. Byte shape is format-dependent: same length
    *  as the original (in-place NUL-fill) for traditional PDF and text; a
    *  canonically re-emitted container (different bytes/length) for OOXML and

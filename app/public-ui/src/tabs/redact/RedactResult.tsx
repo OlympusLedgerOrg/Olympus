@@ -81,6 +81,12 @@ export function RedactResult({
         )}
       </div>
 
+      {result.warnings?.map((warning) => (
+        <p key={warning.code} role="alert" className="ods-error mt-2">
+          {warning.message}
+        </p>
+      ))}
+
       <p className="mt-2 text-xs">
         This proof-bound export removes selected committed units. Other visible copies, metadata, or
         embedded content may remain. Use a separate sharing copy for additional sanitization.

@@ -361,6 +361,18 @@ describe("<RedactTab> (browser path)", () => {
     expect(hook.downloadBundle).toHaveBeenCalled();
   });
 
+  it("shows what the hidden words can still give away", () => {
+    const message = "1 hidden word(s) can still be measured";
+    const hook = makeHook({
+      stage: "done",
+      manifest: manifest([1, 2, 3]),
+      selectedIds: [2],
+      result: { ...doneResult([2]), warnings: [{ code: "wordWidth", message }] },
+    });
+    renderWithSkin(<RedactTab hook={hook} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(message);
+  });
+
   it("surfaces an error message", () => {
     setup({ fileName: "doc.pdf", fileSize: 10, error: "boom" });
     expect(screen.getByText("boom")).toBeInTheDocument();

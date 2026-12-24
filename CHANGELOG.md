@@ -6,6 +6,13 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Added
 
+- **Word redaction in PDFs checks two more leaks.** An embedded font usually holds
+  only the letters the document uses, so a letter that only the hidden words use would
+  stay listed in it: such a redaction is now refused. Where the PDF places the text
+  after a hidden word separately, the gap still shows how wide the word was:
+  `POST /redaction/redact` now says so in `warnings` (`wordWidth`), and the Redact
+  screen shows it with the result. The warning is a hint: justified and centred lines
+  can give a width away without it.
 - **Hide words in Word, Excel and PowerPoint files (`ooxml-word`).** Office
   uploads now commit one leaf per word plus one per package part, so words, cell
   values and pictures can be hidden one by one

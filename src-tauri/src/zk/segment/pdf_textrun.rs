@@ -66,6 +66,11 @@
 //!     letters it shows is refused too, because no such copy could be ruled
 //!     out. The person redacting commits at object granularity instead, where
 //!     the object holding the copy can be hidden.
+//!   * **Letters of a hidden word stay in a subset font.** A redaction is refused
+//!     while a letter only the hidden words use would stay listed there
+//!     (`pdf_textrun_letters.rs`).
+//!   * **The width of a hidden word can be measured** where the text after it is
+//!     placed separately. The response warns about it (`pdf_textrun_width.rs`).
 //!   * PDF-string escaping at word boundaries is untested, and words are cut
 //!     from raw operand bytes: a font's `/ToUnicode` map is used to look for
 //!     copies, never to split words. A document whose text does not tokenize yields no words, and `extract`
@@ -91,6 +96,11 @@ use crate::zk::segment::pdf_xref::{
 mod fonts;
 #[path = "pdf_textrun_leaks.rs"]
 mod leaks;
+#[path = "pdf_textrun_letters.rs"]
+mod letters;
+#[path = "pdf_textrun_width.rs"]
+mod width;
+pub(crate) use width::measurable_words;
 
 use crate::zk::segment::{
     variable_depth_fold_root, variable_geometry, BlindInput, Segment, SegmentError, SegmentFormat,
@@ -736,6 +746,13 @@ pub(crate) struct ContentObj {
 }
 
 impl ContentObj {
+    /// The word that holds the content byte at `offset`.
+    fn word_at(&self, offset: usize) -> Option<usize> {
+        let next = self.words.partition_point(|&(start, _, _)| start <= offset);
+        let index = next.checked_sub(1)?;
+        (offset < self.words[index].1).then_some(index)
+    }
+
     /// This object's skeleton preimage (RFC-0001).
     ///
     /// Computed over the **canonical re-emitted body**, not the original one.
@@ -1013,6 +1030,14 @@ impl Segmenter for PdfTextRunSegmenter {
             return Err(SegmentError::RedactedTextUnreadable {
                 id,
                 count: found.unreadable.len(),
+            });
+        }
+        let letters =
+            letters::words_with_unshared_letters(&objs, &bodies, &redacted, &mut remaining);
+        if let Some(&id) = letters.first() {
+            return Err(SegmentError::RedactedLetterInFont {
+                id,
+                count: letters.len(),
             });
         }
 
