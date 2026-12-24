@@ -14,8 +14,8 @@
 //!     `lp(name) || skeleton_preimage`, so it binds the markup around the words; an
 //!     opaque part's is `lp(name) || payload`, as in `ooxml-part`.
 //!
-//! Which words may be hidden is producer policy and no part of the commitment. That
-//! policy is not here yet, which is why the feature is off by default.
+//! Which words may be hidden, and which are pieces of one visible word, is producer
+//! policy ([`super::ooxml_word_text`]) and no part of the commitment.
 
 use std::collections::HashSet;
 
@@ -24,11 +24,18 @@ use zeroize::Zeroizing;
 use super::ooxml::{
     build_canonical_zip, part_content_bytes, read_parts, stored_data_spans, structural_part_names,
 };
+use super::ooxml_word_text::WordKind;
 use super::xml_word::{scan_word_spans, skeleton_preimage, WordSpan, REDACTED_XML_WORD};
 use super::{
     variable_depth_fold_root, variable_geometry, BlindInput, Segment, SegmentError, SegmentFormat,
     SegmentManifest, SegmentSpan, Segmenter, MAX_REDACTION_SEGMENTS,
 };
+
+/// Destruction token for a number that has to stay a number (a spreadsheet cell or
+/// a chart cache). Close to the largest magnitude a spreadsheet accepts, so it is
+/// never taken for a real value the way `0` would be. The verifiers accept it for
+/// any hidden word, as they do [`REDACTED_XML_WORD`].
+pub const REDACTED_NUMBER: &[u8] = b"-9.99E+307";
 
 /// A package part: its name and its decompressed payload.
 pub(super) type Part = (String, Vec<u8>);
@@ -165,6 +172,19 @@ impl OoxmlWordSegmenter {
             }
         }
 
+        let info = package.classify()?;
+        for (id, word) in (0u32..).zip(&info) {
+            if redacted.contains(&id) && !word.kind.is_redactable() {
+                return Err(SegmentError::ProtectedText { id });
+            }
+            if redacted.contains(&id) != redacted.contains(&word.group) {
+                return Err(SegmentError::SplitWord {
+                    id,
+                    first: word.group,
+                });
+            }
+        }
+
         let Package { mut parts, words } = package;
         let mut new_spans = Vec::with_capacity(parts.len());
         let mut id = 0u32;
@@ -176,10 +196,10 @@ impl OoxmlWordSegmenter {
             for &(start, end, _) in spans {
                 out.extend_from_slice(&old[pos..start]);
                 let at = out.len();
-                out.extend_from_slice(if redacted.contains(&id) {
-                    REDACTED_XML_WORD
-                } else {
-                    &old[start..end]
+                out.extend_from_slice(match (redacted.contains(&id), info[id as usize].kind) {
+                    (false, _) => &old[start..end],
+                    (true, WordKind::Number) => REDACTED_NUMBER,
+                    (true, _) => REDACTED_XML_WORD,
                 });
                 moved.push((at, out.len()));
                 pos = end;
@@ -210,10 +230,14 @@ impl Segmenter for OoxmlWordSegmenter {
     ) -> Result<SegmentManifest, SegmentError> {
         let content_hash = blake3::hash(bytes);
         let package = Package::read(bytes)?;
-        // This runs again at redaction time. A package it refuses has to be refused
+        // Both run again at redaction time. A package they refuse has to be refused
         // now, while it can still be committed as `ooxml-part`.
         structural_part_names(&package.parts)?;
-        if package.word_count() == 0 {
+        if !package
+            .classify()?
+            .iter()
+            .any(|word| word.kind.is_redactable())
+        {
             return Err(SegmentError::Unsupported("ooxml-word"));
         }
 
@@ -306,7 +330,9 @@ impl Segmenter for OoxmlWordSegmenter {
 
 #[cfg(test)]
 mod tests {
+    use super::super::ooxml_word_text::describe_segments;
     use super::*;
+    use crate::zk::pdf_describe::SegmentDescription;
 
     const BLIND: BlindInput<'static> = BlindInput {
         secret: &[0x5a; 32],
@@ -356,16 +382,32 @@ mod tests {
         format!("<w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r>")
     }
 
-    /// The ids of the words that read `text`.
+    fn xlsx(cells: &str, others: &[(&str, &str)]) -> Vec<u8> {
+        let sheet = format!("<worksheet><sheetData><row>{cells}</row></sheetData></worksheet>");
+        let workbook_rels = rels(&[("worksheet", "worksheets/sheet9.xml")]);
+        let mut parts = vec![
+            (
+                "xl/workbook.xml",
+                "<workbook><sheets><sheet name=\"Pay\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>",
+            ),
+            ("xl/_rels/workbook.xml.rels", workbook_rels.as_str()),
+            ("xl/worksheets/sheet9.xml", sheet.as_str()),
+        ];
+        parts.extend(others);
+        package("xl/workbook.xml", &parts)
+    }
+
+    /// The ids of every piece of the hideable words that read `text`.
     fn ids(doc: &[u8], text: &str) -> Vec<u32> {
-        let package = Package::read(doc).unwrap();
-        (0u32..)
-            .zip(package.iter_words())
-            .filter(|(_, (part, (start, end, _)))| {
-                &package.parts[*part].1[*start..*end] == text.as_bytes()
-            })
-            .map(|(id, _)| id)
+        rows(doc)
+            .iter()
+            .filter(|row| row.redactable && row.text.as_deref() == Some(text))
+            .map(|row| row.segment_id)
             .collect()
+    }
+
+    fn rows(doc: &[u8]) -> Vec<SegmentDescription> {
+        describe_segments(doc).unwrap()
     }
 
     fn redact(doc: &[u8], ids: &[u32]) -> Result<Vec<Part>, SegmentError> {
@@ -432,12 +474,45 @@ mod tests {
     }
 
     #[test]
+    fn a_word_split_over_runs_is_listed_and_hidden_whole() {
+        let doc = docx(
+            &(run("by Sm") + "<w:proofErr/><!-- x -->" + &run("ith, ok")),
+            &[],
+        );
+        let pieces = ids(&doc, "Smith,");
+        assert_eq!(pieces.len(), 2);
+        assert!(matches!(
+            redact(&doc, &pieces[..1]),
+            Err(SegmentError::SplitWord { .. })
+        ));
+        let parts = redact(&doc, &pieces).unwrap();
+        let body = text_of(&parts, "word/document.xml");
+        assert!(
+            body.contains("by REDACTED<") && body.contains(">REDACTED ok"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn a_break_or_paragraph_ends_a_word() {
+        let doc = docx(
+            &(run("one") + "<w:r><w:br/></w:r>" + &run("two") + "</w:p><w:p>" + &run("three")),
+            &[],
+        );
+        for word in ["one", "two", "three"] {
+            assert_eq!(ids(&doc, word).len(), 1, "{word}");
+        }
+    }
+
+    #[test]
     fn a_picture_can_be_hidden_and_an_xml_part_cannot() {
         let doc = docx(&run("text"), &[("word/media/a.png", "pixels")]);
         let id = |name: &str| {
-            let package = Package::read(&doc).unwrap();
-            let at = package.parts.iter().position(|(part, _)| part == name);
-            (package.word_count() + at.unwrap()) as u32
+            let rows = rows(&doc);
+            rows.iter()
+                .find(|row| row.text.as_deref() == Some(name))
+                .unwrap()
+                .segment_id
         };
         let parts = redact(&doc, &[id("word/media/a.png")]).unwrap();
         assert_eq!(text_of(&parts, "word/media/a.png"), "");
@@ -448,8 +523,37 @@ mod tests {
     }
 
     #[test]
+    fn cells_are_hidden_as_numbers_and_formulas_are_refused() {
+        let doc = xlsx(
+            "<c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\"><v>50000</v></c>\
+             <c r=\"C1\"><f>B2+1</f><v>7123</v></c>",
+            &[("xl/sharedStrings.xml", "<sst><si><t>Smith</t></si></sst>")],
+        );
+        let rows = rows(&doc);
+        let row = |text: &str| {
+            rows.iter()
+                .find(|r| r.text.as_deref() == Some(text))
+                .unwrap()
+        };
+        assert_eq!(row("50000").location.as_deref(), Some("Pay B1"));
+        assert_eq!(row("Smith").location.as_deref(), Some("Pay A1"));
+
+        let parts = redact(&doc, &[row("50000").segment_id, row("Smith").segment_id]).unwrap();
+        let sheet = text_of(&parts, "xl/worksheets/sheet9.xml");
+        assert!(sheet.contains("<c r=\"B1\"><v>-9.99E+307</v>"), "{sheet}");
+        assert!(text_of(&parts, "xl/sharedStrings.xml").contains("<t>REDACTED</t>"));
+        for bound in ["0", "7123", "B2+1"] {
+            assert!(!row(bound).redactable, "{bound}");
+            assert!(matches!(
+                redact(&doc, &[row(bound).segment_id]),
+                Err(SegmentError::ProtectedText { .. })
+            ));
+        }
+    }
+
+    #[test]
     fn a_package_without_words_or_well_formed_parts_falls_back_to_parts() {
-        for body in ["", "<w:r><w:t>x</w:t></w:r><!-- open"] {
+        for body in ["", "<w:r><w:t>x</w:r></w:t>"] {
             let doc = docx(body, &[]);
             assert!(OoxmlWordSegmenter.extract(&doc, BLIND).is_err());
             let manifest = super::super::segment_document(&doc, BLIND).unwrap();

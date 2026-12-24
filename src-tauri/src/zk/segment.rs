@@ -42,6 +42,9 @@ pub mod ooxml;
 #[cfg(feature = "ooxml-word-segmenter")]
 #[path = "segment/ooxml_word.rs"]
 pub mod ooxml_word;
+#[cfg(feature = "ooxml-word-segmenter")]
+#[path = "segment/ooxml_word_text.rs"]
+pub mod ooxml_word_text;
 /// ADR-0029 Phase B word-run segmentation (next-phase; gated, not yet wired into
 /// ingest/dispatch — see `docs/plans/visual-box-redaction.md`).
 #[cfg(feature = "textrun-segmenter")]
@@ -267,6 +270,18 @@ pub enum SegmentError {
          edited document instead"
     )]
     RedactedTextInMarkup { id: u32, line: u32, count: usize },
+    /// A word of an Office file that a reader recalculates or needs as it is.
+    #[error(
+        "word segment {id} is a formula, a formula's result, a field code or part of \
+         the file's structure, and cannot be hidden"
+    )]
+    ProtectedText { id: u32 },
+    /// Only some pieces of a word that an Office file stores in several runs.
+    #[error(
+        "word segment {id} is one piece of a visible word that starts at segment \
+         {first}; hide all of its pieces or none"
+    )]
+    SplitWord { id: u32, first: u32 },
 }
 
 // ── structural-object guard (PDF) ─────────────────────────────────────────────

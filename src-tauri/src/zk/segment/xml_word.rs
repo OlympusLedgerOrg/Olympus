@@ -125,7 +125,7 @@ pub fn scan_word_spans(bytes: &[u8]) -> Result<Vec<WordSpan>, SegmentError> {
 /// Skip one markup construct that starts at `bytes[i] == b'<'`; return the index
 /// just past it. Advances `line` for newlines inside the construct (attribute
 /// values and comments may contain them).
-fn skip_markup(bytes: &[u8], i: usize, line: &mut usize) -> Option<usize> {
+pub(super) fn skip_markup(bytes: &[u8], i: usize, line: &mut usize) -> Option<usize> {
     let rest = &bytes[i..];
     // Comment.
     if rest.starts_with(b"<!--") {
@@ -213,7 +213,7 @@ fn count_lines(slice: &[u8], line: &mut usize) {
 
 /// Text with its character references and the five predefined entities decoded.
 /// `None` when it uses an entity the document has to declare.
-fn decode_entities(text: &str) -> Option<String> {
+pub(super) fn decode_entities(text: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('&') {
@@ -279,7 +279,7 @@ fn markup_text(construct: &str) -> Vec<&str> {
     attribute_values(construct)
 }
 
-fn is_xml_ws_char(c: char) -> bool {
+pub(super) fn is_xml_ws_char(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\r' | '\n')
 }
 
@@ -459,6 +459,9 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
             page: None,
             text: word_text(&bytes[start..end]),
             byte_length: (end - start) as u64,
+            group: None,
+            shown: None,
+            location: None,
         });
     }
     out.push(SegmentDescription {
@@ -471,6 +474,9 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
         // Matches the manifest's skeleton row: the whole original document, not
         // the elided preimage the leaf commits to.
         byte_length: bytes.len() as u64,
+        group: None,
+        shown: None,
+        location: None,
     });
     Ok(out)
 }
@@ -478,7 +484,7 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
 /// The word's UTF-8 text for the producer list, capped at
 /// [`WORD_TEXT_CHARS`]; `None` for an empty or control-character-containing
 /// word so the UI shows the id alone rather than a broken glyph.
-fn word_text(bytes: &[u8]) -> Option<String> {
+pub(super) fn word_text(bytes: &[u8]) -> Option<String> {
     let s = std::str::from_utf8(bytes).ok()?;
     let mut out = String::new();
     for c in s.chars() {
