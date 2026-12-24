@@ -34,8 +34,8 @@ use super::{
 
 /// Destruction token for a number that has to stay a number (a spreadsheet cell or
 /// a chart cache). Close to the largest magnitude a spreadsheet accepts, so it is
-/// never taken for a real value the way `0` would be. The verifiers accept it for
-/// any hidden word, as they do [`REDACTED_XML_WORD`].
+/// never taken for a real value the way `0` would be. The format allows it for
+/// any hidden word, as it does [`REDACTED_XML_WORD`].
 pub const REDACTED_NUMBER: &[u8] = b"-9.99E+307";
 
 /// A package part: its name and its decompressed payload.
@@ -48,7 +48,7 @@ pub(super) fn malformed(detail: String) -> SegmentError {
     }
 }
 
-/// Whether a part is tokenized. Must match the verifiers' rule.
+/// Whether a part is tokenized. The rule is part of the format.
 pub(super) fn is_xml_part(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.ends_with(".xml") || lower.ends_with(".rels")
@@ -667,9 +667,13 @@ mod tests {
 
     #[test]
     fn a_package_without_words_or_well_formed_parts_falls_back_to_parts() {
-        for body in ["", "<w:r><w:t>x</w:r></w:t>"] {
+        for (body, malformed) in [("", false), ("<w:r><w:t>x</w:r></w:t>", true)] {
             let doc = docx(body, &[]);
-            assert!(OoxmlWordSegmenter.extract(&doc, BLIND).is_err());
+            match OoxmlWordSegmenter.extract(&doc, BLIND) {
+                Err(SegmentError::Unsupported("ooxml-word")) => assert!(!malformed, "{body}"),
+                Err(SegmentError::Malformed { .. }) => assert!(malformed, "{body}"),
+                other => panic!("{body}: {other:?}"),
+            }
             let manifest = super::super::segment_document(&doc, BLIND).unwrap();
             assert_eq!(manifest.format, SegmentFormat::OoxmlPart);
         }
@@ -683,8 +687,10 @@ mod tests {
             .extract(&docx(&run("Pay Smith"), &[]), BLIND)
             .unwrap();
         let other = docx(&run("Pay Smithers"), &[]);
-        assert!(OoxmlWordSegmenter
-            .apply_redaction(&other, &manifest, &[0])
-            .is_err());
+        assert!(matches!(
+            OoxmlWordSegmenter.apply_redaction(&other, &manifest, &[0]),
+            Err(SegmentError::Malformed { detail, .. })
+                if detail.contains("does not match the committed manifest")
+        ));
     }
 }

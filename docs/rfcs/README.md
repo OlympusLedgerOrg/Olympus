@@ -59,6 +59,7 @@ pull request. If you are unsure, open a `governance`-tagged issue and ask.
 | [RFC-0000](0000-transparency-receipts.md) | SCITT-style transparency receipts for Olympus bundles | Draft |
 | [RFC-0000](0000-width-preserving-redaction.md) | Width-preserving redaction for `pdf-textrun` | Draft |
 | [RFC-0000](0000-commercial-deployment-licensing.md) | Commercial deployment licensing with open verification | Draft |
+| [RFC-0000](0000-contributor-license-agreement.md) | Contributor license agreement and commercial licensing readiness | Draft |
 | [RFC-0000](0000-content-addressed-dataset-commitments.md) | Content-addressed dataset commitments | Draft — exact P1 core in `olympus-manifest` |
 
 Drafts keep the placeholder `0000` until acceptance, per step 4 above — so more
