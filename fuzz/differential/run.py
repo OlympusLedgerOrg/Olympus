@@ -230,28 +230,43 @@ def last_wins(text: str) -> str:
         return text
 
 
-def mark_runs(text: str) -> list[list[str]]:
-    """Each starter with the marks after it (NFD), the marks in sorted order.
+def mark_runs(text: str) -> list[str]:
+    """`text` in NFD, cut before each starter: a starter and the marks after it.
 
     A mark is a character with a nonzero combining class, or one these tables
-    leave unassigned (Unicode 17 may make it a mark). NFC only reorders and
-    composes inside such a run, so two outputs that differ by tables alone
-    have the same runs.
+    leave unassigned (Unicode 17 may make it a mark).
     """
-    runs: list[list[str]] = []
+    runs: list[str] = []
     for ch in unicodedata.normalize("NFD", text):
         if runs and (unicodedata.combining(ch) or unicodedata.category(ch) == "Cn"):
-            runs[-1].append(ch)
+            runs[-1] += ch
         else:
-            runs.append([ch])
-    return [[run[0], *sorted(run[1:])] for run in runs]
+            runs.append(ch)
+    return runs
+
+
+def tables_only(a: str, b: str) -> bool:
+    """Could one run differ from the other by Unicode tables alone?
+
+    Canonical ordering is a stable sort by combining class, and an assigned
+    character's class never changes. So a run with no unassigned character
+    must match exactly, and in any run, marks of one class keep their order;
+    only an unassigned character, and marks it lets past, may move.
+    """
+    if a == b:
+        return True
+    if sorted(a) != sorted(b) or not any(unicodedata.category(ch) == "Cn" for ch in a):
+        return False
+    assigned = lambda run, ccc: [ch for ch in run[1:] if unicodedata.category(ch) != "Cn" and unicodedata.combining(ch) == ccc]
+    return a[0] == b[0] and all(assigned(a, c) == assigned(b, c) for c in {unicodedata.combining(ch) for ch in a})
 
 
 def same_code_points(a: str, b: str) -> bool:
-    """Both accepted, differing only in mark order or composition within runs."""
+    """Both accepted, differing only where Unicode tables can make them differ."""
     if not (accepted(a) and accepted(b)):
         return False
-    return mark_runs(bytes.fromhex(a[3:]).decode()) == mark_runs(bytes.fromhex(b[3:]).decode())
+    ra, rb = (mark_runs(bytes.fromhex(x[3:]).decode()) for x in (a, b))
+    return len(ra) == len(rb) and all(tables_only(x, y) for x, y in zip(ra, rb))
 
 
 class Explainer:
@@ -497,6 +512,14 @@ def self_test(cmds: dict[str, "Oracle"], path: Path) -> int:
     if explainer.explain(data, "python", {**r, "python": "ok " + '"ba\u0897\u0f7b"'.encode().hex()}):
         bad += 1
         print("letters-and-marks: swapped letters were explained")
+    # Two same-class marks swapped in a string with no unassigned character,
+    # beside one that has one: NFC never swaps marks of one class.
+    data = '["\\u0378","q\\u0301\\u0300"]'.encode()
+    r = evaluate(cmds, [data])[0]
+    swapped = json.dumps(["\u0378", "q\u0300\u0301"], ensure_ascii=False, separators=(",", ":"))
+    if explainer.explain(data, "python", {**r, "python": "ok " + swapped.encode().hex()}):
+        bad += 1
+        print("same-class marks: a swap NFC never makes was explained")
     print(f"self-test on {len(rows)} rows, {bad} failures")
     return 1 if bad else 0
 
