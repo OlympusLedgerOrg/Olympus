@@ -43,6 +43,9 @@ use olympus_tauri_lib::zk::segment::{
     segment_document, segmenter_for, BlindInput, SegmentFormat, SegmentManifest,
 };
 
+#[cfg(feature = "ooxml-word-segmenter")]
+use olympus_tauri_lib::zk::segment::ooxml_word_text::describe_segments;
+
 use olympus_verifier::redaction::{
     verify_bundle_v5, Bundle, BundleVersion, PqIssuerSignature, RejectReason, Segment,
 };
@@ -391,7 +394,7 @@ fn sample_docx() -> Vec<u8> {
         ("_rels/.rels".to_string(), ROOT_RELS.to_vec()),
         (
             "word/document.xml".to_string(),
-            b"<w:document>hello public world</w:document>".to_vec(),
+            b"<w:document><w:t>hello public world</w:t></w:document>".to_vec(),
         ),
         (
             "word/media/secret.bin".to_string(),
@@ -561,4 +564,28 @@ fn ooxml_artifact_is_byte_reproducible() {
         first, second,
         "ooxml redaction artifact is not reproducible"
     );
+}
+
+/// Hide words and a picture of an Office document through the shipping producer
+/// and verify the result offline.
+#[cfg(feature = "ooxml-word-segmenter")]
+#[test]
+fn ooxml_word_bundle_from_real_producer_is_accepted_by_offline_verifier() {
+    let docx = sample_docx();
+    let hidden: Vec<u32> = describe_segments(&docx)
+        .expect("describe")
+        .iter()
+        .filter(|row| row.redactable && row.text.as_deref() != Some("public"))
+        .map(|row| row.segment_id)
+        .collect();
+    assert_eq!(hidden.len(), 3, "two words and the picture");
+    let (manifest, mut artifact, v5) = produce(&docx, &hidden);
+    assert_eq!(manifest.format.as_tag(), "ooxml-word");
+    let text = String::from_utf8_lossy(&artifact).into_owned();
+    assert!(text.contains("<w:t>REDACTED public REDACTED</w:t>"));
+    assert!(!text.contains("patient name Alice"));
+    assert_eq!(verify(&to_verifier_bundle(&v5, &artifact)), Ok(()));
+
+    tamper_ooxml_payload_keeping_crcs_valid(&mut artifact, "[Content_Types].xml");
+    assert!(verify(&to_verifier_bundle(&v5, &artifact)).is_err());
 }

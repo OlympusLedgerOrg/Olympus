@@ -77,13 +77,18 @@ const FORMAT_TAGS = new Set([
   "ooxml-part",
   "pdf-textrun",
   "xml-word",
+  "ooxml-word",
 ]);
 // Recognised but refused, with the reason surfaced so a rejection is never
-// mistaken for an unknown/typo'd tag. `ooxml-word`
-// (docs/rfcs/0000-ooxml-word-partition.md) has a producer behind a non-default
-// feature and no verifier arm yet.
-const REJECTED_FORMATS = new Map([["ooxml-word", "ooxml-word is not supported by this verifier"]]);
+// mistaken for an unknown/typo'd tag. Empty: pdf-textrun (RFC-0001), xml-word
+// (RFC-0002) and ooxml-word have all been promoted. Kept because this is how a future format
+// gets refused BY NAME rather than falling through to "unknown format", which
+// reads as a typo.
+const REJECTED_FORMATS = new Map();
 const REDACTED_XML_WORD_TOKEN = Buffer.from("REDACTED");
+// The second ooxml-word token, for a word that has to stay a number. Both are
+// constants, so either destroys any word.
+const REDACTED_NUMBER_TOKEN = Buffer.from("-9.99E+307");
 const REDACTION_TEXT_TOKEN = Buffer.from("[REDACTED]\n");
 // pdf-xref-stream trim charset (ADR-0030 §3): SP, TAB, CR, LF, FF, NUL. Includes
 // NUL (0x00) and FF (0x0c), which the JS regex \s class EXCLUDES — hardcode it.
@@ -94,6 +99,12 @@ const FORMATS_V4_PATH = path.join(
   "..",
   "test_vectors",
   "redaction_formats_v4_vectors.json",
+);
+const OOXML_WORD_VECTORS_PATH = path.join(
+  __dirname,
+  "..",
+  "test_vectors",
+  "ooxml_word_v4_vectors.json",
 );
 const XML_V4_VECTORS_PATH = path.join(__dirname, "..", "test_vectors", "xml_word_v4_vectors.json");
 
@@ -160,6 +171,11 @@ function revealedContentBytes(format, slice, label, kind, preimage) {
     // length-prefixed runs re-derived from this artifact by xmlWordSpans.
     if (kind === "container") return Buffer.from(preimage);
     return Buffer.from(slice);
+  }
+  if (format === "ooxml-word") {
+    // A word is its slice; a part is lp(name) and then its skeleton or payload.
+    if (kind === undefined) return Buffer.from(slice);
+    return Buffer.from(preimage);
   }
   if (format === "pdf-object" || format === "text-line") {
     // plain slice: full pdf object span / text line block (keeps trailing \n) /
@@ -419,7 +435,7 @@ function crc32(buf) {
   return ~crc >>> 0;
 }
 
-function ooxmlSpans(artifact, expectedN) {
+function ooxmlSpans(artifact, expectedN, exact = true) {
   const spans = [];
   const entries = [];
   const seen = new Set();
@@ -484,7 +500,9 @@ function ooxmlSpans(artifact, expectedN) {
     });
     i = dataEnd;
   }
-  if (spans.length !== expectedN) throw new Error("artifact segment count mismatch");
+  if (exact ? spans.length !== expectedN : spans.length < 2) {
+    throw new Error("artifact segment count mismatch");
+  }
   const labels = spans.map((s) => s.label);
   assert.deepStrictEqual(
     labels,
@@ -1028,6 +1046,46 @@ function xmlWordSpans(artifact) {
   return spans;
 }
 
+/** Whether an Office package part is tokenized and can never be hidden. */
+function isXmlPart(name) {
+  const lower = name.toLowerCase();
+  return lower.endsWith(".xml") || lower.endsWith(".rels");
+}
+
+/** Re-derive every ooxml-word span from the artifact alone: the words of every
+ *  XML part, in part order, then one segment per part. */
+function ooxmlWordSpans(artifact, expectedN) {
+  const parts = ooxmlSpans(artifact, expectedN, false);
+  const words = [];
+  for (const part of parts) {
+    const base = part.artifact_offset;
+    const payload = artifact.slice(base, base + part.artifact_length);
+    const name = lp(Buffer.from(part.label, "utf8"));
+    if (!isXmlPart(part.label)) {
+      part.kind = "opaque-part";
+      part.preimage = Buffer.concat([name, payload]);
+      continue;
+    }
+    const ranges = xmlWordRanges(payload);
+    if (!ranges) throw new Error("xml-word: not valid UTF-8 or unterminated markup");
+    if (words.length + ranges.length > expectedN) {
+      throw new Error("artifact segment count mismatch");
+    }
+    for (const [s, e] of ranges) {
+      words.push({ segment_id: 0, artifact_offset: base + s, artifact_length: e - s });
+    }
+    part.kind = "container";
+    part.preimage = Buffer.concat([name, xmlSkeletonPreimage(payload, ranges)]);
+  }
+  if (words.length === 0) throw new Error("ooxml-word: artifact has no words");
+  const spans = [...words, ...parts];
+  if (spans.length !== expectedN) throw new Error("artifact segment count mismatch");
+  spans.forEach((span, i) => {
+    span.segment_id = i;
+  });
+  return spans;
+}
+
 function artifactSpans(format, artifact, segments) {
   const expectedN = segments.length;
   if (format === "text-line") return textSpans(artifact, segments);
@@ -1038,6 +1096,7 @@ function artifactSpans(format, artifact, segments) {
     if (spans.length !== expectedN) throw new Error("artifact segment count mismatch");
     return spans;
   }
+  if (format === "ooxml-word") return ooxmlWordSpans(artifact, expectedN);
   if (format === "xml-word") {
     const spans = xmlWordSpans(artifact);
     if (spans.length !== expectedN) throw new Error("artifact segment count mismatch");
@@ -1054,6 +1113,15 @@ function validateRedactedBytes(format, slice, label = "", kind) {
     if (kind === "container") throw new Error("xml-word skeleton leaf marked redacted");
     if (!slice.equals(REDACTED_XML_WORD_TOKEN)) {
       throw new Error("redacted xml word bytes not destroyed");
+    }
+    return;
+  }
+  if (format === "ooxml-word") {
+    if (kind === "container") throw new Error("structural ooxml part was redacted");
+    if (kind === "opaque-part") {
+      if (slice.length !== 0) throw new Error("redacted ooxml bytes not destroyed");
+    } else if (!slice.equals(REDACTED_XML_WORD_TOKEN) && !slice.equals(REDACTED_NUMBER_TOKEN)) {
+      throw new Error("redacted ooxml word bytes not destroyed");
     }
     return;
   }
@@ -1105,8 +1173,7 @@ function validateRedactedBytes(format, slice, label = "", kind) {
     return;
   }
   if (format === "ooxml-part") {
-    const lower = label.toLowerCase();
-    if (lower.endsWith(".xml") || lower.endsWith(".rels")) {
+    if (isXmlPart(label)) {
       throw new Error("structural ooxml part was redacted");
     }
     if (slice.length !== 0) throw new Error("redacted ooxml bytes not destroyed");
@@ -1226,7 +1293,8 @@ function verifyBundle(bundle, issuerPubkey, format, opts) {
   if (!validRecipient(bundle.recipient_id)) throw new Error("non-canonical recipient_id");
 
   const ooxml = format === "ooxml-part";
-  const denseWords = format === "xml-word";
+  const denseWords = format === "xml-word" || format === "ooxml-word";
+  const labelled = ooxml || format === "ooxml-word";
   let prev = null;
   for (let i = 0; i < segs.length; i++) {
     const s = segs[i];
@@ -1247,7 +1315,7 @@ function verifyBundle(bundle, issuerPubkey, format, opts) {
       throw new Error("ooxml-part requires dense 0..N-1 ids + label at " + i);
     }
     if (denseWords && s.segment_id !== i) {
-      throw new Error("xml-word requires dense 0..N-1 ids at " + i);
+      throw new Error("word format requires dense 0..N-1 ids at " + i);
     }
     // optional-field correctness + canonical-form rejects
     if (s.redacted) {
@@ -1281,7 +1349,7 @@ function verifyBundle(bundle, issuerPubkey, format, opts) {
       ) {
         throw new Error("bundle offset/length != artifact-derived span");
       }
-      if (format === "ooxml-part" && (s.label || "") !== (span.label || "")) {
+      if (labelled && (s.label || "") !== (span.label || "")) {
         throw new Error("bundle label != artifact-derived label");
       }
       const off = Number(span.artifact_offset);
@@ -1565,13 +1633,23 @@ async function main() {
     checks += 2;
   }
 
+  // 1d. ooxml-word, against signed bundles from the real producer
+  //     (src-tauri/examples/gen_ooxml_word_vectors.rs). Each negative names the
+  //     reason every verifier must give.
+  {
+    const od = JSON.parse(fs.readFileSync(OOXML_WORD_VECTORS_PATH, "utf8"));
+    const ovk = hexToBuf(od.issuer_ed25519_pubkey_hex);
+    const verifyOffice = (b) => verifyV4(b, ovk, "ooxml-word");
+    assert.strictEqual(od.cases.length, 2, "ooxml-word vectors: a document and a workbook");
+    assert.strictEqual(od.negatives.length, 7, "ooxml-word negatives");
+    for (const c of od.cases) verifyOffice(c.bundle);
+    for (const n of od.negatives) {
+      assert.throws(() => verifyOffice(n.bundle), { message: n.reason }, n.name);
+    }
+    checks += od.cases.length + od.negatives.length;
+  }
+
   // 2. Structural and canonical-form rejects.
-  assert.throws(
-    () => verifyV4({ format: "ooxml-word" }, Buffer.alloc(32), "ooxml-word"),
-    { message: "ooxml-word is not supported by this verifier" },
-    "a format with no verifier yet is refused by name",
-  );
-  checks += 1;
   {
     const base = formatBundle("text-line");
     const stub = (n, segments) => ({
@@ -1910,7 +1988,15 @@ async function main() {
     );
     assert.deepStrictEqual(
       v5d.cases.map((c) => c.name),
-      ["pdf-textrun", "xml-word", "text-line", "pdf-object", "pdf-xref-stream", "ooxml-part"],
+      [
+        "pdf-textrun",
+        "xml-word",
+        "text-line",
+        "pdf-object",
+        "pdf-xref-stream",
+        "ooxml-part",
+        "ooxml-word",
+      ],
       "V5 cases cover every producer format",
     );
     for (const c of v5d.cases) {

@@ -84,8 +84,10 @@ textrun-segmenter = [  ]
 # attached.
 xml-segmenter = [  ]
 # Office word redaction (`zk::segment::ooxml_word`,
-# `docs/rfcs/0000-ooxml-word-partition.md`). Off by default until the three
-# verifiers accept `ooxml-word`; they refuse it by name today. Uses the `xml-word` tokenizer.
+# `docs/rfcs/0000-ooxml-word-partition.md`). The three verifiers accept
+# `ooxml-word` against vectors from this producer
+# (`verifiers/test_vectors/ooxml_word_v4_vectors.json`). Off by default until the
+# Redact screen lists its words. Uses the `xml-word` tokenizer.
 ooxml-word-segmenter = [ "xml-segmenter" ]
 federation = [
   "dep:arti-client",
@@ -416,6 +418,11 @@ required-features = [ "textrun-segmenter" ]
 name = "gen_xml_word_vectors"
 path = "examples/gen_xml_word_vectors.rs"
 required-features = [ "xml-segmenter" ]
+
+[[example]]
+name = "gen_ooxml_word_vectors"
+path = "examples/gen_ooxml_word_vectors.rs"
+required-features = [ "ooxml-word-segmenter" ]
 
 # Profile settings for member crates must live in the workspace root Cargo.toml.
 # strip = true is set there via [profile.release.package.olympus-desktop].

@@ -229,7 +229,8 @@ pub fn fold_root(leaves: &[Hash32]) -> Result<Hash32, RedactionFoldError> {
 
 /// One row of the V4 signed segment table. `value_hex` is the segment's
 /// lower-hex leaf when `redacted`, and its lower-hex blinding when revealed.
-/// `label` is the UTF-8 part name for `ooxml-part` and empty otherwise.
+/// `label` is the UTF-8 part name for `ooxml-part` and the part leaves of
+/// `ooxml-word`, and empty otherwise.
 /// Callers pass rows in strictly ascending, unique `segment_id` order; the
 /// digest neither sorts nor deduplicates.
 #[derive(Debug, Clone, Copy)]

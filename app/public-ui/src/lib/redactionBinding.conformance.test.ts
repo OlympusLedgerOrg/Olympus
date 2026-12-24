@@ -18,6 +18,7 @@ import { describe, it, expect } from "vitest";
 // `vite/client` ambient module types (no node types in tsconfig.app.json).
 import formatsVectorsRaw from "../../../../verifiers/test_vectors/redaction_formats_v4_vectors.json?raw";
 import textrunVectorsRaw from "../../../../verifiers/test_vectors/redaction_textrun_v4_vectors.json?raw";
+import ooxmlWordVectorsRaw from "../../../../verifiers/test_vectors/ooxml_word_v4_vectors.json?raw";
 import xmlWordVectorsRaw from "../../../../verifiers/test_vectors/xml_word_v4_vectors.json?raw";
 import v4VectorsRaw from "../../../../verifiers/test_vectors/redaction_v4_vectors.json?raw";
 
@@ -404,13 +405,6 @@ describe("redactionBinding V4: structural and canonical-form rejects", () => {
     expect(() => v4FoldRoot([new Uint8Array(32)])).toThrow(/N out of/);
     expect(() => revealedContentBytes("unknown", new Uint8Array(), "")).toThrow(/unknown format/);
     expect(() =>
-      verifyV4(
-        { version: 4, format: "ooxml-word" } as RedactionBundle,
-        new Uint8Array(32),
-        "ooxml-word",
-      ),
-    ).toThrow("ooxml-word is not supported by this verifier");
-    expect(() =>
       revealedContentBytes("pdf-xref-stream", new TextEncoder().encode("obj only"), ""),
     ).toThrow(/framing not found/);
   });
@@ -566,6 +560,38 @@ describe("xml-word conformance", () => {
       /xml-word skeleton leaf marked redacted/,
     );
   });
+});
+
+/**
+ * `ooxml-word`, against signed bundles from the real producer
+ * (`src-tauri/examples/gen_ooxml_word_vectors.rs`). Each negative names the reason
+ * every verifier must give.
+ */
+describe("ooxml-word conformance", () => {
+  const od = JSON.parse(ooxmlWordVectorsRaw) as {
+    issuer_ed25519_pubkey_hex: string;
+    cases: Array<{ name: string; bundle: RedactionBundle }>;
+    negatives: Array<{ name: string; reason: string; bundle: RedactionBundle }>;
+  };
+  const vk = hexToBytes(od.issuer_ed25519_pubkey_hex);
+  const verifyOffice = (b: RedactionBundle) => verifyV4(b, vk, "ooxml-word");
+
+  it("carries both a document and a workbook", () => {
+    expect(od.cases.length).toBe(2);
+    expect(od.negatives.length).toBe(7);
+  });
+
+  for (const c of od.cases) {
+    it(`verifies the producer-signed bundle: ${c.name}`, () => {
+      expect(() => verifyOffice(c.bundle)).not.toThrow();
+    });
+  }
+
+  for (const n of od.negatives) {
+    it(`rejects ${n.name}`, () => {
+      expect(() => verifyOffice(n.bundle)).toThrow(n.reason);
+    });
+  }
 });
 
 describe("redactionBinding V4: shared encoder vectors and mixed versions", () => {

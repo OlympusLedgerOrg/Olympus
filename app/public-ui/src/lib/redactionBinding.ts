@@ -116,19 +116,18 @@ const FORMAT_TAGS = new Set([
   "ooxml-part",
   "pdf-textrun",
   "xml-word",
+  "ooxml-word",
 ]);
 // Recognised but refused, with the reason surfaced so a rejection is never
 // mistaken for an unknown/typo'd tag.
 //
-// `ooxml-word` (docs/rfcs/0000-ooxml-word-partition.md) has a producer behind a
-// non-default feature and no verifier arm yet, so it is refused *by name* rather
-// than falling through to "unknown format", which would be indistinguishable from
-// a typo. Mirrors REJECTED_FORMATS in verifiers/rust/src/redaction.rs and
-// verifiers/javascript/test_redaction.js — all three must agree, or the
-// implementations have drifted.
-const REJECTED_FORMATS = new Map<string, string>([
-  ["ooxml-word", "ooxml-word is not supported by this verifier"],
-]);
+// Empty: `pdf-textrun` (RFC-0001), `xml-word` (RFC-0002) and `ooxml-word` have
+// all been promoted. Kept because the mechanism is how a future format gets refused
+// *by name* rather than falling through to "unknown format", which would be
+// indistinguishable from a typo. Mirrors REJECTED_FORMATS in
+// verifiers/rust/src/redaction.rs and verifiers/javascript/test_redaction.js —
+// all three must agree, or the implementations have drifted.
+const REJECTED_FORMATS = new Map<string, string>();
 // pdf-xref-stream trim charset (ADR-0030 §3): SP, TAB, CR, LF, FF, NUL.
 const PDF_WS = new Set([0x20, 0x09, 0x0d, 0x0a, 0x0c, 0x00]);
 
@@ -189,6 +188,9 @@ function ascii(s: string): Uint8Array {
  *  `xml_word::REDACTED_XML_WORD`: eight bytes, no `<`, `&` or whitespace, so it
  *  stays exactly one word and leaks no length. */
 const REDACTED_XML_WORD_TOKEN = ascii("REDACTED");
+// The second ooxml-word token, for a word that has to stay a number. Both are
+// constants, so either destroys any word.
+const REDACTED_NUMBER_TOKEN = ascii("-9.99E+307");
 
 /**
  * Bytes as latin-1, one byte to one code unit.
@@ -304,6 +306,12 @@ export function revealedContentBytes(
     }
     return slice;
   }
+  if (format === "ooxml-word") {
+    // A word is its slice; a part is lp(name) and then its skeleton or payload.
+    if (kind === undefined) return slice;
+    if (!preimage) throw new Error("ooxml-word part leaf has no derived content");
+    return preimage;
+  }
   if (format === "pdf-object" || format === "text-line") {
     return slice; // plain slice (untrimmed; text keeps trailing \n)
   }
@@ -354,9 +362,10 @@ function lastIndexOfBytes(haystack: Uint8Array, needle: Uint8Array): number {
  *
  * The kind decides what the committed content is. `pdf-textrun` uses all three
  * values; `xml-word` reuses `container` for its one skeleton and carries the
- * recomputed preimage beside it. A kind is never taken from the bundle.
+ * recomputed preimage beside it. `ooxml-word` marks an XML part `container` and
+ * any other part `opaque-part`. A kind is never taken from the bundle.
  */
-type TextRunKind = "word-literal" | "word-hex" | "container";
+type TextRunKind = "word-literal" | "word-hex" | "container" | "opaque-part";
 
 export interface ArtifactSpan {
   segment_id: number;
@@ -714,7 +723,7 @@ function validateCanonicalOoxmlDirectory(
   }
 }
 
-function ooxmlArtifactSpans(artifact: Uint8Array, expectedN: number): ArtifactSpan[] {
+function ooxmlArtifactSpans(artifact: Uint8Array, expectedN: number, exact = true): ArtifactSpan[] {
   const local = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
   const central = new Uint8Array([0x50, 0x4b, 0x01, 0x02]);
   const eocd = new Uint8Array([0x50, 0x4b, 0x05, 0x06]);
@@ -791,7 +800,9 @@ function ooxmlArtifactSpans(artifact: Uint8Array, expectedN: number): ArtifactSp
     });
     i = dataEnd;
   }
-  if (spans.length !== expectedN) throw new Error("artifact segment count mismatch");
+  if (exact ? spans.length !== expectedN : spans.length < 2) {
+    throw new Error("artifact segment count mismatch");
+  }
   const labels = spans.map((s) => s.label as string);
   const sorted = labels.slice().sort(compareUtf8);
   if (labels.some((label, index) => label !== sorted[index])) {
@@ -1230,6 +1241,46 @@ function xmlWordSpans(artifact: Uint8Array): ArtifactSpan[] {
   return spans;
 }
 
+/** Whether an Office package part is tokenized and can never be hidden. */
+function isXmlPart(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower.endsWith(".xml") || lower.endsWith(".rels");
+}
+
+/** Re-derive every ooxml-word span from the artifact alone: the words of every
+ *  XML part, in part order, then one segment per part. */
+function ooxmlWordSpans(artifact: Uint8Array, expectedN: number): ArtifactSpan[] {
+  const parts = ooxmlArtifactSpans(artifact, expectedN, false);
+  const words: ArtifactSpan[] = [];
+  for (const part of parts) {
+    const base = part.artifact_offset;
+    const payload = artifact.slice(base, base + part.artifact_length);
+    const name = lp(ascii(part.label ?? ""));
+    if (!isXmlPart(part.label ?? "")) {
+      part.kind = "opaque-part";
+      part.preimage = concatBytes(name, payload);
+      continue;
+    }
+    const ranges = xmlWordRanges(payload);
+    if (!ranges) throw new Error("xml-word: not valid UTF-8 or unterminated markup");
+    if (words.length + ranges.length > expectedN) {
+      throw new Error("artifact segment count mismatch");
+    }
+    for (const [s, e] of ranges) {
+      words.push({ segment_id: 0, artifact_offset: base + s, artifact_length: e - s });
+    }
+    part.kind = "container";
+    part.preimage = concatBytes(name, xmlSkeletonPreimage(payload, ranges));
+  }
+  if (words.length === 0) throw new Error("ooxml-word: artifact has no words");
+  const spans = [...words, ...parts];
+  if (spans.length !== expectedN) throw new Error("artifact segment count mismatch");
+  spans.forEach((span, i) => {
+    span.segment_id = i;
+  });
+  return spans;
+}
+
 export function artifactSpans(
   format: string,
   artifact: Uint8Array,
@@ -1245,6 +1296,7 @@ export function artifactSpans(
     if (spans.length !== segments.length) throw new Error("artifact segment count mismatch");
     return spans;
   }
+  if (format === "ooxml-word") return ooxmlWordSpans(artifact, segments.length);
   if (format === "xml-word") {
     const spans = xmlWordSpans(artifact);
     if (spans.length !== segments.length) throw new Error("artifact segment count mismatch");
@@ -1266,6 +1318,18 @@ function validateRedactedBytes(
     if (kind === "container") throw new Error("xml-word skeleton leaf marked redacted");
     if (!bytesEqual(slice, REDACTED_XML_WORD_TOKEN)) {
       throw new Error("redacted xml word bytes not destroyed");
+    }
+    return;
+  }
+  if (format === "ooxml-word") {
+    if (kind === "container") throw new Error("structural ooxml part was redacted");
+    if (kind === "opaque-part") {
+      if (slice.length !== 0) throw new Error("redacted ooxml bytes not destroyed");
+    } else if (
+      !bytesEqual(slice, REDACTED_XML_WORD_TOKEN) &&
+      !bytesEqual(slice, REDACTED_NUMBER_TOKEN)
+    ) {
+      throw new Error("redacted ooxml word bytes not destroyed");
     }
     return;
   }
@@ -1301,8 +1365,7 @@ function validateRedactedBytes(
     return;
   }
   if (format === "ooxml-part") {
-    const lower = label.toLowerCase();
-    if (lower.endsWith(".xml") || lower.endsWith(".rels")) {
+    if (isXmlPart(label)) {
       throw new Error("structural ooxml part was redacted");
     }
     if (slice.length !== 0) throw new Error("redacted ooxml bytes not destroyed");
@@ -1544,7 +1607,8 @@ function verifyBundleAs(
   }
 
   const ooxml = format === "ooxml-part";
-  const denseWords = format === "xml-word";
+  const denseWords = format === "xml-word" || format === "ooxml-word";
+  const labelled = ooxml || format === "ooxml-word";
   let prev: number | null = null;
   for (let i = 0; i < segs.length; i++) {
     const s = segs[i];
@@ -1569,7 +1633,7 @@ function verifyBundleAs(
       throw new Error("ooxml-part requires dense 0..N-1 ids + label at " + i);
     }
     if (denseWords && s.segment_id !== i) {
-      throw new Error("xml-word requires dense 0..N-1 ids at " + i);
+      throw new Error("word format requires dense 0..N-1 ids at " + i);
     }
     // optional-field correctness + canonical-form rejects
     if (s.redacted) {
@@ -1621,7 +1685,7 @@ function verifyBundleAs(
       ) {
         throw new Error("bundle offset/length != artifact-derived span");
       }
-      if (format === "ooxml-part" && (s.label ?? "") !== (span.label ?? "")) {
+      if (labelled && (s.label ?? "") !== (span.label ?? "")) {
         throw new Error("bundle label != artifact-derived label");
       }
       const off = span.artifact_offset;

@@ -195,9 +195,10 @@ not their JSON rendering:
     base-10 ASCII; reject non-canonical or value `∉ [0, l)` (the BJJ subgroup
     order).
   - **`format`** → `lp(...)` over the ASCII tag (`pdf-object` | `pdf-xref-stream` |
-    `text-line` | `ooxml-part` | `pdf-textrun` | `xml-word`).
+    `text-line` | `ooxml-part` | `pdf-textrun` | `xml-word` | `ooxml-word`).
   - **`label`** → `lp(...)` over the UTF-8 bytes; an absent label is `lp(empty) =
-    u32_be(0)`. Present only for `ooxml-part`.
+    u32_be(0)`. Present only for `ooxml-part` and for the part leaves of
+    `ooxml-word`.
   - **`u8(redacted)`** → exactly `0x01` (redacted) or `0x00` (revealed); any other
     byte is rejected before hashing.
   - **`table_hash`** → the raw 32 BLAKE3 bytes, appended **un-length-prefixed** as
@@ -501,7 +502,9 @@ build. Do all of the following in **one** commit:
 With the cap raised to `MAX_REDACTION_SEGMENTS` (65,536 — far above what real
 documents need), ADR-0029's `pdf-textrun` segmenter can commit one leaf per text
 run with no grouping hack — the only reason the old 1024 cap mattered. RFC-0002's
-`xml-word` format (one leaf per word plus one skeleton) rides the same bound.
+`xml-word` format (one leaf per word plus one skeleton) rides the same bound, and so
+does `ooxml-word` (one leaf per word plus one per Office package part), specified in
+[its RFC](../rfcs/0000-ooxml-word-partition.md).
 
 ## What is lost vs. the SNARK (accepted)
 
