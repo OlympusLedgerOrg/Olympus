@@ -194,9 +194,11 @@ function ascii(s: string): Uint8Array {
  *  `xml_word::REDACTED_XML_WORD`: eight bytes, no `<`, `&` or whitespace, so it
  *  stays exactly one word and leaks no length. */
 const REDACTED_XML_WORD_TOKEN = ascii("REDACTED");
-// The second ooxml-word token, for a word that has to stay a number. Both are
-// constants, so either destroys any word.
+// The second ooxml-word token, for a word that has to stay a number. Every token
+// is a constant, so any destroys any word.
 const REDACTED_NUMBER_TOKEN = ascii("-9.99E+307");
+// The third, for a stored character count, which has to stay a whole number.
+const REDACTED_COUNT_TOKEN = ascii("-1");
 
 /**
  * Bytes as latin-1, one byte to one code unit.
@@ -1333,7 +1335,8 @@ function validateRedactedBytes(
       if (slice.length !== 0) throw new Error("redacted ooxml bytes not destroyed");
     } else if (
       !bytesEqual(slice, REDACTED_XML_WORD_TOKEN) &&
-      !bytesEqual(slice, REDACTED_NUMBER_TOKEN)
+      !bytesEqual(slice, REDACTED_NUMBER_TOKEN) &&
+      !bytesEqual(slice, REDACTED_COUNT_TOKEN)
     ) {
       throw new Error("redacted ooxml word bytes not destroyed");
     }

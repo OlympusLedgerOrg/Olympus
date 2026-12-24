@@ -206,13 +206,17 @@ export function CommittedUnitSelect(props: Props) {
   const page = Math.min(requestedPage, pageCount - 1);
   const selected = new Set(selectedIds);
   const isSelected = (u: Unit) => u.ids.every((id) => selected.has(id));
-  /** Toggle rows that share one state. Hiding a word also hides the file's stored
-   *  preview picture, which can show it and which the server cannot search. */
+  /** Toggle rows that share one state. Hiding a word also hides what the server would
+   *  refuse to leave: the file's stored preview picture, which can show the word, and
+   *  its stored character counts, which give the hidden length away. */
   function toggle(rows: Unit[]) {
     const ids = new Set(rows.flatMap((u) => u.ids));
     if (rows.some((u) => u.isWord && !isSelected(u))) {
       for (const u of units) {
-        if (!u.isWord && /thumbnail/i.test(u.label) && !isSelected(u)) ids.add(u.id);
+        const goesWithWords = u.isWord
+          ? u.text?.endsWith("(character count)")
+          : /thumbnail/i.test(u.label);
+        if (goesWithWords && !isSelected(u)) ids.add(u.id);
       }
     }
     if (ids.size > 0) onToggleIds([...ids]);

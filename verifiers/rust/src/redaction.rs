@@ -113,8 +113,11 @@ const REDACTED_WORD_TOKEN: &[u8] = b"REDACTED";
 /// whitespace, so it stays exactly one word and leaks no length.
 const REDACTED_XML_WORD_TOKEN: &[u8] = b"REDACTED";
 /// The second `ooxml-word` token, for a word that has to stay a number. Must equal
-/// `ooxml_word::REDACTED_NUMBER`. Both are constants, so either destroys any word.
+/// `ooxml_word::REDACTED_NUMBER`. Every token is a constant, so any destroys any word.
 const REDACTED_NUMBER_TOKEN: &[u8] = b"-9.99E+307";
+/// The third `ooxml-word` token, for a stored character count, which has to stay a
+/// whole number. Must equal `ooxml_word::REDACTED_COUNT`.
+const REDACTED_COUNT_TOKEN: &[u8] = b"-1";
 const REDACTION_TEXT_TOKEN: &[u8] = b"[REDACTED]\n";
 /// pdf-xref-stream trim charset (ADR-0030 §3): SP, TAB, CR, LF, FF, NUL. Includes
 /// NUL (0x00) and FF (0x0c), which Rust `is_ascii_whitespace` EXCLUDES — hardcode.
@@ -1615,7 +1618,13 @@ fn validate_redacted_bytes(
                 }
             }
             None => {
-                if slice == REDACTED_XML_WORD_TOKEN || slice == REDACTED_NUMBER_TOKEN {
+                if [
+                    REDACTED_XML_WORD_TOKEN,
+                    REDACTED_NUMBER_TOKEN,
+                    REDACTED_COUNT_TOKEN,
+                ]
+                .contains(&slice)
+                {
                     Ok(())
                 } else {
                     Err(RejectReason("redacted ooxml word bytes not destroyed"))
@@ -2983,7 +2992,7 @@ mod tests {
         let d = ooxml_word_v4_vectors();
         let c = ctx(&d);
         let (cases, negatives) = (&d["cases"], &d["negatives"]);
-        assert_eq!(cases.as_array().unwrap().len(), 2);
+        assert_eq!(cases.as_array().unwrap().len(), 3);
         assert_eq!(negatives.as_array().unwrap().len(), 7);
         for case in cases.as_array().unwrap() {
             let bundle = parse_bundle(&case["bundle"]);

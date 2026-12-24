@@ -111,6 +111,21 @@ describe("committed selection units", () => {
     expect(onToggleIds).toHaveBeenCalledExactlyOnceWith([1, 2, 4]);
   });
 
+  it("hides the stored character counts together with an Office word", () => {
+    const count = { kind: "word", redactable: true, shown: false };
+    const location = "Document properties (character count)";
+    const onToggleIds = setup("ooxml-word", {
+      segments: [
+        { ...count, segmentId: 0, text: "11", location },
+        { ...count, segmentId: 1, text: "13", location },
+        { segmentId: 2, kind: "word", text: "Smith", redactable: true, location: "Document" },
+        { segmentId: 3, kind: "word", text: "now", redactable: true, location: "Document" },
+      ] as RedactionSegmentDescription[],
+    });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Hide Smith" }));
+    expect(onToggleIds).toHaveBeenCalledExactlyOnceWith([2, 0, 1]);
+  });
+
   it("never offers XML skeleton or OOXML structural parts for drawing", () => {
     setup("ooxml-part");
     const structural = screen.getByRole("checkbox", { name: "Hide word/document.XML" });
