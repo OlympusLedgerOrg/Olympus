@@ -354,6 +354,97 @@ async fn stage_redaction_requires_listed_page_and_manifest_version() {
     }
 }
 
+// ── Office words (`ooxml-word`) ───────────────────────────────────────────────
+
+/// An Office upload commits words without asking for a granularity, `describe`
+/// lists them, and hiding one is refused while its copy in the document
+/// properties stays readable.
+#[cfg(feature = "ooxml-word-segmenter")]
+#[tokio::test]
+async fn an_office_word_is_committed_listed_and_hidden() {
+    let h = common::boot().await;
+    let parts = [
+        ("[Content_Types].xml", "<Types/>"),
+        (
+            "_rels/.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        ),
+        (
+            "docProps/core.xml",
+            "<x><dc:creator>Smith</dc:creator></x>",
+        ),
+        (
+            "word/document.xml",
+            "<w:document><w:p><w:r><w:t>Pay Smith now</w:t></w:r></w:p></w:document>",
+        ),
+    ]
+    .map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()));
+    let docx = olympus_crypto::container::ooxml::write_canonical_stored_zip(&parts).unwrap();
+    let original_base64 = STANDARD.encode(&docx);
+
+    let response = h
+        .client
+        .post(common::url(h, "/ingest/files"))
+        .header("x-api-key", &h.api_key)
+        .multipart(Form::new().part("file", Part::bytes(docx).file_name("pay.docx")))
+        .send()
+        .await
+        .expect("POST /ingest/files");
+    assert_eq!(response.status(), 201);
+    let ingested: Value = response.json().await.unwrap();
+    assert_eq!(ingested["redaction_format"], "ooxml-word");
+
+    let described = common::post_json_with_key(
+        &h.client,
+        &common::url(h, "/redaction/describe"),
+        &h.api_key,
+        &json!({
+            "content_hash": ingested["content_hash"],
+            "original_base64": original_base64,
+        }),
+    )
+    .await;
+    assert_eq!(described.status(), 200);
+    let described: Value = described.json().await.unwrap();
+    let smiths: Vec<&Value> = described["segments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|segment| segment["text"] == "Smith")
+        .collect();
+    assert_eq!(smiths.len(), 2);
+    let on_page = smiths.iter().find(|s| s["shown"] == true).unwrap();
+    let both: Vec<&Value> = smiths.iter().map(|s| &s["segmentId"]).collect();
+
+    let redact = async |ids: Value| {
+        common::post_json_with_key(
+            &h.client,
+            &common::url(h, "/redaction/redact"),
+            &h.api_key,
+            &json!({
+                "original_base64": original_base64,
+                "redacted_obj_ids": ids,
+                "recipient_id": "1",
+            }),
+        )
+        .await
+    };
+    let refused = redact(json!([on_page["segmentId"]])).await;
+    assert_eq!(refused.status(), 422);
+    let refused = refused.text().await.unwrap();
+    assert!(refused.contains("docProps/core.xml"), "{refused}");
+
+    let issued = redact(json!(both)).await;
+    assert_eq!(issued.status(), 200);
+    let issued: Value = issued.json().await.unwrap();
+    let artifact = STANDARD
+        .decode(issued["redactedBase64"].as_str().unwrap())
+        .unwrap();
+    let artifact = String::from_utf8_lossy(&artifact);
+    assert!(artifact.contains("<w:t>Pay REDACTED now</w:t>"));
+    assert!(!artifact.contains("Smith"));
+}
+
 // ── POST /redaction/page-words — ADR-0029 B-3 ────────────────────────────────
 //
 // The endpoint exists so a click in the preview toggles a *committed* word id:

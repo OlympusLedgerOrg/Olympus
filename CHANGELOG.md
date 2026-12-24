@@ -6,6 +6,16 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Added
 
+- **Hide words in Word, Excel and PowerPoint files (`ooxml-word`).** Office
+  uploads now commit one leaf per word plus one per package part, so words, cell
+  values and pictures can be hidden one by one
+  ([RFC draft](docs/rfcs/0000-ooxml-word-partition.md)). Hidden text reads
+  `REDACTED`, and a hidden number `-9.99E+307`. The producer refuses while a
+  hidden word is still readable elsewhere in the file. A file it cannot cut into
+  words still commits as `ooxml-part`, and existing records are unchanged. The
+  Rust, JavaScript and in-app verifiers read the new shared
+  `verifiers/test_vectors/ooxml_word_v4_vectors.json`; older verifiers refuse the
+  format.
 - **SLH-DSA-only signature envelope suite (ADR-0048 step 5).** The
   ADR-0035 envelope v3 gains `slh-dsa-sha2-256s`: one hedged
   SLH-DSA-SHA2-256s leg over the v3 message, signed with

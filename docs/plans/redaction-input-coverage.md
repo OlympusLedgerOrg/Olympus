@@ -12,8 +12,8 @@ the insert-only ledger, or cross-language verifier parity.
 
 Checked against `6f122ba8`, with PR #2174 open (not merged).
 
-- Six commitment formats exist: `pdf-object`, `pdf-xref-stream`, `pdf-textrun`,
-  `text-line`, `ooxml-part`, `xml-word`.
+- Seven commitment formats exist: `pdf-object`, `pdf-xref-stream`, `pdf-textrun`,
+  `text-line`, `ooxml-part`, `xml-word`, `ooxml-word` (added 2026-12-24).
 - Word granularity is opt-in. The default is whole-object redaction for PDFs;
   non-PDF formats use their natural unit. The choice is fixed at first ingest.
 - A rendered-page drag-box exists for whole PDF objects, one page at a time
@@ -27,7 +27,9 @@ Checked against `6f122ba8`, with PR #2174 open (not merged).
 - Encrypted PDFs and hybrid PDFs (classic table plus `/XRefStm`) are rejected
   and fall back to a whole-file fingerprint.
 - Every OOXML `.xml` and `.rels` part is protected from whole-part redaction.
-  Only non-XML parts (images, media, embedded binaries) can be emptied.
+  Only non-XML parts (images, media, embedded binaries) can be emptied. The words
+  inside XML parts are separate segments in `ooxml-word`, which new Office uploads
+  commit as.
 - Content-stream word extraction accepts no filter or a single Flate filter.
   Other filters and filter chains are skipped; the object leaves still cover
   the bytes.
@@ -38,8 +40,8 @@ Checked against `6f122ba8`, with PR #2174 open (not merged).
   word text can be missing from the list.
 - `MAX_REDACTION_SEGMENTS` is `2^16` in the producer, both offline verifiers and
   the frontend. A PDF past it falls back to the PDF object scheme. XML falls
-  back to `text-line`; text groups lines into blocks. OOXML has its own
-  `u16::MAX` part cap.
+  back to `text-line`; text groups lines into blocks. Office files fall back
+  from `ooxml-word` to `ooxml-part`, which has its own `u16::MAX` part cap.
 - A `(shard_id, content_hash)` record is first-write-wins. The ledger is
   insert-only, so an existing record cannot be re-cut at a finer granularity.
 
@@ -67,7 +69,7 @@ Checked against `6f122ba8`, with PR #2174 open (not merged).
 | OCR for scanned PDFs | No OCR. A scanned PDF is redactable only as whole objects. | **Do not add as word redaction.** OCR text is not in the PDF bytes, so it cannot be a hiding leaf of that document's commitment. | If needed, OCR outside Olympus and ingest the searchable PDF. A future OCR *derivative* needs its own record, format tag and parser/model provenance, plus an ADR. |
 | Encrypted PDFs | `/Encrypt` is rejected by both PDF readers. | **Do not add without an ADR.** The commitment is over the ciphertext; hiding plaintext words means decrypting, changing the artifact and changing record identity. Password handling is a new secret surface. | Keep the fail-closed path. Offer "decrypt outside Olympus, then ingest" as the workflow. |
 | Hybrid PDFs | The classic reader rejects `/XRefStm`; the modern reader requires `startxref` to point at an `/XRef` stream. Both fail, then chunk fallback. | **Add.** This is a parser gap, not a crypto change. The object set must match the modern reader. | One PR: read the classic trailer, follow `/XRefStm`, merge the two entry views without letting a stale entry shadow a newer one, and keep ObjStm/XRef containers excluded. Test against a real hybrid fixture. Size M. |
-| DOCX/XLSX/PPTX text | Text parts are protected because emptying an XML part breaks the package. Only non-XML parts can be redacted. | **Add later as a new format** (`ooxml-word` or similar). Reuse the RFC-0002 pattern: words plus a skeleton over the markup, then rewrite valid XML inside the ZIP. | RFC + producer + both verifier arms + vectors. Do this once PR #2174 has merged. Size L. Until then, name the limitation in the UI instead of letting a user select a protected part and fail at commit. |
+| DOCX/XLSX/PPTX text | Words can be hidden through `ooxml-word`. A file the word format cannot take falls back to whole parts. | **Added** ([RFC](../rfcs/0000-ooxml-word-partition.md)). | Check redacted files in Microsoft Office: they have been opened in LibreOffice only. |
 | Non-ASCII text and CMaps | Font `ToUnicode` tables are read only by the copy check, not for the word list or word cutting. Hex operands are coarse. | **Split into two stages.** (a) Display-only `ToUnicode` decoding for the word list: no leaf change. (b) CMap-aware word splitting: a new format version, because it changes the leaf set. | Stage (a): decode only for `text` in `describe`; roots stay byte-identical. Stage (b) needs an RFC and verifier parity. Size M then L. |
 | Multi-filter streams | Only no filter or a single Flate filter is decoded for words. | **Add.** Producer-only: decode the supported filters, then re-emit the content uncompressed. The verifier already sees the canonical uncompressed artifact, so no verifier change. | One PR: `ASCIIHexDecode`, `ASCII85Decode`, `RunLengthDecode`, and Flate, including chains, under the existing cumulative inflate budget. Reject unknown filters. Size M. |
 | Word drag-box UI | Engine is on `main` (PR #2140), with `TJ` grouping (PR #2171). PR #2174, still open, narrows each box to one segment id. | **Addressed. Do not build a second engine.** | Review rotation coverage in the merged engine and finish PR #2174. |
@@ -86,7 +88,7 @@ PR #2174 (one segment id per box) is open and independent; land it first.
 3. Annotation appearance convenience (small UX fix; guard stays).
 4. Display-only `ToUnicode` word text (no leaf change).
 5. Rotated-text coverage in the merged word-box engine, if the review finds a gap.
-6. `ooxml-word` format (RFC, producer, verifiers, vectors).
+6. `ooxml-word` format (RFC, producer, verifiers, vectors). Done.
 7. Width-preserving `pdf-textrun2` (RFC-0000 first).
 8. Cap change or parent-linked derivative record (ADR).
 
