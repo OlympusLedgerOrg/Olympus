@@ -263,8 +263,8 @@ async fn upgrade_pending_receipts(pool: &PgPool, http: &reqwest::Client) -> Resu
     Ok(())
 }
 
-/// Stage 2: re-parse each upgraded receipt's embedded Bitcoin attestation and,
-/// when it matches an operator-pinned header, append verified evidence.
+/// Stage 2: re-parse each upgraded receipt's embedded Bitcoin attestations and,
+/// when one matches an operator-pinned header, append verified evidence.
 ///
 /// The stored blob is re-parsed rather than trusting the metadata summary
 /// written at upgrade time, so what gets attested is exactly the receipt a
@@ -311,44 +311,36 @@ async fn verify_upgraded_receipts(
                 continue;
             }
         };
-        let claim =
-            match super::ots_tree::require_bitcoin_after(&row.receipt_blob, &original, &original) {
-                Ok(claim) => claim,
-                Err(e) => {
-                    let reason = format!("re-parse embedded Bitcoin attestation: {e}");
-                    tracing::warn!("ots evidence cron: {reason} for {}", row.id);
-                    if let Err(retry_error) = schedule_retry(pool, &row, &reason).await {
-                        tracing::warn!("ots evidence cron: {retry_error}");
-                    }
-                    errored += 1;
-                    continue;
+        let claims = match super::ots_tree::bitcoin_attestations(&row.receipt_blob, &original) {
+            Ok(claims) => claims,
+            Err(e) => {
+                let reason = format!("re-parse embedded Bitcoin attestation: {e}");
+                tracing::warn!("ots evidence cron: {reason} for {}", row.id);
+                if let Err(retry_error) = schedule_retry(pool, &row, &reason).await {
+                    tracing::warn!("ots evidence cron: {retry_error}");
                 }
-            };
-        let header_verification =
-            match trusted_headers.verify_attestation(claim.block_height, &claim.merkle_root) {
-                Ok(verification) => verification,
-                Err(e) => {
-                    // Usually not a fault: the pinned manifest simply may not
-                    // reach this height yet. The upgraded proof is already
-                    // durable and calendar-independent, so the row just waits
-                    // for a newer manifest instead of being discarded.
-                    let reason = format!("trusted Bitcoin header verification: {e}");
-                    tracing::debug!("ots evidence cron: {reason} for {}", row.id);
-                    if let Err(retry_error) = schedule_retry(pool, &row, &reason).await {
-                        tracing::warn!("ots evidence cron: {retry_error}");
-                    }
-                    awaiting += 1;
-                    continue;
+                errored += 1;
+                continue;
+            }
+        };
+        let header_verification = match trusted_headers.verify_any(&claims) {
+            Ok(verification) => verification,
+            Err(e) => {
+                // Usually not a fault: the pinned manifest simply may not
+                // reach this height yet. The upgraded proof is already
+                // durable and calendar-independent, so the row just waits
+                // for a newer manifest instead of being discarded.
+                let reason = format!("trusted Bitcoin header verification: {e}");
+                tracing::debug!("ots evidence cron: {reason} for {}", row.id);
+                if let Err(retry_error) = schedule_retry(pool, &row, &reason).await {
+                    tracing::warn!("ots evidence cron: {retry_error}");
                 }
-            };
-        match store::append_verified_evidence(
-            pool,
-            row.id,
-            row.lease_token,
-            claim.block_height,
-            &header_verification,
-        )
-        .await
+                awaiting += 1;
+                continue;
+            }
+        };
+        match store::append_verified_evidence(pool, row.id, row.lease_token, &header_verification)
+            .await
         {
             Ok(()) => verified += 1,
             Err(e) => {
