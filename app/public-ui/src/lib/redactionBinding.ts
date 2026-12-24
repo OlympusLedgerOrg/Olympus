@@ -168,12 +168,16 @@ export function lp(buf: Uint8Array): Uint8Array {
 }
 
 function concatBytes(...parts: Uint8Array[]): Uint8Array {
-  return concatAll(parts);
+  return concatByteList(parts);
 }
 
-/** For lists that grow with the artifact: spreading one into `concatBytes` can
- *  exceed the engine's argument limit and reject a valid bundle. */
-function concatAll(parts: readonly Uint8Array[]): Uint8Array {
+/**
+ * Joins a list of any length. Callers whose part count grows with the input
+ * (one entry per segment, word or xref row) use this, never `concatBytes(...)`:
+ * spreading ~150,000 arguments overflows the call stack, which an Office file
+ * of 25,000 words reaches in `tableHash`.
+ */
+function concatByteList(parts: readonly Uint8Array[]): Uint8Array {
   const n = parts.reduce((s, p) => s + p.length, 0);
   const out = new Uint8Array(n);
   let off = 0;
@@ -529,7 +533,7 @@ function validateCanonicalPdfContainer(
     }
     i = j + 1;
   }
-  const expectedXref = concatAll(chunks);
+  const expectedXref = concatByteList(chunks);
   if (!bytesAt(artifact, xrefOff, expectedXref)) throw new Error("non-canonical pdf container");
 
   let tail = xrefOff + expectedXref.length;
@@ -1003,7 +1007,7 @@ function trSkeletonPreimage(body: Uint8Array, elided: [number, number][]): Uint8
     cur = e;
   }
   push(body.slice(cur));
-  return concatAll(parts);
+  return concatByteList(parts);
 }
 
 /** Strip `N G obj … endobj` framing to the trimmed logical body, as `[lo, hi)`. */
@@ -1221,7 +1225,7 @@ function xmlSkeletonPreimage(b: Uint8Array, words: Array<[number, number]>): Uin
     pos = e;
   }
   parts.push(lp(b.slice(pos)));
-  return concatAll(parts);
+  return concatByteList(parts);
 }
 
 /** Re-derive every xml-word span from the artifact alone: words 0..W-1, then
@@ -1401,7 +1405,7 @@ export function tableHash(segments: RedactionSegment[]): Uint8Array {
     const valueText = s.redacted ? (s.leaf_hex ?? "") : (s.blinding_hex ?? "");
     parts.push(lp(ascii(valueText)));
   }
-  return blake3(concatAll(parts));
+  return blake3(concatByteList(parts));
 }
 
 export function signingPayload(

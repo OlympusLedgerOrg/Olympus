@@ -632,33 +632,6 @@ describe("redactionBinding V4: shared encoder vectors and mixed versions", () =>
     }
   });
 
-  it("hashes the table of a large Office bundle", () => {
-    // 25,000 words and four parts: about 150,000 table fields, more than an
-    // engine accepts as arguments to one call.
-    const segs: RedactionSegment[] = Array.from({ length: 25_004 }, (_, i) => ({
-      segment_id: i,
-      redacted: false,
-      artifact_offset: i,
-      artifact_length: 1,
-      label: "",
-      blinding_hex: "00".repeat(32),
-    }));
-    const field = 4 + 1 + 8 + 8 + 4 + 4 + 64;
-    const tag = new TextEncoder().encode(DOMAIN_TAGS_V4.table);
-    const expected = new Uint8Array(tag.length + field * segs.length);
-    expected.set(tag);
-    const view = new DataView(expected.buffer);
-    segs.forEach((_, i) => {
-      const at = tag.length + field * i;
-      view.setUint32(at, i);
-      view.setBigUint64(at + 5, BigInt(i));
-      view.setBigUint64(at + 13, 1n);
-      view.setUint32(at + 25, 64);
-      expected.fill(0x30, at + 29, at + field);
-    });
-    expect(bytesToHex(tableHash(segs))).toBe(bytesToHex(blake3(expected)));
-  });
-
   it("reproduces the shared V4 table hash, payload and nullifier", () => {
     for (const vb of v4d.bundles) {
       const segs: RedactionSegment[] = vb.segments.map((r) => ({
@@ -779,5 +752,41 @@ describe("redactionBinding V4: shared encoder vectors and mixed versions", () =>
       b.version = 3;
       expect(() => verifyV4(b, vk, b.format)).toThrow(/bundle version mismatch/);
     });
+  });
+});
+
+describe("redactionBinding V4: table hash of a large Office bundle", () => {
+  // A 25,000-word document with four package parts: 25,004 segments, six
+  // table entries each. Spreading ~150,000 entries into one call overflows
+  // the stack, which the verifier would report as a failed verification.
+  it("hashes 25,004 segments to the same digest as hashing each field in turn", () => {
+    const enc = new TextEncoder();
+    const lpBytes = (b: Uint8Array) => [u32be(b.length), b];
+    const segments: RedactionSegment[] = [];
+    for (let i = 0; i < 25_004; i++) {
+      const redacted = i % 7 === 0;
+      const hex = (i % 256).toString(16).padStart(2, "0").repeat(32);
+      segments.push({
+        segment_id: i,
+        redacted,
+        artifact_offset: i * 6,
+        artifact_length: 5,
+        label: i < 4 ? `word/part${i}.xml` : "w",
+        leaf_hex: redacted ? hex : undefined,
+        blinding_hex: redacted ? undefined : hex,
+      } as RedactionSegment);
+    }
+    const ref = blake3.create();
+    ref.update(enc.encode(DOMAIN_TAGS_V4.table));
+    for (const s of segments) {
+      ref.update(u32be(s.segment_id));
+      ref.update(new Uint8Array([s.redacted ? 1 : 0]));
+      ref.update(u64be(s.artifact_offset));
+      ref.update(u64be(s.artifact_length));
+      for (const b of lpBytes(enc.encode(s.label ?? ""))) ref.update(b);
+      const value = s.redacted ? s.leaf_hex : s.blinding_hex;
+      for (const b of lpBytes(enc.encode(value ?? ""))) ref.update(b);
+    }
+    expect(bytesToHex(tableHash(segments))).toBe(bytesToHex(ref.digest()));
   });
 });
