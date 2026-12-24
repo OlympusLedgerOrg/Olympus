@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   apiFetch,
-  getDataset,
   getPublicStats,
   getRecordProof,
   getRedactionManifest,
@@ -10,7 +9,6 @@ import {
   describesWords,
   supportsDescribe,
   supportsRender,
-  verifyDataset,
   verifyHash,
   verifyProofBundle,
 } from "./api";
@@ -122,18 +120,6 @@ describe("simple GET wrappers", () => {
     vi.mocked(fetch).mockResolvedValue(jsonResponse({ proof_id: "p1" }));
     await getRecordProof("p1");
     expect(String(vi.mocked(fetch).mock.calls[0][0])).toMatch(/\/ingest\/records\/p1$/);
-  });
-
-  it("getDataset hits /datasets/{id}", async () => {
-    vi.mocked(fetch).mockResolvedValue(jsonResponse({ dataset_id: "d1" }));
-    await getDataset("d1");
-    expect(String(vi.mocked(fetch).mock.calls[0][0])).toMatch(/\/datasets\/d1$/);
-  });
-
-  it("verifyDataset hits /datasets/{id}/verify", async () => {
-    vi.mocked(fetch).mockResolvedValue(jsonResponse({ verified: true }));
-    await verifyDataset("d1");
-    expect(String(vi.mocked(fetch).mock.calls[0][0])).toMatch(/\/datasets\/d1\/verify$/);
   });
 
   it("getPublicStats hits /v1/public/stats with cache:'no-store'", async () => {

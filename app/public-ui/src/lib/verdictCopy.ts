@@ -7,9 +7,9 @@
  * a result that names none is UNANCHORED.
  */
 import { parseUtc } from "./nodeConsole";
-import type { DatasetVerificationResponse, VerdictState } from "./types";
+import type { VerdictState } from "./types";
 
-export type VerdictWord = "VALID" | "UNANCHORED" | "INVALID" | "NOT FOUND" | "NOT CHECKED";
+export type VerdictWord = "VALID" | "UNANCHORED" | "INVALID" | "NOT FOUND";
 
 export interface VerdictCopy {
   word: VerdictWord;
@@ -98,36 +98,5 @@ export function describeVerdict(
     headline: `This ${subject} is not in this ledger`,
     meaning:
       "No record here has this exact hash. That does not show the file was changed: it may never have been committed, or may be in another ledger. A redacted copy has a different hash from its original: if the proof is not inside it, check it with its bundle under Audit a redaction.",
-  };
-}
-
-/**
- * A dataset answer never names a ledger checkpoint, so passing every check is
- * still UNANCHORED. `null` is no answer, which is not a failure either.
- */
-export function describeDataset(answer: DatasetVerificationResponse | null): VerdictCopy {
-  if (!answer) {
-    return {
-      word: "NOT CHECKED",
-      basis: "the node gave no answer",
-      headline: "This dataset has not been checked",
-      meaning: "The node did not return a result, so nothing here says whether it is genuine.",
-    };
-  }
-  if (!answer.verified) {
-    return {
-      word: "INVALID",
-      basis: "failed the node's checks",
-      headline: "This dataset failed its check. Do not rely on it",
-      meaning:
-        "At least one check below failed. It does not show which copy is wrong, or that the files themselves changed.",
-    };
-  }
-  return {
-    word: "UNANCHORED",
-    basis: "no checkpoint named",
-    headline: "This dataset passed this node's checks",
-    meaning:
-      "The node did not name a signed ledger checkpoint that covers it, so there is nothing outside this node's answer to check it against.",
   };
 }

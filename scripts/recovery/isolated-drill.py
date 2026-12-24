@@ -151,6 +151,38 @@ def copy_cluster(src, dst):
     shutil.copy2(src / "olympus-pg.password", dst / "olympus-pg.password")
 
 
+def gpg(home, passphrase, *args):
+    """Run GnuPG with a passphrase; return whether it succeeded."""
+    home.mkdir(mode=0o700, exist_ok=True)
+    result = subprocess.run(
+        ["gpg", "--homedir", home, "--batch", "--quiet", "--no-symkey-cache",
+         "--pinentry-mode", "loopback", "--passphrase-fd", "0", *args],
+        input=passphrase + "\n", text=True, capture_output=True, timeout=60,
+    )
+    return result.returncode == 0
+
+
+def escrow_signer(key, sealed, passphrase, work):
+    """Encrypt the signer key, prove the copy opens only intact and with its
+    passphrase, then delete the original as a lost machine would."""
+    home = work / "gnupg"
+    if not gpg(home, passphrase, "--symmetric", "--cipher-algo", "AES256", "--output", sealed, key):
+        raise RuntimeError("Could not encrypt the signer key")
+    secret = key.read_bytes()
+    stored = sealed.read_bytes()
+    assert not any(secret[i:i + 32] in stored for i in range(0, len(secret), 32))
+
+    # GnuPG may leave output behind on failure, so the exit status decides.
+    scratch = work / "refused-signer"
+    assert not gpg(home, passphrase + "x", "--output", scratch, "--decrypt", sealed)
+    scratch.unlink(missing_ok=True)
+    damaged = work / "damaged.gpg"
+    damaged.write_bytes(stored[:-1] + bytes([stored[-1] ^ 1]))
+    assert not gpg(home, passphrase, "--output", scratch, "--decrypt", damaged)
+    scratch.unlink(missing_ok=True)
+    key.unlink()
+
+
 def main(work):
     global API
     os.umask(0o077)
@@ -170,8 +202,9 @@ def main(work):
     pins = json.dumps({key_id: pin})
     public_pin = work / "checkpoint-public-pin"
     public_pin.write_text(pin)
-    escrow_key = escrow / "checkpoint.key"
-    shutil.copy2(source_key, escrow_key)
+    source_digest = digest(source_key)
+    escrow_key = escrow / "checkpoint.key.gpg"
+    passphrase = secrets.token_urlsafe(32)
     retained_pin = escrow / "revocation-epoch.pin"
     first = work / "first.txt"
     first.write_text("Synthetic recovery drill: committed before backup.\n")
@@ -188,6 +221,10 @@ def main(work):
         assert c1["keyIdHex"] == key_id and c1["size"] == "1"
         print("Original authenticated ingest and independently pinned record proof passed.", flush=True)
 
+    escrow_signer(source_key, escrow_key, passphrase, work)
+    assert not source_key.exists()
+    print("Encrypted signer backup refused a wrong passphrase and a damaged file.", flush=True)
+
     # At rest, keep a distinct DB image and verify all byte hashes. The
     # separate signer escrow and retained freshness pin are not in this image.
     copy_cluster(source, backup)
@@ -196,8 +233,10 @@ def main(work):
     copy_cluster(backup, restored)
     assert manifest(restored) == expected
     restore_key = work / "restore-signer"
-    shutil.copy2(escrow_key, restore_key)
-    assert restore_key.stat().st_mode & 0o777 == 0o600 and digest(restore_key) == digest(source_key)
+    if not gpg(work / "gnupg", passphrase, "--output", restore_key, "--decrypt", escrow_key):
+        raise RuntimeError("Could not decrypt the signer backup")
+    assert restore_key.stat().st_mode & 0o777 == 0o600 and digest(restore_key) == source_digest
+    print("Signer restored from the encrypted backup alone.", flush=True)
     if retained_pin.exists():
         print("Independently retained revocation pin will be reused.", flush=True)
     else:
