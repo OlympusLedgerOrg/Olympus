@@ -229,7 +229,13 @@ html.skin-basic .home .proof-field {
   font-size: 0.86rem;
   cursor: pointer;
 }
-.home .proof-result-actions button {
+.home .proof-result-actions a {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  text-decoration: none;
+}
+.home .proof-result-actions :is(a, button) {
   background: var(--bg-2);
   font-size: 0.7rem;
 }
