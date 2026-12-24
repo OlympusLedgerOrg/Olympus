@@ -75,11 +75,25 @@ mod tests {
         assert_eq!(String::from_utf8(out).unwrap(), expected);
     }
 
+    /// Each refused input differs from the accepted one in a single element, so
+    /// the refusal can only come from that element.
     #[test]
     fn refuses_what_it_cannot_close() {
-        assert!(embed_in_pdf(b"PK\x03\x04startxref\n9\n%%EOF\n", b"{}").is_none());
-        assert!(embed_in_pdf(b"%PDF-1.7\nno cross-reference", b"{}").is_none());
-        assert!(embed_in_pdf(b"%PDF-1.7\nstartxref\n%%EOF\n", b"{}").is_none());
-        assert!(embed_in_pdf(b"%PDF-1.7\nstartxref\n9\n", b"{}").is_none());
+        let accepted = "%PDF-1.7\nstartxref\n9\n%%EOF\n";
+        assert!(embed_in_pdf(accepted.as_bytes(), b"{}").is_some());
+        for (element, replacement) in [
+            ("%PDF-", "PK-"),
+            ("startxref", "startref"),
+            ("9\n", ""),
+            ("9\n", "12345678901\n"),
+            ("%%EOF", ""),
+        ] {
+            let refused = accepted.replacen(element, replacement, 1);
+            assert_ne!(refused, accepted);
+            assert!(
+                embed_in_pdf(refused.as_bytes(), b"{}").is_none(),
+                "{element:?} -> {replacement:?}"
+            );
+        }
     }
 }

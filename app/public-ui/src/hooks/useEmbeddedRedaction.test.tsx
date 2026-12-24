@@ -71,7 +71,12 @@ describe("useEmbeddedRedaction", () => {
       status: "rejected",
       reason: "fold != original_root",
     });
-    expect(await settle(carrierFile({ version: 5 }))).toMatchObject({ status: "rejected" });
+    verify.mockClear();
+    expect(await settle(carrierFile({ version: 5 }))).toEqual({
+      status: "rejected",
+      reason: expect.stringMatching(/missing a valid 'format' tag/),
+    });
+    expect(verify).not.toHaveBeenCalled();
   });
 
   it("says unchecked, not rejected, when the node's keys cannot be read", async () => {
