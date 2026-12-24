@@ -1033,7 +1033,12 @@ impl Segmenter for PdfTextRunSegmenter {
             });
         }
         let letters =
-            letters::words_with_unshared_letters(&objs, &bodies, &redacted, &mut remaining);
+            letters::words_with_unshared_letters(&objs, &bodies, &redacted, &mut remaining)
+                .ok_or_else(|| {
+                    malformed(
+                        "its text is shown in too many fonts to check for letters left in them",
+                    )
+                })?;
         if let Some(&id) = letters.first() {
             return Err(SegmentError::RedactedLetterInFont {
                 id,

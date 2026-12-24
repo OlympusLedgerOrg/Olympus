@@ -47,6 +47,7 @@
 //! Coordinates are ADR-0037 normalized page space via [`PageFrame`]: origin at
 //! the bottom-left of the **displayed** page, `/Rotate` applied, clipped.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use serde::Serialize;
 
@@ -117,16 +118,23 @@ pub(crate) fn page_word_boxes(
 
 /// A parsed document, ready to place the words of any of its pages.
 pub(crate) struct PageWalk<'a> {
-    objs: &'a [ContentObj],
+    /// Zero-based page → its word-bearing content objects, each with the id of its
+    /// first word.
+    contents: BTreeMap<u32, Vec<(&'a ContentObj, u32)>>,
     dicts: BTreeMap<u32, &'a [u8]>,
-    /// Object id → 1-based page.
-    page_of: HashMap<u32, u32>,
     /// Zero-based page → its frame.
     frames: BTreeMap<u32, PageFrame>,
     /// 1-based page → its page object, whose `/Resources` name the fonts the
     /// content streams use.
     page_ids: BTreeMap<u32, u32>,
+    /// Pages mostly share their fonts, so each font and each `/Font` dictionary (by its
+    /// place in the document) is read once.
+    metrics: HashMap<u32, Option<Rc<FontMetrics>>>,
+    fonts: HashMap<*const u8, Rc<PageFonts>>,
 }
+
+/// The font resources visible to one page, keyed by resource name (`F1` …).
+type PageFonts = HashMap<Vec<u8>, Rc<FontMetrics>>;
 
 impl<'a> PageWalk<'a> {
     /// `objs` are the word-bearing content objects of `bodies`.
@@ -145,39 +153,73 @@ impl<'a> PageWalk<'a> {
                 }
             }
         }
+        // Word ids are positional: assign them in exactly the order
+        // `pdf_textrun::describe_segments` does (content object, then stream order),
+        // and count the objects no page shows too.
+        let mut contents: BTreeMap<u32, Vec<(&ContentObj, u32)>> = BTreeMap::new();
+        let mut next_id = 0u32;
+        for co in objs {
+            if let Some(page) = page_of.get(&co.obj_id).and_then(|p| p.checked_sub(1)) {
+                contents.entry(page).or_default().push((co, next_id));
+            }
+            next_id += co.words.len() as u32;
+        }
         Self {
-            objs,
+            contents,
             dicts,
-            page_of,
             frames,
             page_ids,
+            metrics: HashMap::new(),
+            fonts: HashMap::new(),
         }
+    }
+
+    fn page_fonts(&mut self, page_id: u32) -> Rc<PageFonts> {
+        let Some(font_dict) = page_font_dict(page_id, &self.dicts) else {
+            return Rc::default();
+        };
+        if let Some(fonts) = self.fonts.get(&font_dict.as_ptr()) {
+            return Rc::clone(fonts);
+        }
+        let mut out = PageFonts::new();
+        for (name, id) in name_refs(font_dict) {
+            let dicts = &self.dicts;
+            let metrics = self.metrics.entry(id).or_insert_with(|| {
+                dicts
+                    .get(&id)
+                    .and_then(|dict| font_metrics(dict, dicts))
+                    .map(Rc::new)
+            });
+            if let Some(metrics) = metrics {
+                out.insert(name, Rc::clone(metrics));
+            }
+        }
+        let out = Rc::new(out);
+        self.fonts.insert(font_dict.as_ptr(), Rc::clone(&out));
+        out
     }
 
     /// The zero-based pages that show a word in `ids`.
     pub(crate) fn pages_of(&self, ids: &HashSet<u32>) -> BTreeSet<u32> {
-        let mut out = BTreeSet::new();
-        let mut next = 0u32;
-        for co in self.objs {
-            let end = next + co.words.len() as u32;
-            if (next..end).any(|id| ids.contains(&id)) {
-                out.extend(self.page_of.get(&co.obj_id).and_then(|p| p.checked_sub(1)));
-            }
-            next = end;
-        }
-        out
+        self.contents
+            .iter()
+            .filter(|(_, objs)| {
+                objs.iter().any(|(co, base)| {
+                    (*base..base + co.words.len() as u32).any(|id| ids.contains(&id))
+                })
+            })
+            .map(|(&page, _)| page)
+            .collect()
     }
 
     /// Word boxes for one page, or `None` when the page (or its `/MediaBox`) does
     /// not resolve.
-    pub(crate) fn words(&self, page_num: u32) -> Option<PageWordBoxes> {
-        let (objs, page_of) = (self.objs, &self.page_of);
+    pub(crate) fn words(&mut self, page_num: u32) -> Option<PageWordBoxes> {
         let frame = self.frames.get(&page_num).copied()?;
-        let fonts = self
-            .page_ids
-            .get(&(page_num + 1))
-            .map(|&id| page_fonts(id, &self.dicts))
-            .unwrap_or_default();
+        let fonts = match self.page_ids.get(&(page_num + 1)) {
+            Some(&id) => self.page_fonts(id),
+            None => Rc::default(),
+        };
 
         let (page_width, page_height) = frame.normalized_size();
         let mut out = PageWordBoxes {
@@ -189,20 +231,9 @@ impl<'a> PageWalk<'a> {
             omitted: 0,
         };
 
-        // Word ids are positional: build them in exactly the order
-        // `pdf_textrun::describe_segments` does (content object, then stream order),
-        // and increment across objects that are not on this page too. A joined TJ
-        // word is one id, but every piece start maps to it so the walk can place the
-        // whole word.
-        let mut next_id = 0u32;
-        for co in objs {
-            let on_page = page_of.get(&co.obj_id) == Some(&(page_num + 1));
-            if !on_page {
-                next_id += co.words.len() as u32;
-                continue;
-            }
-
-            let base = next_id;
+        // A joined TJ word is one id, but every piece start maps to it so the walk can
+        // place the whole word.
+        for &(co, base) in self.contents.get(&page_num).into_iter().flatten() {
             let mut word_at: HashMap<usize, (usize, u32)> = HashMap::new();
             for (word_index, group) in co.pieces.iter().enumerate() {
                 let id = base + word_index as u32;
@@ -210,7 +241,6 @@ impl<'a> PageWalk<'a> {
                     word_at.insert(s, (e, id));
                 }
             }
-            next_id += co.words.len() as u32;
 
             let mut boxes: Vec<(u32, (f32, f32, f32, f32))> = Vec::new();
             let mut state = TextState::new(&fonts);
@@ -264,8 +294,8 @@ impl<'a> PageWalk<'a> {
         out.words.sort_by_key(|w| w.segment_id);
 
         // `describe_segments` emits words for every content object, including the
-        // ones no page resolves; those ids are still counted above so the ids here
-        // line up. Nothing else to do with them — this listing is per page.
+        // ones no page resolves; `new` still counts those ids so the ids here line
+        // up. Nothing else to do with them — this listing is per page.
         Some(out)
     }
 }
@@ -916,41 +946,27 @@ fn name_refs(dict: &[u8]) -> Vec<(Vec<u8>, u32)> {
     out
 }
 
-/// The font resources visible to one page, keyed by resource name (`F1` …).
+/// The `/Font` dictionary of the resources visible to one page.
 ///
 /// `/Resources` may be inherited from an ancestor `/Pages` node — the spec
 /// allows it, and producers share one font table that way — so this walks the
 /// `/Parent` chain as `pdf_placement::media_box` does. The nearest `/Resources`
 /// wins: resource dictionaries do not merge, so a page that declares its own
 /// resources without `/Font` has no fonts, exactly as a viewer reads it.
-fn page_fonts(page_id: u32, dicts: &BTreeMap<u32, &[u8]>) -> HashMap<Vec<u8>, FontMetrics> {
-    let mut out = HashMap::new();
+fn page_font_dict<'a>(page_id: u32, dicts: &BTreeMap<u32, &'a [u8]>) -> Option<&'a [u8]> {
     let mut id = page_id;
     let mut seen = HashSet::new();
     for _ in 0..MAX_PARENT_DEPTH {
         if !seen.insert(id) {
-            return out; // cyclic /Parent chain
+            return None; // cyclic /Parent chain
         }
-        let Some(dict) = dicts.get(&id) else {
-            return out;
-        };
-        let Some(resources) = dict_value(dict, b"/Resources", dicts) else {
-            let Some(&parent) = refs_after(dict, b"/Parent").first() else {
-                return out;
-            };
-            id = parent;
-            continue;
-        };
-        if let Some(font_dict) = dict_value(resources, b"/Font", dicts) {
-            for (name, font_id) in name_refs(font_dict) {
-                if let Some(font) = dicts.get(&font_id).and_then(|d| font_metrics(d, dicts)) {
-                    out.insert(name, font);
-                }
-            }
+        let dict = *dicts.get(&id)?;
+        if let Some(resources) = dict_value(dict, b"/Resources", dicts) {
+            return dict_value(resources, b"/Font", dicts);
         }
-        return out;
+        id = *refs_after(dict, b"/Parent").first()?;
     }
-    out
+    None
 }
 
 // ── Text state ────────────────────────────────────────────────────────────────
@@ -981,7 +997,7 @@ fn translate(tx: f32, ty: f32) -> Matrix {
 
 /// The text and graphics state one content stream is interpreted against.
 struct TextState<'a> {
-    fonts: &'a HashMap<Vec<u8>, FontMetrics>,
+    fonts: &'a PageFonts,
     font: Option<&'a FontMetrics>,
     size: f32,
     /// Character spacing.
@@ -1004,7 +1020,7 @@ struct TextState<'a> {
 }
 
 impl<'a> TextState<'a> {
-    fn new(fonts: &'a HashMap<Vec<u8>, FontMetrics>) -> Self {
+    fn new(fonts: &'a PageFonts) -> Self {
         Self {
             fonts,
             font: None,
@@ -1235,7 +1251,7 @@ fn apply(
                 _ => None,
             });
             let fonts = state.fonts;
-            state.font = name.and_then(|n| fonts.get(&n));
+            state.font = name.and_then(|n| fonts.get(&n)).map(Rc::as_ref);
             if let Some(size) = nums.last() {
                 state.size = *size;
             }

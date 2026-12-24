@@ -16,8 +16,8 @@
 //!
 //! What is mounted is the transitive closure of the fuzzed entry points:
 //! `segment` (with its `ooxml`, `pdf_textrun`, `pdf_xref`, `text` and
-//! `xml_word` submodules), `pdf_objects`, `pdf_describe`, `pdf_placement` and
-//! `pdf_syntax`. If one of them starts importing a desktop module outside that
+//! `xml_word` submodules), `pdf_objects`, `pdf_describe`, `pdf_placement`,
+//! `pdf_syntax`, and `pdf_word_boxes` with the `pdf_page_objects` it uses. If one of them starts importing a desktop module outside that
 //! set, this crate stops compiling and the `cargo-fuzz-parsers` CI job, which
 //! runs on every change under `src-tauri/src/zk/`, fails loudly; mount the new
 //! module here (or fuzz through it) rather than stubbing it.
@@ -33,8 +33,10 @@
 pub mod zk {
     pub mod pdf_describe;
     pub mod pdf_objects;
+    pub(crate) mod pdf_page_objects;
     pub mod pdf_placement;
     pub(crate) mod pdf_syntax;
+    pub(crate) mod pdf_word_boxes;
     pub mod segment;
 }
 
@@ -114,6 +116,24 @@ pub fn exercise_segmenter(segmenter: &dyn zk::segment::Segmenter, document: &[u8
             .apply_redaction_with_spans(document, &manifest, ids)
             .is_ok()
     });
+}
+
+/// Look for hidden PDF words that can still be measured, as `/redaction/redact` does
+/// after a redaction. Only hidden words may be reported.
+#[cfg(feature = "textrun-segmenter")]
+pub fn exercise_width_check(document: &[u8], selector: u8) {
+    use zk::segment::{pdf_textrun, Segmenter};
+    let Ok(manifest) = pdf_textrun::PdfTextRunSegmenter.extract(document, FUZZ_BLIND_SECRET) else {
+        return;
+    };
+    let ids: Vec<u32> = manifest.segments.iter().map(|s| s.segment_id).collect();
+    let hidden = redaction_selection(&ids, selector).into_iter().collect();
+    if let Ok(words) = pdf_textrun::measurable_words(document, &hidden) {
+        assert!(
+            words.iter().all(|id| hidden.contains(id)),
+            "a visible word was reported as hidden"
+        );
+    }
 }
 
 /// Redact a selector-chosen subset through `redact`, which reports success.

@@ -38,6 +38,9 @@ pub(super) struct ShownText {
     pub(super) one_byte_codes: bool,
 }
 
+/// A character code of one subset font: the font, the code's length and its value.
+pub(super) type SubsetCode = (usize, u8, u32);
+
 /// Most `bfchar` and `bfrange` entries read from one CMap. A two-byte code space
 /// has 65,536 codes, so a real CMap stays below this; one past it is treated as
 /// unreadable.
@@ -596,32 +599,39 @@ impl<'a> FontTable<'a> {
         }
     }
 
-    /// The character codes of `bytes` in every subset font it may be shown with: the
-    /// font, the code, and the source offset of its first byte. White space is left
-    /// out.
+    /// The character codes of `bytes` in every subset font it may be shown with, each
+    /// with the source offset of its first byte. White space is left out.
+    ///
+    /// `work` is charged for every font and code. `None` once it is spent: a content
+    /// stream shared by many pages has a font per page for each of its strings.
     pub(super) fn subset_codes(
         &mut self,
         obj: u32,
         name: &[u8],
         bytes: &[(u8, usize)],
         remaining: &mut usize,
-    ) -> Vec<(usize, Vec<u8>, usize)> {
+        work: &mut usize,
+    ) -> Option<Vec<(SubsetCode, usize)>> {
         let raw: Vec<u8> = bytes.iter().map(|&(b, _)| b).collect();
         let mut out = Vec::new();
         for font in self.resolve(obj, name, remaining) {
-            let Some(id) = font.subset else {
+            *work = work.checked_sub(1)?;
+            let Some(font_id) = font.subset else {
                 continue;
             };
-            for (i, code) in font.codes(&raw) {
+            let codes = font.codes(&raw);
+            *work = work.checked_sub(codes.len())?;
+            for (i, code) in codes {
                 let is_space = font
                     .text(code)
                     .is_some_and(|text| text.chars().all(char::is_whitespace));
-                if !is_space {
-                    out.push((id, code.to_vec(), bytes[i].1));
+                // A code is at most four bytes.
+                if let Some(value) = code_value(code).filter(|_| !is_space) {
+                    out.push(((font_id, code.len() as u8, value), bytes[i].1));
                 }
             }
         }
-        out
+        Some(out)
     }
 
     fn resolve(&mut self, obj: u32, name: &[u8], remaining: &mut usize) -> Vec<Rc<Font>> {

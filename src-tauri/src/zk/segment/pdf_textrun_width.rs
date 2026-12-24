@@ -59,7 +59,7 @@ pub(crate) fn measurable_words(
     let mut remaining = MAX_INFLATE;
     let objs = content_objects(&bodies, &mut remaining);
     let run_of = runs(&objs);
-    let walk = PageWalk::new(&bodies, &objs);
+    let mut walk = PageWalk::new(&bodies, &objs);
 
     let mut out = BTreeSet::new();
     for page in walk.pages_of(redacted) {
