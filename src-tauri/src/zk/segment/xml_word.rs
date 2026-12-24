@@ -256,7 +256,7 @@ fn is_reference(name: &str) -> bool {
 /// The readable text inside one markup construct: attribute values, the bodies of
 /// comments, CDATA sections and processing instructions, and the quoted strings
 /// and comments of a DOCTYPE's internal subset.
-fn markup_text(construct: &str) -> Vec<&str> {
+pub(super) fn markup_text(construct: &str) -> Vec<&str> {
     let body = |open: &str, close: &str| {
         construct
             .strip_prefix(open)
