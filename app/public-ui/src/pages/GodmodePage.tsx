@@ -7,6 +7,7 @@
  * Showing or hiding this page is convenience, not security. Every admin
  * reading is gated by the server, and a refused one renders as refused.
  */
+import CalendarCheck from "../components/godmode/CalendarCheck";
 import GodmodeConsole from "../components/godmode/GodmodeConsole";
 import { useNodeConsole } from "../hooks/useNodeConsole";
 import { getStoredApiKey } from "../lib/storage";
@@ -17,6 +18,7 @@ function LiveConsole({ apiKey }: { apiKey: string }) {
     <GodmodeConsole
       snapshot={snapshot}
       now={now}
+      controls={{ "ots-slow": <CalendarCheck apiKey={apiKey} /> }}
       actions={
         <button type="button" className="ods-btn-ghost" onClick={refresh} disabled={!canRefresh}>
           {refreshing ? "Refreshing" : "Refresh"}
