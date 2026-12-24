@@ -579,13 +579,18 @@ fn ooxml_word_bundle_from_real_producer_is_accepted_by_offline_verifier() {
         .map(|row| row.segment_id)
         .collect();
     assert_eq!(hidden.len(), 3, "two words and the picture");
-    let (manifest, mut artifact, v5) = produce(&docx, &hidden);
+    let (manifest, artifact, v5) = produce(&docx, &hidden);
     assert_eq!(manifest.format.as_tag(), "ooxml-word");
     let text = String::from_utf8_lossy(&artifact).into_owned();
     assert!(text.contains("<w:t>REDACTED public REDACTED</w:t>"));
     assert!(!text.contains("patient name Alice"));
     assert_eq!(verify(&to_verifier_bundle(&v5, &artifact)), Ok(()));
 
-    tamper_ooxml_payload_keeping_crcs_valid(&mut artifact, "[Content_Types].xml");
-    assert!(verify(&to_verifier_bundle(&v5, &artifact)).is_err());
+    // The picture left in place, then altered.
+    let (_, mut artifact, v5) = produce(&docx, &hidden[..2]);
+    tamper_ooxml_payload_keeping_crcs_valid(&mut artifact, "word/media/secret.bin");
+    assert_eq!(
+        verify(&to_verifier_bundle(&v5, &artifact)),
+        Err(RejectReason("fold != original_root"))
+    );
 }
