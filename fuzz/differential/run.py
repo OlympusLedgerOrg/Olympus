@@ -44,7 +44,8 @@ class Oracle:
         answers = []
         for _ in inputs:
             line = self.proc.stdout.readline()
-            if not line:
+            if not line.endswith(b"\n"):
+                # EOF, or a partial reply cut short by a crash: never an answer.
                 culprit = inputs[len(answers)].hex()
                 raise RuntimeError(f"{self.cmd[-1]} exited {self.proc.wait()} on input {culprit}")
             answers.append(line.decode().rstrip("\n"))
@@ -571,10 +572,16 @@ def main() -> int:
             continue
         # The lenient scanner misses tokens in badly broken input; shrinking
         # first keeps the cause and drops the noise around it.
-        if not all(explainer.explain(data, side, r) for side in sides):
-            data = shrink(cmds, data, signature(r))
-            r = evaluate(cmds, [data])[0]
         why = {side: explainer.explain(data, side, r) for side in sides}
+        if not all(why.values()):
+            small = shrink(cmds, data, signature(r))
+            small_r = evaluate(cmds, [small])[0]
+            small_why = {side: explainer.explain(small, side, small_r) for side in diverging(small_r)}
+            # Keep the shrunk input only if it is still unexplained; a cut that
+            # restores a known answer would otherwise hide the original failure.
+            if not all(small_why.values()):
+                data, r, why = small, small_r, small_why
+        sides = list(why)
         for side in sides:
             by_class.setdefault(why[side] or f"UNEXPLAINED-{side}", []).append((data, r))
         # Python and JS agreeing with each other against Rust, with either of

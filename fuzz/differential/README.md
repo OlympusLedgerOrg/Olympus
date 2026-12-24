@@ -17,7 +17,8 @@ answer, or that side refuses a number it cannot hold, or (Unicode classes only)
 the side's output is NFC under its own tables and differs from Rust's only
 where tables can: inside a run of marks that holds a code point the older
 tables leave unassigned, with same-class marks in order. Anything else is
-`UNEXPLAINED-<side>`, shrunk; Python and JS agreeing against Rust is also
+`UNEXPLAINED-<side>`, shrunk only while the smaller input stays unexplained;
+Python and JS agreeing against Rust with either of them unexplained is also
 `RUST-OUTVOTED`, the shape a Rust bug would take. Either exits 1.
 
 ```bash
