@@ -11,10 +11,12 @@ All notable changes to the Olympus protocol are documented in this file.
   values and pictures can be hidden one by one
   ([RFC draft](docs/rfcs/0000-ooxml-word-partition.md)). Hidden text reads
   `REDACTED`, and a hidden number `-9.99E+307`. The producer refuses while a
-  hidden word is still readable elsewhere in the file, or while the stored
-  character count gives its length away; a hidden count reads `-1`. A file it
-  cannot cut into words still commits as `ooxml-part`, and existing records are
-  unchanged. The
+  hidden word is still readable in a stored copy elsewhere in the file, such as
+  a comment, alternative text or document properties, or while the stored
+  character count gives its length away; a hidden count reads `-1`. It does not
+  check one-letter words, about fifty common short words such as "the" and "of",
+  or other visible occurrences of the word. A file it cannot cut into
+  words still commits as `ooxml-part`, and existing records are unchanged. The
   Rust, JavaScript and in-app verifiers read the new shared
   `verifiers/test_vectors/ooxml_word_v4_vectors.json`; older verifiers refuse the
   format.

@@ -46,6 +46,7 @@ import {
   type RedactionSegment,
 } from "./redactionBinding";
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { blake3 } from "@noble/hashes/blake3.js";
 
 interface FormatsVectors {
   version: number;
@@ -751,5 +752,41 @@ describe("redactionBinding V4: shared encoder vectors and mixed versions", () =>
       b.version = 3;
       expect(() => verifyV4(b, vk, b.format)).toThrow(/bundle version mismatch/);
     });
+  });
+});
+
+describe("redactionBinding V4: table hash of a large Office bundle", () => {
+  // A 25,000-word document with four package parts: 25,004 segments, six
+  // table entries each. Spreading ~150,000 entries into one call overflows
+  // the stack, which the verifier would report as a failed verification.
+  it("hashes 25,004 segments to the same digest as hashing each field in turn", () => {
+    const enc = new TextEncoder();
+    const lpBytes = (b: Uint8Array) => [u32be(b.length), b];
+    const segments: RedactionSegment[] = [];
+    for (let i = 0; i < 25_004; i++) {
+      const redacted = i % 7 === 0;
+      const hex = (i % 256).toString(16).padStart(2, "0").repeat(32);
+      segments.push({
+        segment_id: i,
+        redacted,
+        artifact_offset: i * 6,
+        artifact_length: 5,
+        label: i < 4 ? `word/part${i}.xml` : "w",
+        leaf_hex: redacted ? hex : undefined,
+        blinding_hex: redacted ? undefined : hex,
+      } as RedactionSegment);
+    }
+    const ref = blake3.create();
+    ref.update(enc.encode(DOMAIN_TAGS_V4.table));
+    for (const s of segments) {
+      ref.update(u32be(s.segment_id));
+      ref.update(new Uint8Array([s.redacted ? 1 : 0]));
+      ref.update(u64be(s.artifact_offset));
+      ref.update(u64be(s.artifact_length));
+      for (const b of lpBytes(enc.encode(s.label ?? ""))) ref.update(b);
+      const value = s.redacted ? s.leaf_hex : s.blinding_hex;
+      for (const b of lpBytes(enc.encode(value ?? ""))) ref.update(b);
+    }
+    expect(bytesToHex(tableHash(segments))).toBe(bytesToHex(ref.digest()));
   });
 });
