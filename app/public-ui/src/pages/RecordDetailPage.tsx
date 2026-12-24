@@ -1,14 +1,16 @@
 import { useState } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, getMonitorProof, getRecordProof, verifyProofBundle } from "../lib/api";
+import { parseUtc } from "../lib/nodeConsole";
+import { describeVerdict } from "../lib/verdictCopy";
 import { proofVerificationToVerdict } from "../lib/verdictHelpers";
 import { downloadBlob } from "../lib/download";
 import { playGlitchSound } from "../lib/audio";
+import BackLink from "../components/BackLink";
 import VerdictCard from "../components/VerdictCard";
 import HashDisplay from "../components/HashDisplay";
-import CopyButton from "../components/CopyButton";
-import type { Verdict, VerdictDetail } from "../lib/types";
+import type { VerdictDetail } from "../lib/types";
 
 export default function RecordDetailPage() {
   const { proof_id } = useParams<{ proof_id: string }>();
@@ -21,7 +23,7 @@ export default function RecordDetailPage() {
   });
   // The receipt above is unsigned, so it alone never earns a verdict. Ask the
   // server for its checkpoint status, as the hash flow does; until it answers
-  // (or if it cannot), the card stays "pending", never "verified".
+  // (or if it cannot), the card says the checkpoint is unchecked, never VALID.
   const serverCheck = useQuery({
     queryKey: ["record-verdict", data?.proof_id, data?.content_hash],
     queryFn: () =>
@@ -31,60 +33,29 @@ export default function RecordDetailPage() {
 
   if (isLoading) {
     return (
-      <div style={{ textAlign: "center", padding: "5rem 0" }}>
-        <p
-          style={{
-            color: "rgba(0,255,65,0.5)",
-            fontSize: "0.8rem",
-            animation: "flicker 1.5s infinite",
-          }}
-        >
-          LOADING_RECORD…
-        </p>
+      <div className="home page-message" role="status">
+        <p>Loading record…</p>
       </div>
     );
   }
 
   if (error || !data) {
     return (
-      <div style={{ textAlign: "center", padding: "5rem 0" }}>
-        <h1
-          style={{
-            fontSize: "1.5rem",
-            marginBottom: "0.75rem",
-            color: "#ff0055",
-            textShadow: "0 0 8px #ff0055",
-          }}
-        >
-          RECORD_NOT_FOUND
-        </h1>
-        <p
-          style={{
-            fontSize: "0.78rem",
-            color: "rgba(0,255,65,0.4)",
-            marginBottom: "1.5rem",
-          }}
-        >
-          {error instanceof Error ? error.message : "Could not load record proof."}
-        </p>
-        <Link
-          to="/"
-          style={{
-            fontSize: "0.7rem",
-            color: "#ff0055",
-            textDecoration: "none",
-            letterSpacing: "0.06em",
-          }}
-          onMouseEnter={() => playGlitchSound("blip")}
-        >
-          ← BACK_TO_VERIFY
-        </Link>
+      <div className="home page-message">
+        <h1>This record could not be loaded</h1>
+        <p>{error instanceof Error ? error.message : "The node returned no record."}</p>
+        <BackLink />
       </div>
     );
   }
 
   const serverVerdict = serverCheck.data ? proofVerificationToVerdict(serverCheck.data) : null;
-  const verdict: Verdict = serverVerdict?.verdict ?? "pending";
+  // Merged like the hash flow: `status` and the checkpoint root exist only once the server answers.
+  const copy = describeVerdict({
+    verdict: serverVerdict?.verdict ?? "pending",
+    source: "hash",
+    raw: { ...data, ...serverCheck.data },
+  });
   const serverRows: VerdictDetail[] = serverVerdict
     ? serverVerdict.details.filter((d) => d.key !== "Content Hash")
     : [
@@ -146,7 +117,8 @@ export default function RecordDetailPage() {
     },
     {
       key: "Committed",
-      value: new Date(data.timestamp).toLocaleString(),
+      // UTC, like the date in the headline, so the two cannot name different days.
+      value: `${new Date(parseUtc(data.timestamp)).toLocaleString("en-US", { timeZone: "UTC" })} UTC`,
       status: "neutral",
     },
     ...(data.batch_id
@@ -178,78 +150,26 @@ export default function RecordDetailPage() {
   };
 
   return (
-    <div>
-      <Link
-        to="/"
-        style={{
-          fontSize: "0.68rem",
-          color: "rgba(0,255,65,0.4)",
-          textDecoration: "none",
-          display: "inline-block",
-          marginBottom: "1.75rem",
-          letterSpacing: "0.06em",
-          transition: "color 0.15s",
-        }}
-        onMouseEnter={() => playGlitchSound("blip")}
-      >
-        ← BACK_TO_VERIFY
-      </Link>
+    <div className="home">
+      <BackLink />
 
-      <div style={{ marginBottom: "2rem" }}>
-        <h1
-          style={{
-            fontSize: "clamp(1.4rem, 4vw, 2rem)",
-            margin: "0 0 1rem",
-            textShadow: "0 0 10px #00FF41",
-            letterSpacing: "0.05em",
-          }}
-        >
-          RECORD_DETAIL
-        </h1>
+      <header className="page-head">
+        <h1>Record</h1>
         <HashDisplay hash={data.content_hash} />
-      </div>
+      </header>
 
-      <VerdictCard verdict={verdict} details={details} />
+      <VerdictCard copy={copy} details={details} />
 
-      <div
-        style={{
-          marginTop: "1.5rem",
-          display: "flex",
-          gap: "1.5rem",
-          alignItems: "center",
-          flexWrap: "wrap",
-        }}
-      >
-        <span
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "0.4rem",
-            fontSize: "0.68rem",
-            color: "rgba(0,255,65,0.4)",
-          }}
-        >
-          <CopyButton text={window.location.href} />
-          COPY_VERIFICATION_LINK
-        </span>
+      <div className="page-actions">
         <button
           type="button"
+          className="ods-btn"
           onClick={() => {
             void downloadEvidence();
             playGlitchSound("blip");
           }}
-          style={{
-            background: "transparent",
-            border: "none",
-            cursor: "pointer",
-            fontSize: "0.68rem",
-            color: "#ff0055",
-            padding: 0,
-            letterSpacing: "0.06em",
-            fontFamily: "var(--font-terminal)",
-          }}
         >
-          DOWNLOAD_PATH_EVIDENCE
+          Download path evidence
         </button>
       </div>
       {evidenceError && (
@@ -259,38 +179,9 @@ export default function RecordDetailPage() {
       )}
 
       {/* Raw receipt */}
-      <details style={{ marginTop: "2rem" }}>
-        <summary
-          style={{
-            fontSize: "0.68rem",
-            color: "rgba(0,255,65,0.4)",
-            cursor: "pointer",
-            padding: "0.75rem 1rem",
-            background: "rgba(0,20,0,0.5)",
-            border: "1px solid rgba(0,255,65,0.2)",
-            letterSpacing: "0.06em",
-            listStyle: "none",
-          }}
-          onMouseEnter={() => playGlitchSound("blip")}
-        >
-          [+] RECEIPT_JSON
-        </summary>
-        <pre
-          style={{
-            fontSize: "0.68rem",
-            fontFamily: "var(--font-terminal)",
-            color: "rgba(0,255,65,0.6)",
-            padding: "1rem",
-            overflowX: "auto",
-            background: "rgba(0,0,0,0.6)",
-            border: "1px solid rgba(0,255,65,0.15)",
-            borderTop: "none",
-            margin: 0,
-            lineHeight: 1.5,
-          }}
-        >
-          {JSON.stringify(data, null, 2)}
-        </pre>
+      <details className="page-raw">
+        <summary>Receipt JSON</summary>
+        <pre>{JSON.stringify(data, null, 2)}</pre>
       </details>
     </div>
   );

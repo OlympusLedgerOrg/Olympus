@@ -1,8 +1,8 @@
 import { useState } from "react";
 import type { VerdictState } from "../lib/types";
-import { anchorOf, describeVerdict, type VerdictWord } from "../lib/verdictCopy";
+import { anchorOf, describeVerdict } from "../lib/verdictCopy";
 import CopyButton from "./CopyButton";
-import "../styles/motion.css";
+import VerdictFrame from "./VerdictFrame";
 import { ApiError, getCheckpointBundle, getMonitorProof, isTauri, tauriInvoke } from "../lib/api";
 import { downloadBlob } from "../lib/download";
 
@@ -100,13 +100,6 @@ function normalizeResult(verdict: VerdictState): VerificationResult {
   };
 }
 
-const ICON: Record<VerdictWord, string> = {
-  VALID: "✓",
-  UNANCHORED: "◷",
-  INVALID: "✗",
-  "NOT FOUND": "?",
-};
-
 function copyText(value?: string) {
   if (!value) return;
   void navigator.clipboard?.writeText(value);
@@ -129,8 +122,6 @@ async function saveJson(filename: string, payload: string): Promise<string | nul
 export default function ProofResultPanel({ verdict }: { verdict: VerdictState }) {
   const result = normalizeResult(verdict);
   const copy = describeVerdict(verdict);
-  // Only an anchored VALID is drawn as a pass, whatever the raw verdict says.
-  const mode = copy.word === "VALID" ? "granted" : copy.word === "INVALID" ? "denied" : "pending";
   const isPending = verdict.verdict === "pending";
   const checkpointNote =
     isPending && result.checkpoint_production_enabled === false
@@ -267,103 +258,79 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
   ];
 
   return (
-    <section
-      className="proof-result-panel"
-      data-verdict={mode}
-      data-word={copy.word}
-      aria-label="Verdict"
-    >
-      <div className="proof-result-scanlines" aria-hidden="true" />
-      <div className="proof-result-grid">
-        <div className="proof-result-main">
-          <div className="proof-headline">
-            <h2>
-              <span className="verdict-seal" aria-hidden="true">
-                {ICON[copy.word]}
-              </span>
-              <span>{copy.headline}</span>
-            </h2>
-            <p className="proof-valid-badge">
-              <strong>{copy.word}</strong> {copy.basis}
-            </p>
-          </div>
-          <p className="proof-subtitle">{copy.meaning}</p>
-          {checkpointNote && <p className="proof-subtitle">{checkpointNote}</p>}
+    <VerdictFrame copy={copy}>
+      {checkpointNote && <p className="proof-subtitle">{checkpointNote}</p>}
 
-          {result.original_hash && (
-            <div
-              className="proof-valid-badge"
-              style={{
-                marginTop: "0.5rem",
-                borderColor: "rgba(168,85,247,0.5)",
-                color: "#a855f7",
-                background: "rgba(168,85,247,0.06)",
-              }}
-            >
-              REDACTION_CLAIMED // NOT_VERIFIED
-            </div>
-          )}
+      {result.original_hash && (
+        <div
+          className="proof-valid-badge"
+          style={{
+            marginTop: "0.5rem",
+            borderColor: "rgba(168,85,247,0.5)",
+            color: "#a855f7",
+            background: "rgba(168,85,247,0.06)",
+          }}
+        >
+          REDACTION_CLAIMED // NOT_VERIFIED
+        </div>
+      )}
 
-          <details className="proof-details">
-            <summary>Technical details</summary>
-            <div className="proof-fields">
-              {rows.map((row) => (
-                <div className="proof-field" key={row.label}>
-                  <div className="proof-field-label">{row.label}</div>
-                  <div className="proof-field-value">
-                    <code>{row.value ?? "-"}</code>
-                    {row.copyable && row.value && COPYABLE_FIELDS.has(row.label) ? (
-                      <CopyButton text={row.value} />
-                    ) : null}
-                  </div>
-                </div>
-              ))}
-
-              <div className="proof-field proof-field-inline">
-                <div className="proof-field-label">SERVER_STATUS</div>
-                <span className="proof-merkle-badge">{serverStatus}</span>
+      <details className="proof-details">
+        <summary>Technical details</summary>
+        <div className="proof-fields">
+          {rows.map((row) => (
+            <div className="proof-field" key={row.label}>
+              <div className="proof-field-label">{row.label}</div>
+              <div className="proof-field-value">
+                <code>{row.value ?? "-"}</code>
+                {row.copyable && row.value && COPYABLE_FIELDS.has(row.label) ? (
+                  <CopyButton text={row.value} />
+                ) : null}
               </div>
             </div>
-          </details>
+          ))}
 
-          <div className="proof-result-actions">
-            <button type="button" onClick={() => copyText(receiptJson)}>
-              COPY_RECEIPT_JSON
-            </button>
-            <button
-              type="button"
-              disabled={!result.content_hash || evidenceStage === "loading"}
-              onClick={onDownloadPathEvidence}
-              title="Download this record's signed snapshot path (the existence witness). Drop it into the Audit Proof tab to verify it offline: the path is folded and the signature checked in the browser."
-            >
-              {evidenceStage === "loading" ? "FETCHING_PATH..." : "DOWNLOAD_PATH_EVIDENCE"}
-            </button>
-            {verdict.verdict === "verified" && (
-              <button
-                type="button"
-                disabled={!result.content_hash || bundleStage === "loading"}
-                onClick={onDownloadCheckpointBundle}
-                title="Export the covering checkpoint's v9 bundle (anchored at genesis) for offline verification. Uses your admin session; no key pasting."
-              >
-                {bundleStage === "loading" ? "EXPORTING_BUNDLE..." : "DOWNLOAD_CHECKPOINT_BUNDLE"}
-              </button>
-            )}
+          <div className="proof-field proof-field-inline">
+            <div className="proof-field-label">SERVER_STATUS</div>
+            <span className="proof-merkle-badge">{serverStatus}</span>
           </div>
-          {savedTo && (
-            <p style={{ marginTop: "0.5rem", fontSize: "0.65rem" }}>Saved to {savedTo}</p>
-          )}
-          {bundleStage === "error" && bundleError && (
-            <p className="ods-error" style={{ marginTop: "0.5rem" }}>
-              Checkpoint bundle export failed: {bundleError}
-            </p>
-          )}
-          {evidenceStage === "error" && evidenceError && (
-            <p className="ods-error" style={{ marginTop: "0.5rem" }}>
-              Path evidence unavailable: {evidenceError}
-            </p>
-          )}
         </div>
+      </details>
+
+      <div className="proof-result-actions">
+        <button type="button" onClick={() => copyText(receiptJson)}>
+          COPY_RECEIPT_JSON
+        </button>
+        <button
+          type="button"
+          disabled={!result.content_hash || evidenceStage === "loading"}
+          onClick={onDownloadPathEvidence}
+          title="Download this record's signed snapshot path (the existence witness). Drop it into the Audit Proof tab to verify it offline: the path is folded and the signature checked in the browser."
+        >
+          {evidenceStage === "loading" ? "FETCHING_PATH..." : "DOWNLOAD_PATH_EVIDENCE"}
+        </button>
+        {verdict.verdict === "verified" && (
+          <button
+            type="button"
+            disabled={!result.content_hash || bundleStage === "loading"}
+            onClick={onDownloadCheckpointBundle}
+            title="Export the covering checkpoint's v9 bundle (anchored at genesis) for offline verification. Uses your admin session; no key pasting."
+          >
+            {bundleStage === "loading" ? "EXPORTING_BUNDLE..." : "DOWNLOAD_CHECKPOINT_BUNDLE"}
+          </button>
+        )}
       </div>
-    </section>
+      {savedTo && <p style={{ marginTop: "0.5rem", fontSize: "0.65rem" }}>Saved to {savedTo}</p>}
+      {bundleStage === "error" && bundleError && (
+        <p className="ods-error" style={{ marginTop: "0.5rem" }}>
+          Checkpoint bundle export failed: {bundleError}
+        </p>
+      )}
+      {evidenceStage === "error" && evidenceError && (
+        <p className="ods-error" style={{ marginTop: "0.5rem" }}>
+          Path evidence unavailable: {evidenceError}
+        </p>
+      )}
+    </VerdictFrame>
   );
 }

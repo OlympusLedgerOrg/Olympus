@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Olympus Contributors
  * SPDX-License-Identifier: Apache-2.0 */
 
-/* The verify page. Colours come from the active skin's tokens. */
+/* The verify, record and dataset pages. Colours come from the active skin's tokens. */
 .home {
   --home-ink: var(--fg-1);
   --home-soft: var(--fg-2);
@@ -233,6 +233,10 @@ html.skin-basic .home .proof-field {
   background: var(--bg-2);
   font-size: 0.7rem;
 }
+/* The shared glow is green, so only a pass may have it. */
+.home .proof-result-panel:not([data-verdict="granted"]) {
+  box-shadow: 0 0 28px var(--accent-glow);
+}
 html:not(.skin-glitch) .home .proof-result-panel {
   box-shadow: none;
 }
@@ -284,6 +288,121 @@ html.skin-glitch .home .command-card strong {
   color: var(--home-soft);
   font-family: var(--font-body-public);
   font-size: 0.8rem;
+}
+
+/* ── Record and dataset pages ──────────────────────────────────────────── */
+.home .back-link {
+  display: inline-block;
+  margin-bottom: 1.5rem;
+  color: var(--link);
+  font-size: 0.86rem;
+}
+:is(.home .page-head, .home.page-message) h1 {
+  margin: 0 0 0.75rem;
+  color: var(--home-ink);
+  font-family: var(--font-body-public);
+  font-size: clamp(1.6rem, 4vw, 2.3rem);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+:is(.home .page-head, .home.page-message) p {
+  margin: 0;
+  color: var(--home-soft);
+  font-size: 0.92rem;
+  overflow-wrap: anywhere;
+}
+.home.page-message {
+  padding-block: 4rem;
+  text-align: center;
+}
+.home.page-message .back-link {
+  margin: 1.5rem 0 0;
+}
+.page-actions,
+.page-block,
+.page-raw {
+  margin-top: 1.5rem;
+}
+.page-block h2 {
+  margin: 0 0 0.6rem;
+  color: var(--home-ink);
+  font-family: var(--font-body-public);
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+.verdict-rows {
+  margin-bottom: 0;
+  font-size: 0.84rem;
+}
+.proof-result-main .verdict-rows {
+  margin-top: 1.1rem;
+}
+.verdict-rows > div {
+  display: grid;
+  grid-template-columns: minmax(9rem, 13rem) minmax(0, 1fr);
+  gap: 0.2rem 1rem;
+  padding-block: 0.5rem;
+  border-top: 1px solid var(--border-2);
+}
+.verdict-rows dt {
+  color: var(--home-soft);
+  font-family: var(--font-body-public);
+}
+.verdict-rows dd {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  margin: 0;
+  color: var(--home-ink);
+  overflow-wrap: anywhere;
+}
+.verdict-rows a {
+  color: var(--link);
+}
+.verdict-rows [data-status="err"] dd {
+  color: var(--danger);
+}
+.verdict-rows [data-status="warn"] dd {
+  color: var(--warn);
+}
+.page-raw summary {
+  width: fit-content;
+  color: var(--link);
+  font-size: 0.86rem;
+  cursor: pointer;
+}
+.page-raw pre {
+  margin: 0.6rem 0 0;
+  padding: 1rem;
+  overflow-x: auto;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
+  color: var(--home-ink);
+  font-family: var(--font-proof);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+.page-table {
+  overflow-x: auto;
+}
+.page-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+  text-align: left;
+}
+.page-table :is(th, td) {
+  padding: 0.5rem 1rem 0.5rem 0;
+  border-top: 1px solid var(--border-2);
+  color: var(--home-ink);
+  white-space: nowrap;
+}
+.page-table th {
+  border-top: 0;
+  color: var(--home-soft);
+  font-weight: 400;
 }
 
 /* ── Side column ───────────────────────────────────────────────────────── */
@@ -361,6 +480,9 @@ html.skin-glitch .home .command-card strong {
   }
 }
 @media (max-width: 560px) {
+  .verdict-rows > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .home .stats-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

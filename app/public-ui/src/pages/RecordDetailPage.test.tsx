@@ -29,7 +29,7 @@ function serverAnswer(status: "verified" | "pending" | "invalid" | "unknown") {
     status,
     detail: `server says ${status}`,
     known_to_server: status !== "unknown",
-    snapshot_root: null,
+    snapshot_root: status === "verified" ? "6ad17ce3".padEnd(64, "0") : null,
     snapshot_index: null,
     snapshot_size: null,
     checkpoint_interval_secs: 3600,
@@ -90,29 +90,30 @@ afterEach(() => {
 });
 
 describe("<RecordDetailPage>", () => {
-  it("shows the LOADING_RECORD splash while the query is in flight", () => {
+  it("shows a loading message while the query is in flight", () => {
     // queryFn never resolves → query stays in loading state
     mockedGetRecordProof.mockReturnValue(new Promise(() => {}));
     renderAt("/record/pid-1");
-    expect(screen.getByText(/LOADING_RECORD/i)).toBeInTheDocument();
+    expect(screen.getByText(/Loading record/)).toBeInTheDocument();
   });
 
-  it("shows RECORD_NOT_FOUND with the error message on query failure", async () => {
+  it("says the record could not be loaded, and why, without claiming it does not exist", async () => {
     mockedGetRecordProof.mockRejectedValue(new Error("404: no such record"));
     renderAt("/record/pid-1");
-    expect(await screen.findByText(/RECORD_NOT_FOUND/i)).toBeInTheDocument();
+    expect(await screen.findByText(/could not be loaded/)).toBeInTheDocument();
     expect(screen.getByText(/404: no such record/i)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /BACK_TO_VERIFY/i })).toHaveAttribute("href", "/");
+    expect(screen.getByRole("link", { name: /Back to verify/ })).toHaveAttribute("href", "/");
   });
 
   it("renders the record detail view on success", async () => {
     mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
     renderAt("/record/pid-1");
-    expect(await screen.findByText(/RECORD_DETAIL/i)).toBeInTheDocument();
+    expect(await screen.findByText("Record")).toBeInTheDocument();
     expect(screen.getByText("pid-1")).toBeInTheDocument();
     expect(screen.getByText("rec-1")).toBeInTheDocument();
     expect(screen.getByText("shard-7")).toBeInTheDocument();
     expect(screen.getByText("root-bbb")).toBeInTheDocument();
+    expect(screen.getByText("5/28/2026, 12:00:00 AM UTC")).toBeInTheDocument();
     // Calls the API with the URL-param proof_id
     expect(mockedGetRecordProof).toHaveBeenCalledWith("pid-1");
   });
@@ -125,33 +126,32 @@ describe("<RecordDetailPage>", () => {
       snapshot_size: null,
     });
     renderAt("/record/pid-1");
-    await screen.findByText(/RECORD_DETAIL/i);
-    // VerdictCard renders keys as `KEY.toUpperCase().replace(/ /g, "_")`.
-    expect(screen.queryByText(/BATCH_ID/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/SNAPSHOT_ROOT_AT_INGEST/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/SNAPSHOT_POSITION/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/POSEIDON|MERKLE/)).not.toBeInTheDocument();
+    await screen.findByText("Record");
+    expect(screen.queryByText("Batch ID")).not.toBeInTheDocument();
+    expect(screen.queryByText("Snapshot Root at Ingest")).not.toBeInTheDocument();
+    expect(screen.queryByText("Snapshot Position")).not.toBeInTheDocument();
+    expect(screen.queryByText(/poseidon|merkle/i)).not.toBeInTheDocument();
   });
 
   it("renders Batch ID and the snapshot position when present", async () => {
     mockedGetRecordProof.mockResolvedValue({ ...FULL_RECORD, batch_id: "batch-xyz" });
     renderAt("/record/pid-1");
-    expect(await screen.findByText(/BATCH_ID/)).toBeInTheDocument();
+    expect(await screen.findByText("Batch ID")).toBeInTheDocument();
     expect(screen.getByText("batch-xyz")).toBeInTheDocument();
-    expect(screen.getByText(/SNAPSHOT_ROOT_AT_INGEST/)).toBeInTheDocument();
+    expect(screen.getByText("Snapshot Root at Ingest")).toBeInTheDocument();
     expect(screen.getByText("4 of 5")).toBeInTheDocument();
   });
 
-  it("renders the RECEIPT_JSON expander with the receipt", async () => {
+  it("renders the receipt expander with the receipt", async () => {
     mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
     renderAt("/record/pid-1");
-    await screen.findByText(/RECEIPT_JSON/);
+    await screen.findByText("Receipt JSON");
     const pre = document.querySelector("pre");
     expect(pre?.textContent).toContain('"evidence"');
     expect(pre?.textContent).toContain("/ingest/records/hash/ch-aaa/inclusion");
   });
 
-  it("DOWNLOAD_PATH_EVIDENCE saves the record's checkpoint evidence verbatim", async () => {
+  it("path evidence download saves the record's checkpoint evidence verbatim", async () => {
     mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
     const witness = { contentHash: "ch-aaa", checkpoint: { size: "9" } };
     mockedGetMonitorProof.mockResolvedValue(witness as never);
@@ -167,7 +167,7 @@ describe("<RecordDetailPage>", () => {
     Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revokeObjectURL });
 
     renderAt("/record/pid-1");
-    const btn = await screen.findByRole("button", { name: /DOWNLOAD_PATH_EVIDENCE/i });
+    const btn = await screen.findByRole("button", { name: "Download path evidence" });
     btn.click();
     await waitFor(() => expect(click).toHaveBeenCalledOnce());
     expect(mockedGetMonitorProof).toHaveBeenCalledWith("ch-aaa");
@@ -176,21 +176,23 @@ describe("<RecordDetailPage>", () => {
     await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:fake"));
   });
 
-  it("DOWNLOAD_PATH_EVIDENCE shows why evidence is unavailable", async () => {
+  it("path evidence download shows why evidence is unavailable", async () => {
     mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
     mockedGetMonitorProof.mockRejectedValue(new Error("no checkpoint covers it yet"));
     renderAt("/record/pid-1");
-    const btn = await screen.findByRole("button", { name: /DOWNLOAD_PATH_EVIDENCE/i });
+    const btn = await screen.findByRole("button", { name: "Download path evidence" });
     btn.click();
     expect(
       await screen.findByText(/Path evidence unavailable: no checkpoint covers it yet/),
     ).toBeInTheDocument();
   });
-  it("asks the server and shows verified only when the server says so", async () => {
+  it("asks the server and says VALID, with its checkpoint, only when the server does", async () => {
     mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
     mockedVerifyProofBundle.mockResolvedValue(serverAnswer("verified") as never);
     renderAt("/record/pid-1");
-    expect(await screen.findByText(/ACCESS_GRANTED/)).toBeInTheDocument();
+    expect((await screen.findByText("VALID")).parentElement).toHaveTextContent(
+      "VALID anchored to checkpoint 6ad17ce3",
+    );
     expect(mockedVerifyProofBundle).toHaveBeenCalledWith({
       proof_id: "pid-1",
       content_hash: "ch-aaa",
@@ -198,20 +200,34 @@ describe("<RecordDetailPage>", () => {
     expect(screen.getByText("server says verified")).toBeInTheDocument();
   });
 
+  it("refuses VALID when the server names no checkpoint, though the receipt has a root", async () => {
+    mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
+    mockedVerifyProofBundle.mockResolvedValue({
+      ...serverAnswer("verified"),
+      snapshot_root: null,
+    } as never);
+    renderAt("/record/pid-1");
+    expect((await screen.findByText("server says verified")).textContent).toBeTruthy();
+    expect(screen.queryByText("VALID")).not.toBeInTheDocument();
+    expect(screen.getByText("UNANCHORED").parentElement).toHaveTextContent("no checkpoint named");
+  });
+
   it("does not show verified for a record the server reports pending", async () => {
     mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
     renderAt("/record/pid-1");
-    expect(await screen.findByText(/COMMITTED_PENDING_CHECKPOINT/)).toBeInTheDocument();
+    expect(await screen.findByText(/recorded, but not signed yet/)).toBeInTheDocument();
     expect(await screen.findByText("server says pending")).toBeInTheDocument();
-    expect(screen.queryByText(/ACCESS_GRANTED/)).not.toBeInTheDocument();
+    expect(screen.queryByText("VALID")).not.toBeInTheDocument();
   });
 
   it("shows the failure card when the server reports invalid", async () => {
     mockedGetRecordProof.mockResolvedValue(FULL_RECORD);
     mockedVerifyProofBundle.mockResolvedValue(serverAnswer("invalid") as never);
     renderAt("/record/pid-1");
-    expect(await screen.findByText(/SECURITY_BREACH_DETECTED/)).toBeInTheDocument();
-    expect(screen.queryByText(/ACCESS_GRANTED/)).not.toBeInTheDocument();
+    expect((await screen.findByText("INVALID")).parentElement).toHaveTextContent(
+      "evidence contradicts its checkpoint",
+    );
+    expect(screen.queryByText("VALID")).not.toBeInTheDocument();
   });
 
   it("stays pending and says why when the server check fails", async () => {
@@ -219,8 +235,8 @@ describe("<RecordDetailPage>", () => {
     mockedVerifyProofBundle.mockRejectedValue(new Error("502 bad gateway"));
     renderAt("/record/pid-1");
     expect(await screen.findByText(/Unavailable: 502 bad gateway/)).toBeInTheDocument();
-    expect(screen.getByText(/COMMITTED_PENDING_CHECKPOINT/)).toBeInTheDocument();
-    expect(screen.queryByText(/ACCESS_GRANTED/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Its checkpoint has not been checked/)).toBeInTheDocument();
+    expect(screen.queryByText("VALID")).not.toBeInTheDocument();
   });
 
   it("never shows verified while the server check is in flight", async () => {
@@ -228,6 +244,6 @@ describe("<RecordDetailPage>", () => {
     mockedVerifyProofBundle.mockReturnValue(new Promise(() => {}));
     renderAt("/record/pid-1");
     expect(await screen.findByText("Checking…")).toBeInTheDocument();
-    expect(screen.queryByText(/ACCESS_GRANTED/)).not.toBeInTheDocument();
+    expect(screen.queryByText("VALID")).not.toBeInTheDocument();
   });
 });
