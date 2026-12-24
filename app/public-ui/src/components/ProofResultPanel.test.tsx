@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render as renderBare, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -29,6 +30,8 @@ import type { VerdictState } from "../lib/types";
 const mockedGetMonitorProof = vi.mocked(getMonitorProof);
 const mockedGetCheckpointBundle = vi.mocked(getCheckpointBundle);
 const mockedDownloadBlob = vi.mocked(downloadBlob);
+
+const render = (ui: React.ReactElement) => renderBare(ui, { wrapper: MemoryRouter });
 
 const VALID_HASH = "ff".repeat(32);
 
@@ -87,6 +90,28 @@ describe("<ProofResultPanel>", () => {
     );
     expect(screen.getByText("SERVER_STATUS")).toBeInTheDocument();
     expect(screen.getByText("VERIFIED")).toBeInTheDocument();
+  });
+
+  it("links to the record's own page, escaping its ID", () => {
+    const { unmount } = render(<ProofResultPanel verdict={makeVerdict()} />);
+    expect(screen.getByRole("link", { name: "View record" })).toHaveAttribute(
+      "href",
+      "/record/pid-1",
+    );
+    unmount();
+    render(<ProofResultPanel verdict={makeVerdict({ raw: { ...BASE_RAW, proof_id: "a/b" } })} />);
+    expect(screen.getByRole("link", { name: "View record" })).toHaveAttribute(
+      "href",
+      "/record/a%2Fb",
+    );
+  });
+
+  it("offers no record link for a hash that is not in the ledger", () => {
+    render(
+      <ProofResultPanel verdict={{ verdict: "unknown", details: [], displayHash: VALID_HASH }} />,
+    );
+    expect(screen.getByText("NOT FOUND")).toBeInTheDocument();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
 
   it("draws a match with no named checkpoint as unanchored, not as a pass", () => {

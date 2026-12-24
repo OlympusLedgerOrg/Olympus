@@ -68,6 +68,37 @@ Before opening a documentation PR:
 
 All contributions are licensed under Apache 2.0.
 
+### Commit attribution
+
+Use accurate author and committer identities. Only add a co-author trailer if
+the identified person actually contributed and their identity has been verified.
+Never derive a GitHub noreply address from an AI tool's display name. Describe
+AI assistance in prose or the pull request description instead. DCO sign-offs
+must identify the contributor making the certification; AI tool names are not
+a substitute for that certification.
+
+#### Historical attribution correction (December 23, 2026)
+
+The following pre-v1 commits have AI-assistance trailers with mistakenly
+constructed GitHub noreply addresses. Those addresses resolve to unrelated
+GitHub users, rather than the intended AI tools.
+
+| Commit | Erroneous address | Trailer |
+| --- | --- | --- |
+| [46af85c3](https://github.com/OlympusLedgerOrg/Olympus/commit/46af85c311506ed5b6aa1233bfbf445bc6a59ad6) | `dot@users.noreply.github.com` | Co-authored-by, Signed-off-by |
+| [49e64c1f](https://github.com/OlympusLedgerOrg/Olympus/commit/49e64c1fb06b9c8abb807f1b565348cbabd984fe) | `dot@users.noreply.github.com` | Co-authored-by |
+| [5821d06e](https://github.com/OlympusLedgerOrg/Olympus/commit/5821d06e2aee738e34ca5ac2eb28dbb3ec249a0e) | `juno@users.noreply.github.com` | Co-authored-by |
+
+These credits were intended to describe AI-assisted development, not human
+contributions from the unrelated accounts. The maintainer's history review
+found no matching author or committer identity for those accounts. The
+mistaken trailers are not evidence of a contribution or DCO certification by
+those users, nor evidence of wrongdoing on their part.
+
+The original commit history is preserved. This note corrects attribution
+only; it does not change the project's license, the obligations of legitimate
+contributors, or any underlying code.
+
 ### Developer Certificate of Origin (DCO)
 
 Every commit must be signed off under the [Developer Certificate of Origin

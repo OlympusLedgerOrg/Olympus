@@ -155,8 +155,7 @@ export default function AdminPage() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-API-Key": adminKey,
-          "X-Admin-Key": adminKey,
+          "X-API-Key": adminKey.trim(),
         },
         body: JSON.stringify({
           email: email.trim(),
