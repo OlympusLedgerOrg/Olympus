@@ -169,14 +169,12 @@ A: See [../SECURITY.md](../SECURITY.md) for coordinated disclosure.
 | [../clients/cli/README.md](../clients/cli/README.md) | Dataset engineers | 10 min | Build, commit and prove dataset manifests |
 | [adr/](adr/)                                       | Architects, crypto experts | varies | Protocol design decisions                                    |
 | [plans/](plans/)                                   | Developers                 | varies | Live design references for in-flight work                    |
-| [archive/](archive/)                               | Historians                 | varies | Shipped planning/handoff docs, kept as provenance            |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md)           | Contributors               | 10 min | How to submit PRs                                            |
 | [MAINTAINERS.md](MAINTAINERS.md)                   | Contributors               | 5 min  | Roles and ladder                                             |
 | [ONBOARDING.md](ONBOARDING.md)                     | New developers             | 20 min | Dev environment and first contribution                       |
 | [ROADMAP.md](ROADMAP.md)                           | Everyone                   | 10 min | Direction and v1.0 milestones                                |
 | [GRANTS.md](GRANTS.md)                             | Grant reviewers            | 10 min | Grant brief and reviewer framing                             |
 | [DEMO.md](DEMO.md)                                 | Evaluators                 | 15 min | Desktop commit / verify walkthrough                          |
-| [archive/build-week-2026/](archive/build-week-2026/) | Historians                 | varies | Archived Build Week 2026 submission documents                |
 | [../AGENTS.md](../AGENTS.md)                       | Developers                 | 5 min  | Critical invariants                                          |
 | [../SECURITY.md](../SECURITY.md)                   | Security researchers       | 5 min  | Coordinated disclosure                                       |
 

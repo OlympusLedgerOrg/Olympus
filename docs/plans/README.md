@@ -5,6 +5,5 @@ and migration notes — kept beside the code they describe.
 
 Each document opens with its own `Status` line; read that before relying on
 anything here, since this folder holds open drafts alongside recently decided
-work. When the described work ships, record the evidence in that status line and
-move the file to [`../archive/`](../archive/), which holds shipped working
-documents as provenance.
+work. When the described work ships or is decided, record the outcome in the ADR
+it belongs to and delete the plan; git history keeps it.
