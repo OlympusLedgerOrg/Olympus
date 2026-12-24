@@ -1,8 +1,10 @@
 # tools
 
 Local developer and agent tooling. None of it ships in the app or the server.
-Each folder has its own README with setup and commands; run a tool's tests with
-its `pnpm <name>:test` script (all of them run in `pnpm tooling:check`).
+Each folder has its own README with setup and commands. Most tools run their
+tests with a `pnpm <name>:test` script, and `pnpm tooling:check` runs those.
+`wiserepo` has its own dependencies and runs `npm test` from `tools/wiserepo`,
+which CI runs on every change to it.
 
 | Tool                          | What it does                                                                                      |
 | ----------------------------- | ------------------------------------------------------------------------------------------------- |
