@@ -108,7 +108,7 @@ pub struct AnchoringConfig {
     /// Operator-pinned Bitcoin mainnet block-header manifest used to turn a
     /// structurally upgraded OTS receipt into verified evidence. Without it a
     /// calendar's claimed block height and Merkle root are unverified hearsay,
-    /// so the upgrade cron refuses to run rather than mark receipts verified.
+    /// so the upgrade cron still embeds them but never marks a receipt verified.
     pub ots_bitcoin_headers_path: Option<std::path::PathBuf>,
     /// Cron interval in seconds for the periodic anchor task (audit H-A1),
     /// which also controls the delay between own-checkpoint attempts. Loaded
@@ -227,7 +227,8 @@ impl AnchoringConfig {
                     Err(e) => {
                         tracing::error!(
                             "OLYMPUS_ANCHOR_OTS_BITCOIN_HEADERS is invalid and will be ignored; \
-                             OTS receipts cannot be upgraded to verified evidence: {e}"
+                             OTS receipts cannot be marked verified until it is fixed and Olympus \
+                             is restarted: {e}"
                         );
                         None
                     }
