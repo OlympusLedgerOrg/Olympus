@@ -12,7 +12,6 @@ const ICON: Record<VerdictWord, string> = {
   UNANCHORED: "◷",
   INVALID: "✗",
   "NOT FOUND": "?",
-  "NOT CHECKED": "?",
 };
 
 export default function VerdictFrame({

@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Olympus Contributors
  * SPDX-License-Identifier: Apache-2.0 */
 
-/* The verify, record and dataset pages. Colours come from the active skin's tokens. */
+/* The verify and record pages. Colours come from the active skin's tokens. */
 .home {
   --home-ink: var(--fg-1);
   --home-soft: var(--fg-2);
@@ -296,7 +296,7 @@ html.skin-glitch .home .command-card strong {
   font-size: 0.8rem;
 }
 
-/* ── Record and dataset pages ──────────────────────────────────────────── */
+/* ── Record page ─────────────────────────────────────────────────────── */
 .home .back-link {
   display: inline-block;
   margin-bottom: 1.5rem;
@@ -325,16 +325,8 @@ html.skin-glitch .home .command-card strong {
   margin: 1.5rem 0 0;
 }
 .page-actions,
-.page-block,
 .page-raw {
   margin-top: 1.5rem;
-}
-.page-block h2 {
-  margin: 0 0 0.6rem;
-  color: var(--home-ink);
-  font-family: var(--font-body-public);
-  font-size: 1.05rem;
-  font-weight: 600;
 }
 .verdict-rows {
   margin-bottom: 0;
@@ -390,27 +382,6 @@ html.skin-glitch .home .command-card strong {
   font-size: 0.78rem;
   line-height: 1.5;
 }
-.page-table {
-  overflow-x: auto;
-}
-.page-table table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.84rem;
-  text-align: left;
-}
-.page-table :is(th, td) {
-  padding: 0.5rem 1rem 0.5rem 0;
-  border-top: 1px solid var(--border-2);
-  color: var(--home-ink);
-  white-space: nowrap;
-}
-.page-table th {
-  border-top: 0;
-  color: var(--home-soft);
-  font-weight: 400;
-}
-
 /* ── Side column ───────────────────────────────────────────────────────── */
 .recent-panel > header {
   display: flex;
