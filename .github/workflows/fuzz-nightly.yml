@@ -252,8 +252,10 @@ jobs:
       - name: Build the Rust oracle
         run: cargo build --locked --release --manifest-path fuzz/Cargo.toml --example canon_oracle
 
-      - name: Replay recorded divergences
-        run: python3 -I fuzz/differential/run.py --replay fuzz/differential/known_divergences.tsv
+      - name: Self-test the classifier and replay recorded divergences
+        run: |
+          python3 -I fuzz/differential/run.py --self-test fuzz/differential/known_divergences.tsv
+          python3 -I fuzz/differential/run.py --replay fuzz/differential/known_divergences.tsv
 
       - name: Differential run (1M generated inputs plus the corpus)
         env:

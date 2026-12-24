@@ -230,12 +230,28 @@ def last_wins(text: str) -> str:
         return text
 
 
+def mark_runs(text: str) -> list[list[str]]:
+    """Each starter with the marks after it (NFD), the marks in sorted order.
+
+    A mark is a character with a nonzero combining class, or one these tables
+    leave unassigned (Unicode 17 may make it a mark). NFC only reorders and
+    composes inside such a run, so two outputs that differ by tables alone
+    have the same runs.
+    """
+    runs: list[list[str]] = []
+    for ch in unicodedata.normalize("NFD", text):
+        if runs and (unicodedata.combining(ch) or unicodedata.category(ch) == "Cn"):
+            runs[-1].append(ch)
+        else:
+            runs.append([ch])
+    return [[run[0], *sorted(run[1:])] for run in runs]
+
+
 def same_code_points(a: str, b: str) -> bool:
-    """Both accepted, with the same code points in another order or composition."""
+    """Both accepted, differing only in mark order or composition within runs."""
     if not (accepted(a) and accepted(b)):
         return False
-    decomposed = [sorted(unicodedata.normalize("NFD", bytes.fromhex(x[3:]).decode())) for x in (a, b)]
-    return decomposed[0] == decomposed[1]
+    return mark_runs(bytes.fromhex(a[3:]).decode()) == mark_runs(bytes.fromhex(b[3:]).decode())
 
 
 class Explainer:
@@ -454,6 +470,37 @@ def replay(cmds: dict[str, "Oracle"], path: Path) -> int:
     return 1 if bad else 0
 
 
+def self_test(cmds: dict[str, "Oracle"], path: Path) -> int:
+    """Every pinned row must stay explained, and lose its explanation when the
+    other side's answer is swapped for an unrelated one."""
+    rows = [l.split("\t") for l in path.read_text().splitlines() if l and not l.startswith("#")]
+    explainer, bad = Explainer(cmds), 0
+    for row in rows:
+        data = bytes.fromhex(row[1])
+        r = {"rust": row[2], "python": row[3], "js": row[4]}
+        side = "python" if row[5].startswith("python") else "js"
+        tampered = ["err TypeError", "ok " + b'"x"'.hex()]
+        if explainer.explain(data, side, r) != row[5]:
+            bad += 1
+            print(f"{row[0]}: not explained as {row[5]}")
+        for answer in tampered:
+            if explainer.explain(data, side, {**r, side: answer}):
+                bad += 1
+                print(f"{row[0]}: {side} answer {short(answer)} was explained")
+    # Same code points as a table-only difference would give, but two letters
+    # swapped, which no NFC reordering does.
+    data = '"ab\u0897\u0f7b"'.encode()
+    r = evaluate(cmds, [data])[0]
+    if explainer.explain(data, "python", r) != "python-unicode-tables":
+        bad += 1
+        print("letters-and-marks: the real Python answer is not explained")
+    if explainer.explain(data, "python", {**r, "python": "ok " + '"ba\u0897\u0f7b"'.encode().hex()}):
+        bad += 1
+        print("letters-and-marks: swapped letters were explained")
+    print(f"self-test on {len(rows)} rows, {bad} failures")
+    return 1 if bad else 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--iterations", type=int, default=20000, help="generated inputs")
@@ -462,6 +509,7 @@ def main() -> int:
     ap.add_argument("--libfuzzer-corpus", action="append", default=[], help="fuzz_canonicalize_bytes corpus")
     ap.add_argument("--rust-bin", default=str(REPO / "fuzz" / "target" / "release" / "examples" / "canon_oracle"))
     ap.add_argument("--replay", help="check a known_divergences.tsv still holds")
+    ap.add_argument("--self-test", help="check the classifier against a known_divergences.tsv")
     ap.add_argument("--examples", type=int, default=2, help="shortest inputs printed per class")
     args = ap.parse_args()
 
@@ -473,6 +521,8 @@ def main() -> int:
     cmds = start_oracles(rust_bin)
     if args.replay:
         return replay(cmds, Path(args.replay))
+    if args.self_test:
+        return self_test(cmds, Path(args.self_test))
 
     rng = random.Random(args.seed)
     inputs = tsv_inputs() + corpus_inputs(args.corpus, args.libfuzzer_corpus) + [generate(rng) for _ in range(args.iterations)]

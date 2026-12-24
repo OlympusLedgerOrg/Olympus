@@ -13,7 +13,8 @@ Rust is the reference, so a disagreement is charged to the side that differs
 from it. It counts as a known class below only when Rust, fed the input
 rewritten the way that side reads it (BOM dropped, numbers as doubles or
 28-digit decimals, earlier duplicate keys dropped), gives that side's exact
-answer, or that side refuses a number it cannot hold. Anything else is
+answer, or that side refuses a number it cannot hold, or (Unicode classes only)
+the outputs differ just in mark order inside a starter's run of marks. Anything else is
 `UNEXPLAINED-<side>`, shrunk; Python and JS agreeing against Rust is also
 `RUST-OUTVOTED`, the shape a Rust bug would take. Either exits 1.
 
@@ -23,7 +24,13 @@ cargo build --release --manifest-path fuzz/Cargo.toml --example canon_oracle
 python3 -I fuzz/differential/run.py --iterations 200000 --seed 1
 python3 -I fuzz/differential/run.py --libfuzzer-corpus fuzz/corpus/fuzz_canonicalize_bytes
 python3 -I fuzz/differential/run.py --replay fuzz/differential/known_divergences.tsv
+python3 -I fuzz/differential/run.py --self-test fuzz/differential/known_divergences.tsv
 ```
+
+`--self-test` checks the classifier itself: every pinned row must stay
+explained, and must stop being explained when its answer is swapped for an
+unrelated error or unrelated bytes, or (Unicode) for letters reordered around
+a mark.
 
 Inputs: the conformance TSVs, corpus directories, and a seeded generator for
 malformed UTF-8, number edges and escapes (surrogates, bad `\u`, raw controls,
