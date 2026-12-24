@@ -97,8 +97,8 @@ pub struct ObjectDescription {
 /// "word" produced by a content stream with no whitespace at all.
 pub const WORD_TEXT_CHARS: usize = 64;
 
-/// One committed word-format segment (`pdf-textrun` or `xml-word`), described
-/// for the producer UI.
+/// One committed word-format segment (`pdf-textrun`, `xml-word` or
+/// `ooxml-word`), described for the producer UI.
 ///
 /// The word formats commit a **partition** of the artifact (RFC-0001 /
 /// RFC-0002): word leaves in `0..W-1` and container leaves in `W..N-1`. Both are listed, because
@@ -114,14 +114,17 @@ pub struct SegmentDescription {
     /// Committed `segment_id`.
     pub segment_id: u32,
     /// `word` — a hideable text word; `skeleton` — a content object's committed
-    /// skeleton; `object` — a non-content object's body.
+    /// skeleton; `object` — a non-content object's body; `part` — an Office
+    /// package part.
     pub kind: &'static str,
-    /// Whether this segment may appear in a redaction request. False for every
-    /// container leaf; hiding one would blank a whole object, and for a skeleton
-    /// would destroy the proof that the container is intact.
+    /// Whether this segment may appear in a redaction request. False for a
+    /// container leaf other than an opaque Office part: hiding one would blank a
+    /// whole object, and for a skeleton would destroy the proof that the container
+    /// is intact.
     pub redactable: bool,
     /// The indirect object this segment lives in (for a word, the content
-    /// object that shows it). `0` for `xml-word`, which has no PDF object.
+    /// object that shows it). `0` for `xml-word` and `ooxml-word`, which have
+    /// no PDF object.
     pub obj_id: u32,
     /// 1-based page, when the page tree resolves it. Fail-soft.
     pub page: Option<u32>,
@@ -133,6 +136,18 @@ pub struct SegmentDescription {
     /// Committed byte length, matching the manifest's `byte_length` for this
     /// segment.
     pub byte_length: u64,
+    /// `ooxml-word` only: the first segment of the visible word this is one piece
+    /// of, when the file splits it. All pieces are hidden together, and `text` is
+    /// the whole word on each.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<u32>,
+    /// `ooxml-word` words only: whether the word is on the page. `false` for stored
+    /// copies such as document properties.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shown: Option<bool>,
+    /// `ooxml-word` only: where the word is, such as `Slide 3` or `Pay B7`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
 }
 
 /// Extract a short printable preview from a content-stream **payload** (already
