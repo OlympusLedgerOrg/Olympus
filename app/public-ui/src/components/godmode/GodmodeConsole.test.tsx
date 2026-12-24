@@ -150,9 +150,26 @@ describe("GodmodeConsole", () => {
     expect(alerts.getByText("3 Bitcoin timestamps pending for over a day")).toBeInTheDocument();
     expect(alerts.getByText(/so it was not checked/)).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Attention" })).not.toBeInTheDocument();
-    // Nothing here can test a calendar, so the banner must not offer to.
+    // The preview page passes no control, so the banner must not offer one.
     expect(alerts.queryByRole("link")).not.toBeInTheDocument();
     expect(alerts.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("puts a finding's control with that finding, wherever it is shown", () => {
+    const controls = { "ots-slow": <button type="button">check</button> };
+    const page = (s: ConsoleSnapshot) => (
+      <MemoryRouter>
+        <GodmodeConsole snapshot={s} now={NOW} controls={controls} />
+      </MemoryRouter>
+    );
+    const { rerender } = render(page(buildScenario("slow", NOW)));
+    expect(region("Alerts").getByRole("button", { name: "check" })).toBeInTheDocument();
+    // With a critical finding on top, the slow timestamp moves to the list.
+    rerender(page(buildScenario("attention", NOW)));
+    expect(region("Alerts").queryByRole("button")).not.toBeInTheDocument();
+    expect(region("Attention").getByRole("button", { name: "check" })).toBeInTheDocument();
+    rerender(page(base));
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 
   it("lists the findings the banner does not show, once each", () => {
