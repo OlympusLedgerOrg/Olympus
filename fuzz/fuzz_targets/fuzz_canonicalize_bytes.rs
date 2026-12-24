@@ -26,8 +26,8 @@
 //!    numbers, two canonicalize to the same bytes exactly when they are the
 //!    same decimal value (the property the i64 exponent wrap once broke).
 //!
-//! Comparing this encoder with the Python and JavaScript encoders needs a
-//! second encoder and lives outside libFuzzer; this target covers the rest.
+//! `fuzz/differential/run.py` compares this encoder with the Python and
+//! JavaScript encoders; this target covers what needs no second encoder.
 #![no_main]
 
 use arbitrary::{Arbitrary, Unstructured};

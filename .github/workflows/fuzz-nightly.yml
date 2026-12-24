@@ -215,3 +215,51 @@ jobs:
         with:
           path: ${{ matrix.fuzz_root }}/corpus/${{ matrix.target }}
           key: ${{ steps.restore-corpus.outputs.cache-primary-key }}
+
+  # Canonical JSON against the Python and JS encoders (fuzz/differential/):
+  # an unexplained divergence or a changed recorded answer fails the job.
+  canonical-json-differential:
+    name: canonical JSON differential (Rust vs Python vs JS)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.19.0"
+
+      - name: Install the JS verifier
+        working-directory: verifiers/javascript
+        run: npm ci
+
+      # Last night's fuzz_canonicalize_bytes corpus, when there is one.
+      - name: Restore fuzz corpus
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: fuzz/corpus/fuzz_canonicalize_bytes
+          key: fuzz-corpus-fuzz_canonicalize_bytes-${{ github.run_number }}
+          restore-keys: |
+            fuzz-corpus-fuzz_canonicalize_bytes-
+
+      - name: Build the Rust oracle
+        run: cargo build --locked --release --manifest-path fuzz/Cargo.toml --example canon_oracle
+
+      - name: Self-test the classifier and replay recorded divergences
+        run: |
+          python3 -I fuzz/differential/run.py --self-test fuzz/differential/known_divergences.tsv
+          python3 -I fuzz/differential/run.py --replay fuzz/differential/known_divergences.tsv
+
+      - name: Differential run (1M generated inputs plus the corpus)
+        env:
+          SEED: ${{ github.run_number }}
+        run: >-
+          python3 -I fuzz/differential/run.py --iterations 1000000 --seed "$SEED"
+          --libfuzzer-corpus fuzz/corpus/fuzz_canonicalize_bytes
