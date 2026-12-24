@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import type { VerdictState } from "../lib/types";
 import { anchorOf, describeVerdict } from "../lib/verdictCopy";
 import CopyButton from "./CopyButton";
@@ -298,6 +299,9 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
       </details>
 
       <div className="proof-result-actions">
+        {result.proof_id && (
+          <Link to={`/record/${encodeURIComponent(result.proof_id)}`}>View record</Link>
+        )}
         <button type="button" onClick={() => copyText(receiptJson)}>
           COPY_RECEIPT_JSON
         </button>
