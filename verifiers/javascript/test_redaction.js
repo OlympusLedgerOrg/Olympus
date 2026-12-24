@@ -79,11 +79,10 @@ const FORMAT_TAGS = new Set([
   "xml-word",
 ]);
 // Recognised but refused, with the reason surfaced so a rejection is never
-// mistaken for an unknown/typo'd tag. Empty: RFC-0001 promoted pdf-textrun and
-// RFC-0002 step 2 promoted xml-word. Kept because this is how a future format
-// gets refused BY NAME rather than falling through to "unknown format", which
-// reads as a typo.
-const REJECTED_FORMATS = new Map();
+// mistaken for an unknown/typo'd tag. `ooxml-word`
+// (docs/rfcs/0000-ooxml-word-partition.md) has a producer behind a non-default
+// feature and no verifier arm yet.
+const REJECTED_FORMATS = new Map([["ooxml-word", "ooxml-word is not supported by this verifier"]]);
 const REDACTED_XML_WORD_TOKEN = Buffer.from("REDACTED");
 const REDACTION_TEXT_TOKEN = Buffer.from("[REDACTED]\n");
 // pdf-xref-stream trim charset (ADR-0030 §3): SP, TAB, CR, LF, FF, NUL. Includes
@@ -1567,6 +1566,12 @@ async function main() {
   }
 
   // 2. Structural and canonical-form rejects.
+  assert.throws(
+    () => verifyV4({ format: "ooxml-word" }, Buffer.alloc(32), "ooxml-word"),
+    { message: "ooxml-word is not supported by this verifier" },
+    "a format with no verifier yet is refused by name",
+  );
+  checks += 1;
   {
     const base = formatBundle("text-line");
     const stub = (n, segments) => ({

@@ -99,11 +99,12 @@ const FORMATS: [&str; 6] = [
 /// Formats that are recognised but refused, with the reason surfaced to the
 /// caller so a rejection is never mistaken for an unknown/typo'd tag.
 ///
-/// Empty: RFC-0001 promoted `pdf-textrun` and RFC-0002 step 2 promoted
-/// `xml-word`. Kept because the mechanism is how a future format gets refused
-/// *by name* rather than falling through to "unknown format", which would be
-/// indistinguishable from a typo.
-const REJECTED_FORMATS: [(&str, &str); 0] = [];
+/// `ooxml-word` (`docs/rfcs/0000-ooxml-word-partition.md`) has a producer behind a
+/// non-default feature and no verifier arm yet. It is refused *by name* rather than
+/// falling through to "unknown format", which would be indistinguishable from a
+/// typo.
+const REJECTED_FORMATS: [(&str, &str); 1] =
+    [("ooxml-word", "ooxml-word is not supported by this verifier")];
 /// Destruction token written over a redacted word inside a literal `( … )`
 /// operand. Must match `pdf_textrun::REDACTED_WORD_TOKEN` byte for byte.
 const REDACTED_WORD_TOKEN: &[u8] = b"REDACTED";
@@ -2591,6 +2592,13 @@ mod tests {
             &downgrade,
             "protocol/format downgrade",
             "unknown format",
+        );
+        downgrade.format = "ooxml-word".to_string();
+        must_reject(
+            &c,
+            &downgrade,
+            "a format with no verifier yet is refused by name",
+            "ooxml-word is not supported by this verifier",
         );
 
         let (pc, pdf) = pdf_bundle();

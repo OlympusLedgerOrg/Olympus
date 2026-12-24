@@ -404,6 +404,13 @@ describe("redactionBinding V4: structural and canonical-form rejects", () => {
     expect(() => v4FoldRoot([new Uint8Array(32)])).toThrow(/N out of/);
     expect(() => revealedContentBytes("unknown", new Uint8Array(), "")).toThrow(/unknown format/);
     expect(() =>
+      verifyV4(
+        { version: 4, format: "ooxml-word" } as RedactionBundle,
+        new Uint8Array(32),
+        "ooxml-word",
+      ),
+    ).toThrow("ooxml-word is not supported by this verifier");
+    expect(() =>
       revealedContentBytes("pdf-xref-stream", new TextEncoder().encode("obj only"), ""),
     ).toThrow(/framing not found/);
   });

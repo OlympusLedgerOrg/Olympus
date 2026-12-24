@@ -55,6 +55,7 @@ pull request. If you are unsure, open a `governance`-tagged issue and ask.
 | RFC | Title | Status |
 |-----|-------|--------|
 | [RFC-0001](0001-textrun-container-commitment.md) | Commit the container for `pdf-textrun` so the format can be promoted | Accepted (2026-08-02) |
+| [RFC-0000](0000-ooxml-word-partition.md) | Word redaction for Office files (`ooxml-word`) | Draft |
 | [RFC-0000](0000-transparency-receipts.md) | SCITT-style transparency receipts for Olympus bundles | Draft |
 | [RFC-0000](0000-width-preserving-redaction.md) | Width-preserving redaction for `pdf-textrun` | Draft |
 | [RFC-0000](0000-commercial-deployment-licensing.md) | Commercial deployment licensing with open verification | Draft |

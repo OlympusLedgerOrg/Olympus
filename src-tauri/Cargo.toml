@@ -83,6 +83,10 @@ textrun-segmenter = [  ]
 # skeleton but not redactable; words are whitespace runs, so punctuation stays
 # attached.
 xml-segmenter = [  ]
+# Office word redaction (`zk::segment::ooxml_word`,
+# `docs/rfcs/0000-ooxml-word-partition.md`). Off by default until the three
+# verifiers accept `ooxml-word`; they refuse it by name today. Uses the `xml-word` tokenizer.
+ooxml-word-segmenter = [ "xml-segmenter" ]
 federation = [
   "dep:arti-client",
   "arti-client/static-sqlite",
