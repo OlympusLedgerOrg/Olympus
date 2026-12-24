@@ -51,12 +51,12 @@ We follow a **coordinated disclosure** model:
 
 5. **Scope** — see the threat model (`docs/threat-model.md`) for the audit perimeter; a dedicated pentest scope document is planned.
 
-### Contact + PGP
+### Contact
 
 - **Preferred:** the GitHub Private Security Advisory ("Report a vulnerability"
   button in the Security tab), which is always available.
-- **Email:** `olympusledgerorg@gmail.com` (use the GitHub advisory for sensitive
-  details).
+- **Email:** `olympusledgerorg@gmail.com`. No PGP key is published for it,
+  so send sensitive details through the GitHub advisory instead.
 
 ---
 
@@ -162,38 +162,67 @@ The following operational security practices are **required** for production dep
 
 ### Signing Key Protection
 
-The `OLYMPUS_INGEST_SIGNING_KEY` environment variable contains the Ed25519 private key
-for signing shard headers. **This key must be protected with the following controls:**
+A production node holds five signing and blinding secrets, each with its own job:
+
+- `OLYMPUS_CHECKPOINT_PQ_KEY_FILE` — the SLH-DSA key that signs checkpoints, which
+  cover each shard's roots. Whoever holds it can sign a false history. Without it
+  the node signs no checkpoints.
+- `OLYMPUS_CREDENTIAL_PQ_KEY_FILE` — the SLH-DSA key that issues and revokes
+  credentials, which grant API scopes.
+- `OLYMPUS_REDACTION_PQ_KEY_FILE` — the SLH-DSA key that signs redaction bundles.
+- `OLYMPUS_INGEST_SIGNING_KEY` — the Ed25519 ingest key. It signs neither
+  checkpoints nor current (V5) redaction bundles.
+- `OLYMPUS_REDACTION_BLIND_SECRET` — the blinding secret that keeps redacted
+  content hidden.
+
+The three `*_KEY_FILE` variables name a file; the other two hold the secret
+itself. When no checkpoint key file is configured, desktop first-operator setup
+creates one at `<app-data>/keys/checkpoint-pq.key`. Generate SLH-DSA keys with
+`olympus-pq-keygen`, a separate key for each role, as described in
+[docs/key-rotation.md](docs/key-rotation.md#post-quantum-signing-keys-checkpoint-credential-and-redaction).
+
+**These secrets must be protected with the following controls:**
 
 1. **Never commit to source control** — Use secret managers (HashiCorp Vault, AWS
-   Secrets Manager, Azure Key Vault, or GCP Secret Manager).
-2. **Persist, then rotate carefully** — The signing key **must be durably held
-   by the operator**: Olympus itself never writes it to disk or database, so
-   the secret-manager copy is the only durable one, and losing it (ephemeral,
-   un-escrowed keys) makes historical signed roots unverifiable. Rotate only by
-   following the documented procedure in
+   Secrets Manager, Azure Key Vault, or GCP Secret Manager). Keep key files
+   readable by their owner only; Olympus refuses to load an SLH-DSA key file that
+   other users can access.
+2. **Persist, then rotate carefully** — Keep an access-controlled backup of every
+   secret above, separate from the database backup. Olympus never writes
+   `OLYMPUS_INGEST_SIGNING_KEY` to disk or database, so your copy is the only
+   durable one. A lost signing key cannot sign anything new, so a successor has to
+   be generated and pinned. Rotate only by following
    [docs/key-rotation.md](docs/key-rotation.md) (and immediately on suspected
-   compromise), keeping the old public key trusted for verification of
-   historical roots. For SBT/credential issuer keys (SLH-DSA), historical
-   acceptance is configured through the key-ID pins in
-   `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`, whose optional validity windows
-   bound each key's issuing period.
+   compromise). After a routine rotation, keep the retired **public** key
+   available so that historical signatures still verify. Checkpoint and credential
+   keys are pinned by key ID in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` and
+   `OLYMPUS_CREDENTIAL_PQ_TRUSTED_KEYS`, with optional validity windows, until the
+   node accepts an ADR-0041 genesis; after that the active trust list decides.
+   Do not rotate the blinding secret as routine: see the
+   [runbook](docs/key-rotation.md#avoid-rotating-olympus_redaction_blind_secret).
 3. **Restrict process access** — Run the Olympus API in a container or VM with
-   restricted process listing (`hidepid=2` for procfs) to prevent key extraction
-   from `/proc/PID/environ`.
-4. **Audit access** — Log all access to the secret manager containing the key.
+   restricted process listing (`hidepid=2` for procfs) to prevent extraction
+   of the environment-held secrets from `/proc/PID/environ`.
+4. **Audit access** — Log all access to the secret manager containing the keys.
 5. **Hardware security modules (HSM)** — For high-assurance deployments, consider
    using an HSM or cloud KMS for key material (integration is future work).
 
 ### API Key Management
 
-API keys for the `/ingest/*` endpoints must be:
+API keys are stored in the database (`api_keys`), as BLAKE3 hashes only. The raw
+key is shown once, when it is created. `OLYMPUS_API_KEYS_JSON` belonged to the
+retired Python server: nothing reads it, so setting it neither adds nor revokes a
+key. Operators should:
 
-1. **Pre-hashed** — Store only BLAKE3 hashes of API keys in `OLYMPUS_API_KEYS_JSON`.
-   Never store raw API key values.
-2. **Scoped** — Assign minimal required scopes (`ingest`, `commit`, `verify`) per key.
-3. **Expiring** — Set realistic `expires_at` timestamps and rotate before expiry.
-4. **Audited** — All key registrations are logged to the security audit ledger.
+1. **Limit scopes** — Give each key only the scopes it needs. The valid scopes are
+   `read`, `write`, `ingest`, `commit`, `verify`, `prove` and `admin`.
+2. **Watch expiry** — Keys created through `POST /auth/keys` last 90 days by
+   default. Pass `expires_at` to choose another date, but a key never outlives the
+   key that created it. Keys minted through `POST /admin/users/{user_id}/keys`
+   **do not expire**, so review them regularly and revoke any that are no longer
+   needed.
+3. **Replace, then revoke** — Rotate by creating a new key and revoking the old
+   one. A lost key cannot be recovered from its hash.
 
 ### Ed25519 Signing Keys
 
@@ -203,14 +232,14 @@ ledger, dataset, witness, or federation payloads.
 
 Current provisioning:
 
-- Shard/header signing uses `OLYMPUS_INGEST_SIGNING_KEY` from the operator
-  environment. It is blocked outside development when the dev-signing-key flag
-  is enabled.
+- The node's ingest key comes from `OLYMPUS_INGEST_SIGNING_KEY` in the operator
+  environment. Production refuses to start when the dev-signing-key flag is
+  enabled. Checkpoints are signed with the SLH-DSA checkpoint key, not this one.
 - Account signing keys are registered as public keys via `POST /key/signing`.
   The database stores only public key material plus account binding and audit
   metadata.
-- `tools/signing_key_cli.py` can generate an Ed25519 keypair locally. The
-  private key remains with the operator/user and must not be sent to Olympus.
+- Generate account Ed25519 keypairs locally. The private key stays with the
+  operator/user and must not be sent to Olympus.
 - `POST /key/signing/dev-generate` is a first-boot convenience path that returns
   private key material once. It is gated behind the **opt-in `dev-signing-route`
   Cargo feature, which is OFF by default** — production builds (and ordinary
@@ -402,9 +431,9 @@ role of federation checkpoint gossip / quorum credentials.
 > current Rust/Tauri app.** The variable is read by no code; do not set it.
 
 SMT writes are serialized — not gated by a session secret — through
-`NodeBackend::acquire_write_lock` (`pg_advisory_lock` against the embedded
-PostgreSQL, or an in-memory `tokio::Mutex`), held across the read-modify-write
-in `update_batch`. This is a **concurrency** control (it prevents stale-cache
+`NodeBackend::begin_write`, whose transaction covers the whole read-modify-write
+in `update_batch` (`pg_advisory_xact_lock` on PostgreSQL, `BEGIN IMMEDIATE` on
+SQLite, or an in-memory `tokio::Mutex`). This is a **concurrency** control (it prevents stale-cache
 stomp between concurrent writers), **not** an authorization control against an
 attacker with direct database access.
 
@@ -432,6 +461,6 @@ key to swap (ADR-0045 retired the Circom stack and deleted its circuits,
 ceremony keys and manifests). The one zero-knowledge statement `/zk/verify`
 checks is `canonicalization_receipt_inclusion`: a RISC Zero receipt verified
 against the guest image ID pinned in the binary, composed with a BLAKE3 SMT
-membership proof under a shard root whose `SmtRootAttestation` verifies under a
-trusted `CheckpointAuthority` key. Changing the pinned image ID is a code
+membership proof under a shard root that a stored checkpoint covers, where that
+checkpoint's SLH-DSA signature verifies under a trusted checkpoint key. Changing the pinned image ID is a code
 change, not a file on disk.
