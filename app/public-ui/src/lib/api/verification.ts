@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-/** Hash verification, proof bundle verification, record detail and dataset —
+/** Hash verification, proof bundle verification, record detail —
  * the "verify/check something against the ledger" domain. Offline
  * record-existence verification lives in `./monitor`. */
 
@@ -9,8 +9,6 @@ import type {
   ProofVerificationRequest,
   ProofVerificationResponse,
   RecordProofResponse,
-  DatasetResponse,
-  DatasetVerificationResponse,
 } from "../types";
 import { apiFetch } from "./core";
 
@@ -52,24 +50,6 @@ export function verifyProofBundle(
  */
 export function getRecordProof(proofId: string): Promise<RecordProofResponse> {
   return apiFetch<RecordProofResponse>(`/ingest/records/${proofId}`);
-}
-
-// ─── Dataset ──────────────────────────────────────────────────────────────────
-
-/**
- * Fetch full dataset detail.
- * GET /datasets/{dataset_id}
- */
-export function getDataset(datasetId: string): Promise<DatasetResponse> {
-  return apiFetch<DatasetResponse>(`/datasets/${datasetId}`);
-}
-
-/**
- * Run independent verification for a dataset.
- * GET /datasets/{dataset_id}/verify
- */
-export function verifyDataset(datasetId: string): Promise<DatasetVerificationResponse> {
-  return apiFetch<DatasetVerificationResponse>(`/datasets/${datasetId}/verify`);
 }
 
 export type PublicStatsResponse = {
