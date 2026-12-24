@@ -55,6 +55,7 @@ pull request. If you are unsure, open a `governance`-tagged issue and ask.
 | RFC | Title | Status |
 |-----|-------|--------|
 | [RFC-0001](0001-textrun-container-commitment.md) | Commit the container for `pdf-textrun` so the format can be promoted | Accepted (2026-08-02) |
+| [RFC-0002](0002-xml-word-partition.md) | XML word redaction over a partition of the document | Steps 1–2 landed |
 | [RFC-0000](0000-ooxml-word-partition.md) | Word redaction for Office files (`ooxml-word`) | Draft |
 | [RFC-0000](0000-transparency-receipts.md) | SCITT-style transparency receipts for Olympus bundles | Draft |
 | [RFC-0000](0000-width-preserving-redaction.md) | Width-preserving redaction for `pdf-textrun` | Draft |
@@ -68,3 +69,6 @@ than one row may read `RFC-0000` at a time. Numbered entries sort first.
 The content-addressed dataset RFC is the rights-holder-facing counterpart to
 [ADR-0027](../adr/ADR-0027-dataset-manifest-commitments.md); the AI Act mapping
 of both layers is in [`docs/compliance/eu-ai-act-mapping.md`](../compliance/eu-ai-act-mapping.md).
+Its companions are [dataset-similarity.md](dataset-similarity.md) (near-duplicate
+proofs) and [dataset-proof-research.md](dataset-proof-research.md) (private-proof
+experiments), both outside v1.
