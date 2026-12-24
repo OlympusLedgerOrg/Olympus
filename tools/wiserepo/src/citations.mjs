@@ -62,7 +62,7 @@ export function extractCitations(text) {
 const DIFF_HEADER_PREFIX = /^[ab]\//;
 
 // A Markdown link written relative to a doc rather than the repo root:
-// `[docs/development.md](../docs/development.md)` (qwen3.5:9b, a correct answer
+// `[docs/guides/development.md](../docs/guides/development.md)` (qwen3.5:9b, a correct answer
 // whose link target scored as fabricated). The leading `../` only re-anchors the
 // path, so the remainder is tried from the root, and only once the literal path
 // has failed. Confinement is unchanged: the remainder goes through the same

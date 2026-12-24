@@ -52,8 +52,8 @@ pnpm install                           # JS deps
 pnpm --filter public-ui build          # production frontend build
 ```
 
-`docs/development.md` owns the rest (nextest, doctests, fmt, clippy,
-`scripts/dev.py`, feature-gated runs); `docs/quickstart.md` owns
+`docs/guides/development.md` owns the rest (nextest, doctests, fmt, clippy,
+`scripts/dev.py`, feature-gated runs); `docs/guides/quickstart.md` owns
 first-time setup. `cargo tauri build` needs no ceremony run: the Groth16
 stack is retired (ADR-0045), and its circuits, keys and setup scripts are
 deleted. Migrations

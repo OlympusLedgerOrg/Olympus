@@ -540,7 +540,7 @@ Two more scorer gaps the 9B exposed, both false fails on correct answers:
 - **"from X to Y"** names X as the replaced value. It is now positional like the
   negations: only a value between `from` and `to` in one clause is attributed,
   so "moves the clamp from 1 to `lastPage - 1`" still scores as a phantom.
-- **A `../` link target.** `[docs/development.md](../docs/development.md)` was
+- **A `../` link target.** `[docs/guides/development.md](../docs/guides/development.md)` was
   reported as a fabricated citation. `src/citations.mjs` now strips a leading
   `../` once the literal path fails, the same fallback it uses for diff-header
   `a/`/`b/` prefixes, and accepts the remainder only if it exists inside the repo.
@@ -583,8 +583,8 @@ This is not hypothetical. The original case set named `crates/`, `src-tauri/`,
 landed, all nine cases blocked and the eval scored nothing. The fix was to
 re-scope the cases, never the policy: the fixture is now committed at
 `app/public-ui/src/pager.js`, and the five `qa` cases read
-`docs/architecture.md`, `docs/quickstart.md`, `docs/development.md`,
-`docs/c2pa-bridge.md` and `app/public-ui/src/App.tsx`. `test/eval.test.mjs`
+`docs/architecture.md`, `docs/guides/quickstart.md`, `docs/guides/development.md`,
+`docs/reference/c2pa-bridge.md` and `app/public-ui/src/App.tsx`. `test/eval.test.mjs`
 asserts every golden case's paths against the policy, so a case that could not
 run fails a test instead of quietly emptying its suite.
 

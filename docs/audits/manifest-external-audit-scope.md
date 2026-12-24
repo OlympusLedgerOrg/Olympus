@@ -62,7 +62,7 @@ clear before the manifest layer is relied on in a regulated submission.
   **Art. 53** training-content/copyright duties of Regulation (EU) 2024/1689.
 - Evidentiary weight of an Olympus inclusion/exclusion proof + ledger anchor in
   (a) a market-surveillance inquiry and (b) civil proceedings (cross-reference
-  `docs/court-evidence.md`).
+  `docs/reference/court-evidence.md`).
 - Interaction with GDPR (Art. 17 erasure evidenced via exclusion proofs) and the
   limits of "committed-hash ≠ faithful-input" (the first-hash trust point).
 

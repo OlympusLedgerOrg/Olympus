@@ -7,7 +7,7 @@ This document covers the operational side of `src-tauri/src/federation/`.
 For the protocol design, see the module-level docs in
 `src-tauri/src/federation/mod.rs`. For the security audit findings that
 motivated each procedure below, see
-[`docs/audits/2026-05-25-zk-anchoring-federation.md`](audits/2026-05-25-zk-anchoring-federation.md).
+[`docs/audits/2026-05-25-zk-anchoring-federation.md`](../audits/2026-05-25-zk-anchoring-federation.md).
 
 ---
 
@@ -77,7 +77,7 @@ operators get a fully-instrumented federation.
 
 Before enabling `OLYMPUS_FEDERATION_ENABLED=1`, operators should understand
 where the federation hot path stands against the May 2026 audit (see
-[`docs/audits/2026-05-25-zk-anchoring-federation.md`](audits/2026-05-25-zk-anchoring-federation.md)).
+[`docs/audits/2026-05-25-zk-anchoring-federation.md`](../audits/2026-05-25-zk-anchoring-federation.md)).
 Status reflects the v0.10 tree:
 
 | ID | Title | Status | Operator-visible impact |
@@ -604,7 +604,7 @@ fully offline against the pinned roster and the caller's trusted issuer keys,
 with no node contact and no chain.
 
 See the dedicated doc for the design and threat model:
-[`docs/federation-quorum-credentials.md`](federation-quorum-credentials.md).
+[`docs/reference/federation-quorum-credentials.md`](../reference/federation-quorum-credentials.md).
 
 **Operator quick reference:**
 

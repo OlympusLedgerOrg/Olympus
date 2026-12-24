@@ -23,7 +23,7 @@ verifiers are Rust and JavaScript.
 
 ## Quick Start
 
-Use [`docs/quickstart.md`](quickstart.md) for the complete prerequisite and
+Use [`docs/guides/quickstart.md`](quickstart.md) for the complete prerequisite and
 platform instructions. The minimum contributor toolchain includes Rust 1.94 or
 newer, Node.js 22.12 or newer, pnpm 11.1.2, the Tauri CLI 2, and the native
 Tauri system dependencies for your operating system.
@@ -150,7 +150,7 @@ hiding leaves, not a SNARK (ADR-0048).
 The rules that must never be broken — hash and domain-prefix formats, key
 persistence, canonical JSON, the SBT scope mapping — are maintained in exactly
 one place:
-**[`AGENTS.md` § Critical Invariants](../AGENTS.md#critical-invariants)**. Read
+**[`AGENTS.md` § Critical Invariants](../../AGENTS.md#critical-invariants)**. Read
 that section before touching crypto, storage, the ledger, or the signer.
 
 This guide deliberately does not repeat them, because a second copy drifts
@@ -164,7 +164,7 @@ RFC 8785's ECMAScript double serialization. Verify such claims against
 
 ## Environment
 
-Common `.env` variables (full list in [AGENTS.md](../AGENTS.md)):
+Common `.env` variables (full list in [AGENTS.md](../../AGENTS.md)):
 
 | Variable | Purpose |
 |---|---|
@@ -178,7 +178,7 @@ Common `.env` variables (full list in [AGENTS.md](../AGENTS.md)):
 | `OLYMPUS_ANCHOR_REKOR_URL` | Ignored with a warning: Rekor submission is disabled |
 | `OLYMPUS_ANCHOR_OTS_CALENDARS` | Comma-separated OpenTimestamps calendars |
 | `DATABASE_URL` | External PostgreSQL runtime role — skips `pg_embed`; production requires `sslmode=verify-full` |
-| `OLYMPUS_DATABASE_MIGRATION_URL` | Distinct migrated-object owner used only for startup migrations; Olympus retains the configured schema and installs the exact table/column matrix in [the external-role contract](external-postgresql-roles.md) |
+| `OLYMPUS_DATABASE_MIGRATION_URL` | Distinct migrated-object owner used only for startup migrations; Olympus retains the configured schema and installs the exact table/column matrix in [the external-role contract](../reference/external-postgresql-roles.md) |
 | `OLYMPUS_DEV_ALLOW_SINGLE_DATABASE_URL=true` | Explicit local/CI compatibility mode that reuses `DATABASE_URL`; refused in production |
 | PostgreSQL `PG*` variables | All connection-shaping variables listed in the external-role contract must be unset; URL session/target overrides are also forbidden |
 | `CORS_ORIGINS` | Explicit comma-separated origins (no wildcards) |
@@ -238,14 +238,14 @@ There's no Docker requirement at runtime. Any historical `docker-compose.yml` re
 
 ## Where to Look Next
 
-- [AGENTS.md](../AGENTS.md) — the single source-of-truth instructions file for any AI agent in this repo. Read this first.
-- [docs/architecture.md](architecture.md) — deeper architecture notes.
-- [docs/court-evidence.md](court-evidence.md) — how the anchoring stack maps to legal evidence requirements.
-- [docs/adr/](adr/) — Architecture Decision Records.
-- [CHANGELOG.md](../CHANGELOG.md) — what landed in each release.
+- [AGENTS.md](../../AGENTS.md) — the single source-of-truth instructions file for any AI agent in this repo. Read this first.
+- [docs/architecture.md](../architecture.md) — deeper architecture notes.
+- [docs/reference/court-evidence.md](../reference/court-evidence.md) — how the anchoring stack maps to legal evidence requirements.
+- [docs/adr/](../adr/) — Architecture Decision Records.
+- [CHANGELOG.md](../../CHANGELOG.md) — what landed in each release.
 
 If you're reading this as a new contributor: start with
 `OLYMPUS_ENV=development OLYMPUS_API_PORT=3737 cargo tauri dev`, poke at the UI,
-then read [src-tauri/src/main.rs](../src-tauri/src/main.rs) and
-[src-tauri/src/server/mod.rs](../src-tauri/src/server/mod.rs) — those two files plus
+then read [src-tauri/src/main.rs](../../src-tauri/src/main.rs) and
+[src-tauri/src/server/mod.rs](../../src-tauri/src/server/mod.rs) — those two files plus
 the layout table above are enough to get oriented.

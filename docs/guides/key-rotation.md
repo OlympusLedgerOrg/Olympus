@@ -5,18 +5,18 @@ the code works today**. It documents what is currently possible, what each rotat
 the exact order of operations that avoids the known traps. There is no Baby Jubjub authority
 key any more (migration `0082`, see the retired-key section below); credential issuer keys are
 SLH-DSA key-ID pins that carry role-scoped grants and validity windows (an
-[ADR-0041](adr/ADR-0041-role-separated-trust-list-rotation.md) subset — see the
+[ADR-0041](../adr/ADR-0041-role-separated-trust-list-rotation.md) subset — see the
 role-scoped coordinator section below). Signed trust-list snapshots and quorum rotation per
-ADR-0041 remain roadmap work — see [ROADMAP.md](ROADMAP.md).
+ADR-0041 remain roadmap work — see [ROADMAP.md](../ROADMAP.md).
 
 Security assumptions behind every procedure here are the ones stated in
-[threat-model.md](threat-model.md), in particular its non-protections: key compromise itself is
+[threat-model.md](../threat-model.md), in particular its non-protections: key compromise itself is
 outside the protocol's guarantees, and **v0.10 has no in-band revocation** — historical
 verification of old-key signatures rests entirely on the operator-configured trusted-issuer
 windows and on out-of-band notice to relying parties. Rotation limits future exposure; it does
 not retroactively distrust anything a compromised key already signed within its window.
 
-Read [court-evidence.md §6.1](court-evidence.md#61-bundle-byte-identity-and-checkpoint-key-rotation)
+Read [court-evidence.md §6.1](../reference/court-evidence.md#61-bundle-byte-identity-and-checkpoint-key-rotation)
 if you export checkpoint bundles for legal use — it explains why historical export survives
 rotation (per-row pinned keys) and what escrow still buys you.
 
@@ -60,7 +60,7 @@ Stop using the key, switch to a successor and re-pin as described in the PQ sect
 publish an out-of-band revocation notice. **There is no in-band revocation mechanism for
 compromised old keys in v0.10** — a relying party that does not receive your notice will
 continue to accept old-key signatures within the window you configured. See
-[court-evidence.md §6.1](court-evidence.md).
+[court-evidence.md §6.1](../reference/court-evidence.md).
 
 ## Rotating the Ed25519 ingest signing key
 
@@ -115,7 +115,7 @@ enforcement is a separate factor and is unaffected.
 The first operator's API key expires 90 days after setup unless it is replaced. Replace it while it
 still works: `POST /admin/users/{user_id}/keys` mints another admin key, and wherever signed admin
 requests are required (always in production) that call needs an
-[ADR-0036](adr/ADR-0036-network-security-and-request-envelopes.md) envelope. `POST /auth/keys` and
+[ADR-0036](../adr/ADR-0036-network-security-and-request-envelopes.md) envelope. `POST /auth/keys` and
 `POST /auth/reissue-key` never grant `admin`.
 
 If the admin API key has expired or is lost, or the operator signing key bound to it is lost, use
@@ -190,7 +190,7 @@ format, and an entry restricted to it still grants no credential or checkpoint t
 
 ## External PostgreSQL credentials
 
-See [external-postgresql-roles.md](external-postgresql-roles.md#credential-rotation) for
+See [external-postgresql-roles.md](../reference/external-postgresql-roles.md#credential-rotation) for
 rotating the `olympus_runtime` / `olympus_migrator` role passwords.
 
 ## Post-quantum signing keys (checkpoint, credential and redaction)
@@ -245,7 +245,7 @@ the old pin's window where consumers enforce it. After an ADR-0041 genesis the
 trust list replaces the checkpoint and credential pins: grant the successor in
 the next renewal and carry the old key's window forward, closed at the switch,
 so what it signed still verifies. A later list cannot restore a window that a
-renewal left out ([court-evidence.md §6.1](court-evidence.md#61-bundle-byte-identity-and-checkpoint-key-rotation)).
+renewal left out ([court-evidence.md §6.1](../reference/court-evidence.md#61-bundle-byte-identity-and-checkpoint-key-rotation)).
 **Compromise:** stop using
 the compromised signer, switch its configured file to the successor, and
 restart. Publish an out-of-band notice and remove the compromised pin from
@@ -274,11 +274,11 @@ required for historical verification.
 
 Preserve the newest protected `revocation-epoch.pin` independently of the
 database backup (see `OLYMPUS_REVOCATION_PIN_FILE` and
-[ADR-0052](adr/ADR-0052-revocation-epochs.md)). When restoring PostgreSQL, do
+[ADR-0052](../adr/ADR-0052-revocation-epochs.md)). When restoring PostgreSQL, do
 not replace that pin with an older copy from the same snapshot. Keep an
 independent off-host copy or trusted head evidence so a whole-machine
 rollback does not erase the only freshness record. If the database is
 older than the retained pin, leave the pin in place and restore a database
 that contains the pinned history. For a head whose signer was withdrawn, use
-the [ADR-0052 recovery procedure](adr/ADR-0052-revocation-epochs.md#recover-a-committed-head-after-signer-withdrawal)
+the [ADR-0052 recovery procedure](../adr/ADR-0052-revocation-epochs.md#recover-a-committed-head-after-signer-withdrawal)
 only with independently retained evidence.

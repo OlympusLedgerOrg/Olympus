@@ -15,7 +15,7 @@ anyone checking Olympus evidence offline can bring them:
 
 This page is for people writing such a reader, in any language.
 `olympus-verifier verify-checkpoint-history` is the reference, and
-[`verifiers/samples/checkpoint-history/`](../verifiers/samples/checkpoint-history/)
+[`verifiers/samples/checkpoint-history/`](../../verifiers/samples/checkpoint-history/)
 is test data for others.
 
 ## The history
@@ -150,7 +150,7 @@ to meet: the header in the sample was made that way. What makes a file worth
 trusting is where it comes from. The strongest source is the reader's own Bitcoin
 node. A headers file that arrives with the evidence is worth nothing.
 
-[`scripts/export_bitcoin_headers.py`](../scripts/export_bitcoin_headers.py) writes
+[`scripts/export_bitcoin_headers.py`](../../scripts/export_bitcoin_headers.py) writes
 this file from a Bitcoin Core node.
 
 ### Checking a receipt

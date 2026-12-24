@@ -212,7 +212,7 @@ drifts from the others.
 ADR-0041 gives each issuer a window (`valid_from`, `valid_until`). Evaluating a
 window needs a time for the signature, and a timestamp signed by the
 checkpoint key establishes only the time the signer claims. A compromised key
-can claim any time. `docs/key-rotation.md` already evaluates BJJ snapshot
+can claim any time. `docs/guides/key-rotation.md` already evaluates BJJ snapshot
 windows against a signed `signed_at`, and says there is no in-band revocation
 for compromised old keys in v0.10. The SLH-DSA leg does not inherit that rule.
 Its eligibility never uses a signer-claimed time.

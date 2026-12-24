@@ -448,7 +448,7 @@ reviews:
         mode: warning
         instructions: |
           Applies to prose asserting behaviour: docs/rfcs/**, docs/adr/**,
-          docs/threat-model.md, docs/federation.md, README.md, CLAUDE.md, the
+          docs/threat-model.md, docs/guides/federation.md, README.md, CLAUDE.md, the
           PR description itself, and Rust doc comments (/// and //!).
 
           FAIL if the PR adds or edits a sentence claiming a check,

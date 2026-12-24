@@ -28,7 +28,7 @@ are interchangeable.
 | State | Where it lives | Backup rule |
 | --- | --- | --- |
 | Embedded PostgreSQL | `<app-data or data-dir>/olympus-pg/` plus `olympus-pg.password` | Copy only after Olympus and embedded PostgreSQL have stopped cleanly. Never copy the live cluster. Do not restore stale lock or `postmaster.pid` files. |
-| External PostgreSQL | Database named by `DATABASE_URL` / `OLYMPUS_DATABASE_MIGRATION_URL` | Use a verified PostgreSQL backup under the database operator's procedure. Roles, ownership, ACLs, `search_path`, and default privileges are catalog state and must be recreated as in [external-postgresql-roles.md](external-postgresql-roles.md). |
+| External PostgreSQL | Database named by `DATABASE_URL` / `OLYMPUS_DATABASE_MIGRATION_URL` | Use a verified PostgreSQL backup under the database operator's procedure. Roles, ownership, ACLs, `search_path`, and default privileges are catalog state and must be recreated as in [external-postgresql-roles.md](../reference/external-postgresql-roles.md). |
 | Checkpoint PQ private key | `OLYMPUS_CHECKPOINT_PQ_KEY_FILE`, or desktop-provisioned `<app-data>/keys/checkpoint-pq.key` | Escrow separately from database backups. Exactly 128 bytes, regular non-symlink file, single hard link, owner-matched, not group/world-accessible. |
 | Credential PQ private key | `OLYMPUS_CREDENTIAL_PQ_KEY_FILE`; in explicit development/test mode it may instead derive from the database `node_dev_seed` | Record which source the deployment actually used. Escrow file/env keys separately; a dev/test database backup contains seed material for derived keys. |
 | Redaction PQ private key | `OLYMPUS_REDACTION_PQ_KEY_FILE`; development/test derivation as above | Same rule as credential key. |
@@ -75,7 +75,7 @@ are interchangeable.
 6. External PostgreSQL: take and verify the database backup with the
    provider's restore tooling. Also capture role attributes, ownership,
    ACLs, `search_path`, default privileges, extensions, and TLS material
-   needed by [external-postgresql-roles.md](external-postgresql-roles.md).
+   needed by [external-postgresql-roles.md](../reference/external-postgresql-roles.md).
    A single-database logical dump alone may not recreate that contract.
 7. Back up Tor identity and client/operator material separately when those
    identities must survive.
@@ -104,7 +104,7 @@ are interchangeable.
      default ACLs first, restore as the correct owner, verify catalog/ACLs,
      keep runtime `CONNECT` withheld until Olympus maintenance completes,
      and unset ambient `PG*` variables. Follow
-     [external-postgresql-roles.md](external-postgresql-roles.md) exactly.
+     [external-postgresql-roles.md](../reference/external-postgresql-roles.md) exactly.
 4. Restore Tor state before enabling federation.
 5. Install the newest independently retained revocation pin before first
    start. This ordering matters: if no pin exists, Olympus can publish a

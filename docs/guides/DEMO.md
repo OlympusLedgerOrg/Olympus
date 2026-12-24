@@ -38,7 +38,7 @@ This walkthrough is a local verification path, not a production certification. A
    Both launchers default to development mode when `OLYMPUS_ENV` is unset,
    which is what this walkthrough needs: a fresh clone has placeholder ZK
    artifacts, and a production start refuses to launch until you run the
-   one-time setup in [`docs/quickstart.md`](quickstart.md). If you set
+   one-time setup in [`docs/guides/quickstart.md`](quickstart.md). If you set
    `OLYMPUS_ENV=production` yourself the launchers keep it, and that setup
    comes first. Nothing in the loop below depends on it.
 2. Open the public UI and land on Verify.

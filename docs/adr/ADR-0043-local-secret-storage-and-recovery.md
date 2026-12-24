@@ -18,7 +18,7 @@
   - ADR-0041 / migration `0056` — rotation _semantics_ (registry supersession,
     role-scoped trust, validity windows). This ADR is about where key material
     physically lives and how it is recovered, which ADR-0041 does not address.
-  - `docs/key-rotation.md` — the operational escrow guidance this ADR turns
+  - `docs/guides/key-rotation.md` — the operational escrow guidance this ADR turns
     into a mechanism.
 - **Does not change:** any hash or signature domain, ledger format, SMT proof,
   circuit, ceremony artifact, credential format, or wire format. Storage is
@@ -45,7 +45,7 @@ Olympus has no dedicated secret-storage abstraction. The current state:
   representation: owned `[u8; 32]` copies moved into process-lifetime tasks,
   hex-encoding escapes into plain `String`s, and un-scrubbed decode
   intermediates. Appendix A is the complete inventory.
-- **There is no recovery story.** `docs/key-rotation.md` says "escrow the old
+- **There is no recovery story.** `docs/guides/key-rotation.md` says "escrow the old
   private key (offline, access-controlled)" — a manual instruction with no
   supporting mechanism. A lost BJJ authority key makes historical SBTs and
   snapshots unverifiable except through already-exported trust material; a
@@ -217,7 +217,7 @@ operator with the passphrase can restore keys onto a new machine from a
 backup of the blob (keychain-only storage has no such property — macOS
 keychain items don't leave the machine, wincred doesn't export). The proposed
 default is therefore: **even when tier 1 is available, maintain a tier-2
-blob as the escrow/recovery copy**, turning `docs/key-rotation.md`'s manual
+blob as the escrow/recovery copy**, turning `docs/guides/key-rotation.md`'s manual
 "escrow the old private key" instruction into a concrete, testable artifact.
 Multiple enrollment (DEK wrapped by both the OS-keychain-held KEK and the
 passphrase KEK) makes this natural. Loss scenarios then reduce to: lost
@@ -278,7 +278,7 @@ statement:
    the BJJ key moves out of the env var, these derivations follow it. Any
    change of their inputs is a break-glass event (the blind secret must
    reproduce byte-identically or committed object roots become
-   unreproducible — `docs/key-rotation.md` already forbids rotating it).
+   unreproducible — `docs/guides/key-rotation.md` already forbids rotating it).
 5. **M-7 revisit:** the audit decision that production never touches the
    keychain was made when the keychain tier was a hex-string convenience.
    Adopting tier 1 in production reverses M-7 and needs an explicit,

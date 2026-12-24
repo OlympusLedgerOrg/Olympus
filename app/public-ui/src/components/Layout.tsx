@@ -27,7 +27,7 @@ const PRE_V1_NOTICE =
 // installers are unsigned — a stronger claim
 // than "pre-v1" that needs saying separately. (Previews were also once built
 // from a development Groth16 trusted setup; ADR-0045 retired that.) See
-// docs/release-channels.md.
+// docs/reference/release-channels.md.
 const PREVIEW_NOTICE =
   "PREVIEW BUILD — NOT FOR PRODUCTION USE: this unsigned build starts without production secrets, features without provisioned keys stay disabled, and its records are disposable. Do not use it to record evidence you intend to rely on.";
 

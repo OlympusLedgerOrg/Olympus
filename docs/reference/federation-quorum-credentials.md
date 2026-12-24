@@ -1,7 +1,7 @@
 # M-of-N Federation Quorum Credentials
 
 _Audience: operators and developers. For the operational runbook context see
-[`docs/federation.md`](federation.md) §7; for why the design looks like this see
+[`docs/guides/federation.md`](../guides/federation.md) §7; for why the design looks like this see
 the [Design rationale](#appendix-design-rationale) appendix below._
 
 ## Motivation

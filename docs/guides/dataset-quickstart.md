@@ -4,7 +4,7 @@ Commit a directory of files as a dataset manifest, then prove that a record is
 in it, prove that another is not, and verify both. Everything below ran as
 written against the `olympus` CLI (`clients/cli`) on a small public dataset;
 the outputs shown are the real ones. For what these proofs do and do not mean,
-read [`dataset-provenance.md`](dataset-provenance.md) first.
+read [`dataset-provenance.md`](../reference/dataset-provenance.md) first.
 
 This flow is local: it needs no node and no network once you have the files.
 To anchor the manifest on a node (`olympus commit`) and pull a ledger proof
@@ -214,7 +214,7 @@ self-consistent proof+manifest pair from that party is exactly the
 - Proof files are about 30 KB as compact JSON but the CLI writes them
   pretty-printed, about 108 KB each here. Size is fixed by the 256 SMT siblings
   and does not grow with the dataset (see the
-  [throughput measurements](benchmarks/manifest-throughput.md)).
+  [throughput measurements](../benchmarks/manifest-throughput.md)).
 - `olympus commit` and `olympus fetch` need `--features server` and a running
   node; they were run against a local headless node and are documented in
   [`headless-node.md`](headless-node.md), not in this local flow. The raw

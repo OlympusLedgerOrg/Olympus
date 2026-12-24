@@ -215,7 +215,7 @@ pub(crate) async fn run_server_bringup(
             crate::state::secret_bytes(&app_state.dev_seed),
         );
         // Historical redaction/ingest issuer keys
-        // (docs/key-rotation.md): record this instance's
+        // (docs/guides/key-rotation.md): record this instance's
         // current Ed25519 verifying key in the registry so
         // GET /redaction/issuer-key can serve prior keys
         // too, not just the live one. Non-fatal — the
@@ -242,7 +242,7 @@ pub(crate) async fn run_server_bringup(
             crate::state::secret_bytes(&app_state.dev_seed),
         );
         // Blind-secret rotation registry (migration 0059,
-        // docs/key-rotation.md): detect a changed
+        // docs/guides/key-rotation.md): detect a changed
         // OLYMPUS_REDACTION_BLIND_SECRET fingerprint against
         // the last one this database recorded. Unlike the
         // ingest signing key above, a mismatch here is NOT

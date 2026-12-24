@@ -2,7 +2,7 @@
 
 What to do when something has already gone wrong: a key leaked, a release is bad, a dependency is
 compromised, or someone else has access to a maintainer's GitHub account. For handling a
-vulnerability _report_, start with [SECURITY.md](../SECURITY.md).
+vulnerability _report_, start with [SECURITY.md](../../SECURITY.md).
 
 This plan has not been rehearsed. It assumes one maintainer does everything, so the steps are in
 the order one person should take them.
@@ -51,7 +51,7 @@ first, or the new key leaks too.
 - **An API key** — Create a replacement and revoke the old key. For an admin key, make the same
   review as above. A lost admin key has its own
   [recovery steps](key-rotation.md#recovering-a-lost-or-expired-admin-key).
-- **A PostgreSQL password** — [Rotate the role credentials](external-postgresql-roles.md#credential-rotation).
+- **A PostgreSQL password** — [Rotate the role credentials](../reference/external-postgresql-roles.md#credential-rotation).
 
 To judge the damage from a signing key, compare the checkpoints you know you signed with those seen
 by peers, exported bundles and external timestamps. A checkpoint that you did not make is proof of
@@ -72,7 +72,7 @@ If a federation peer reports conflicting checkpoints, also follow the
    `--channel preview` for a preview release. If it fails, the files may have
    been replaced after the build. If it passes, this repository's release workflow built them, so
    look at the source, the dependencies and the workflow. A pass does **not** mean that the code is
-   safe. See [release-provenance.md](release-provenance.md).
+   safe. See [release-provenance.md](../reference/release-provenance.md).
 4. **If a code-signing certificate is involved**, ask the certificate authority (Windows) or Apple
    (macOS) to revoke it, and replace the GitHub secrets.
 5. **Tell users which versions are affected**, how to check theirs and what to install instead. You

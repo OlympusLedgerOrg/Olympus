@@ -1,6 +1,6 @@
 # Test coverage
 
-Olympus measures coverage across the Rust workspace and the React frontend on every PR via [.github/workflows/coverage.yml](../.github/workflows/coverage.yml). The current state is **measurement-only** — coverage results are reported in the PR's check summary but do not block merges.
+Olympus measures coverage across the Rust workspace and the React frontend on every PR via [.github/workflows/coverage.yml](../../.github/workflows/coverage.yml). The current state is **measurement-only** — coverage results are reported in the PR's check summary but do not block merges.
 
 A follow-up PR will introduce `coverage-baseline.toml` and a ratchet gate so per-module coverage can only go up.
 
@@ -48,7 +48,7 @@ pnpm --filter public-ui coverage
 # Open app/public-ui/coverage/index.html for the detailed view.
 ```
 
-The vitest config is in [app/public-ui/vitest.config.ts](../app/public-ui/vitest.config.ts).
+The vitest config is in [app/public-ui/vitest.config.ts](../../app/public-ui/vitest.config.ts).
 
 ## Known limitations
 
