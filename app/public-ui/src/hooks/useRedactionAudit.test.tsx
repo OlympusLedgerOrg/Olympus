@@ -14,6 +14,7 @@ vi.mock("../lib/api", () => ({
 import { hashFile } from "../lib/blake3";
 import { verifyRedactionBundle } from "../lib/redactionBinding";
 import { getRedactionIssuerKey } from "../lib/api";
+import { CARRIER_ARTIFACT, carrierFile } from "../test/embeddedProof";
 import { useRedactionAudit } from "./useRedactionAudit";
 
 const mockedHashFile = vi.mocked(hashFile);
@@ -167,6 +168,42 @@ describe("useRedactionAudit", () => {
     expect(result.current.parsed?.format).toBe("text-line");
     expect(result.current.parsed?.segment_count).toBe(2);
     expect(result.current.parsed?.segments).toHaveLength(2);
+  });
+
+  it("reads the bundle out of a PDF that carries it, and audits the PDF without it", async () => {
+    mockedIssuerKey.mockResolvedValue({
+      ed25519PubkeyHex: ISSUER,
+      history: [],
+      slhDsa: null,
+      slhDsaTrustedKeys: [
+        { suite: "slh-dsa-sha2-256s", keyIdHex: PQ_KEY_ID, publicKeyHex: "ee".repeat(64) },
+      ],
+    });
+    const { result } = renderHook(() => useRedactionAudit());
+    await waitFor(() => expect(result.current.issuerPubkeyHex).toBe(ISSUER));
+    await act(() => result.current.onFile(carrierFile(v4Bundle(v5Overrides()))));
+    expect(result.current.stage).toBe("ready");
+    expect(result.current.bundleName).toBe("read from the PDF");
+    expect(result.current.issuerPubkeyHex).toBe("ee".repeat(64));
+    await act(() => result.current.audit());
+    expect(result.current.verified).toBe(true);
+    expect(new TextDecoder().decode(mockedVerify.mock.calls[0][1])).toBe(CARRIER_ARTIFACT);
+
+    // The proof belongs to that PDF: another file must not inherit it.
+    await act(() => result.current.onFile(makeFile()));
+    expect(result.current.parsed).toBeNull();
+    expect(result.current.bundleName).toBeNull();
+    expect(result.current.stage).toBe("idle");
+  });
+
+  it("keeps a bundle the auditor picked over the one inside the PDF", async () => {
+    const { result } = renderHook(() => useRedactionAudit());
+    await act(() =>
+      result.current.onBundleFile(makeBundleFile({ recipient_id: "7" }, "mine.json")),
+    );
+    await act(() => result.current.onFile(carrierFile(v4Bundle(v5Overrides()))));
+    expect(result.current.bundleName).toBe("mine.json");
+    expect(result.current.parsed?.recipient_id).toBe("7");
   });
 
   it("rejects a legacy redaction_validity (V2) bundle with a clear message", async () => {

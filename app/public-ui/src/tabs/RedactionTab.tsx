@@ -216,7 +216,9 @@ export default function RedactionTab({
                 {bundleName}
               </span>
             ) : (
-              <span style={{ color: `${purple}0.45)` }}>click or drop .json</span>
+              <span style={{ color: `${purple}0.45)` }}>
+                click or drop .json (not needed if the PDF carries its proof)
+              </span>
             )}
           </button>
         </div>

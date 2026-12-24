@@ -80,6 +80,7 @@ function bundleResponse(redactedObjIds: number[]): RedactDocumentResponse {
   const redacted = new Set(redactedObjIds);
   return {
     redactedBase64: "QUJD",
+    proofEmbedded: false,
     bundle: {
       version: 4,
       original_root: "cd".repeat(32),

@@ -440,6 +440,7 @@ pub(crate) async fn commit_redaction(
         &manifest,
         &redacted_set,
         &body.recipient_id,
+        false,
     )
     .await?;
 
