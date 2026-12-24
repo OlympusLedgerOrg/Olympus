@@ -261,11 +261,15 @@ def tables_only(a: str, b: str) -> bool:
     return a[0] == b[0] and all(assigned(a, c) == assigned(b, c) for c in {unicodedata.combining(ch) for ch in a})
 
 
-def same_code_points(a: str, b: str) -> bool:
-    """Both accepted, differing only where Unicode tables can make them differ."""
-    if not (accepted(a) and accepted(b)):
+def same_code_points(side: str, rust: str) -> bool:
+    """Both accepted, the side's output NFC under these tables, and differing
+    from Rust's only where Unicode tables can make them differ."""
+    if not (accepted(side) and accepted(rust)):
         return False
-    ra, rb = (mark_runs(bytes.fromhex(x[3:]).decode()) for x in (a, b))
+    side_text, rust_text = (bytes.fromhex(x[3:]).decode() for x in (side, rust))
+    if unicodedata.normalize("NFC", side_text) != side_text:
+        return False
+    ra, rb = mark_runs(side_text), mark_runs(rust_text)
     return len(ra) == len(rb) and all(tables_only(x, y) for x, y in zip(ra, rb))
 
 
@@ -520,6 +524,13 @@ def self_test(cmds: dict[str, "Oracle"], path: Path) -> int:
     if explainer.explain(data, "python", {**r, "python": "ok " + swapped.encode().hex()}):
         bad += 1
         print("same-class marks: a swap NFC never makes was explained")
+    # A decomposed accent the side's own tables would have composed.
+    data = '["\\u0378","\\u00e9"]'.encode()
+    r = evaluate(cmds, [data])[0]
+    decomposed = json.dumps(["\u0378", "e\u0301"], ensure_ascii=False, separators=(",", ":"))
+    if explainer.explain(data, "python", {**r, "python": "ok " + decomposed.encode().hex()}):
+        bad += 1
+        print("composition: an answer that is not NFC was explained")
     print(f"self-test on {len(rows)} rows, {bad} failures")
     return 1 if bad else 0
 
