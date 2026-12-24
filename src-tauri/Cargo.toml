@@ -84,9 +84,8 @@ textrun-segmenter = [  ]
 # attached.
 xml-segmenter = [  ]
 # Office word redaction (`zk::segment::ooxml_word`,
-# `docs/rfcs/0000-ooxml-word-partition.md`). Off by default until the producer
-# refuses to leave a readable copy of a hidden word and the three verifiers accept
-# `ooxml-word`; they refuse it by name today. Uses the `xml-word` tokenizer.
+# `docs/rfcs/0000-ooxml-word-partition.md`). Off by default until the three
+# verifiers accept `ooxml-word`; they refuse it by name today. Uses the `xml-word` tokenizer.
 ooxml-word-segmenter = [ "xml-segmenter" ]
 federation = [
   "dep:arti-client",

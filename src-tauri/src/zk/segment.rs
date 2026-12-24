@@ -43,6 +43,9 @@ pub mod ooxml;
 #[path = "segment/ooxml_word.rs"]
 pub mod ooxml_word;
 #[cfg(feature = "ooxml-word-segmenter")]
+#[path = "segment/ooxml_word_copies.rs"]
+mod ooxml_word_copies;
+#[cfg(feature = "ooxml-word-segmenter")]
 #[path = "segment/ooxml_word_text.rs"]
 pub mod ooxml_word_text;
 /// ADR-0029 Phase B word-run segmentation (next-phase; gated, not yet wired into
@@ -282,6 +285,24 @@ pub enum SegmentError {
          {first}; hide all of its pieces or none"
     )]
     SplitWord { id: u32, first: u32 },
+    /// A hidden word of an Office file is still readable where the page does not
+    /// show it.
+    #[error(
+        "redacted word segment {id} is also stored in {place}, where it would stay \
+         readable; {count} redacted word(s) have such a copy. Hide that copy too if it \
+         is listed, or remove it from the document and commit the edited document"
+    )]
+    RedactedTextInPackage {
+        id: u32,
+        place: String,
+        count: usize,
+    },
+    /// A part that can repeat hidden words and cannot be searched for them.
+    #[error(
+        "{label} may show the hidden words and cannot be searched for them (a preview \
+         picture, an embedded object or macros); hide segment {id} as well"
+    )]
+    UnsearchablePart { id: u32, label: String },
 }
 
 // ── structural-object guard (PDF) ─────────────────────────────────────────────

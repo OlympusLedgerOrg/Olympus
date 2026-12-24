@@ -24,6 +24,7 @@ use zeroize::Zeroizing;
 use super::ooxml::{
     build_canonical_zip, part_content_bytes, read_parts, stored_data_spans, structural_part_names,
 };
+use super::ooxml_word_copies::refuse_copies;
 use super::ooxml_word_text::WordKind;
 use super::xml_word::{scan_word_spans, skeleton_preimage, WordSpan, REDACTED_XML_WORD};
 use super::{
@@ -184,6 +185,8 @@ impl OoxmlWordSegmenter {
                 });
             }
         }
+
+        refuse_copies(&package, &info, &redacted)?;
 
         let Package { mut parts, words } = package;
         let mut new_spans = Vec::with_capacity(parts.len());
@@ -549,6 +552,117 @@ mod tests {
                 Err(SegmentError::ProtectedText { .. })
             ));
         }
+    }
+
+    #[test]
+    fn a_copy_off_the_page_is_refused_and_named() {
+        let copies: &[(&str, &str, &str)] = &[
+            ("author", "docProps/core.xml", "<x><dc:creator>Jane Smith</dc:creator></x>"),
+            ("comment", "word/comments.xml", "<c><w:comment w:author=\"Smith\"/></c>"),
+            ("link", "word/_rels/document.xml.rels", "<Relationships><Relationship Target=\"mailto:smith@example.com\" TargetMode=\"External\"/></Relationships>"),
+            ("custom data", "customXml/item1.xml", "<a><b>Smith</b></a>"),
+            ("chart cache", "word/charts/chart1.xml", "<c><c:strCache><c:pt><c:v>Smith</c:v></c:pt></c:strCache></c>"),
+            ("drawing", "word/media/a.svg", "<svg><text>Smith</text></svg>"),
+            ("binary", "word/other.bin", "\u{1}\u{2}Smith\u{1}"),
+        ];
+        for (what, name, content) in copies {
+            let doc = docx(&run("Pay Smith"), &[(name, content)]);
+            let hidden = ids(&doc, "Smith");
+            match redact(&doc, &hidden[hidden.len() - 1..]) {
+                Err(SegmentError::RedactedTextInPackage { place, .. }) => {
+                    assert_eq!(&place, name, "{what}");
+                }
+                other => panic!("{what}: {other:?}"),
+            }
+        }
+        for (what, inline) in [
+            (
+                "alt text",
+                "<wp:docPr descr=\"Photo of Smith\"/>".to_owned(),
+            ),
+            (
+                "deletion",
+                "<w:del><w:r><w:delText>Smith</w:delText></w:r></w:del>".to_owned(),
+            ),
+            (
+                "fallback",
+                format!("<mc:Fallback>{}</mc:Fallback>", run("Smith")),
+            ),
+            (
+                "field",
+                "<w:instrText>MERGEFIELD Smith</w:instrText>".to_owned(),
+            ),
+            ("xml comment", "<!-- Smith -->".to_owned()),
+            (
+                "hidden text",
+                "<w:r><w:rPr><w:vanish/></w:rPr><w:t>Smith</w:t></w:r>".to_owned(),
+            ),
+        ] {
+            let doc = docx(&(run("Smith ") + &inline), &[]);
+            assert!(
+                matches!(
+                    redact(&doc, &ids(&doc, "Smith")[..1]),
+                    Err(SegmentError::RedactedTextInPackage { .. })
+                ),
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn hiding_the_copy_too_is_accepted() {
+        let doc = docx(
+            &run("Pay Smith"),
+            &[("docProps/core.xml", "<x><dc:creator>Smith</dc:creator></x>")],
+        );
+        let both = ids(&doc, "Smith");
+        assert_eq!(both.len(), 2);
+        redact(&doc, &both).unwrap();
+    }
+
+    #[test]
+    fn another_shown_occurrence_and_formatting_are_not_copies() {
+        let doc = docx(
+            &(run("Smith center Title ") + "<w:jc w:val=\"center\"/>" + &run("Smith")),
+            &[
+                (
+                    "word/styles.xml",
+                    "<w:styles><w:name w:val=\"Title\"/></w:styles>",
+                ),
+                ("docProps/app.xml", "<P><Pages>12</Pages></P>"),
+            ],
+        );
+        for word in ["Smith", "center", "Title"] {
+            redact(&doc, &ids(&doc, word)[..1]).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_part_that_cannot_be_searched_must_be_hidden_too() {
+        for name in ["docProps/thumbnail.jpeg", "word/embeddings/oleObject1.bin"] {
+            let doc = docx(&run("Pay Smith"), &[(name, "\u{1}data")]);
+            let word = ids(&doc, "Smith");
+            let Err(SegmentError::UnsearchablePart { id, label }) = redact(&doc, &word) else {
+                panic!("{name} must be refused");
+            };
+            assert_eq!(label, name);
+            redact(&doc, &[word[0], id]).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_embedded_office_file_is_searched() {
+        let inner = docx(&run("Smith"), &[]);
+        let mut parts = read_parts(&docx(&run("Pay Smith"), &[])).unwrap();
+        parts.push(("word/embeddings/a.docx".to_owned(), inner));
+        parts.sort();
+        let doc = build_canonical_zip(&parts).unwrap();
+        assert!(matches!(
+            redact(&doc, &ids(&doc, "Smith")),
+            Err(SegmentError::RedactedTextInPackage { place, .. })
+                if place == "word/embeddings/a.docx (word/document.xml)"
+        ));
+        redact(&doc, &ids(&doc, "Pay")).unwrap();
     }
 
     #[test]
