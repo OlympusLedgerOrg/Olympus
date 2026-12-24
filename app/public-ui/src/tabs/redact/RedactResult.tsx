@@ -42,6 +42,14 @@ export function RedactResult({
       >
         ✓ REDACTED — bundle issued
       </div>
+      {isTauri() && !savedRedactedPath && (
+        <p role="alert" className="ods-error" style={{ margin: "0 0 0.6rem" }}>
+          The redacted file was not saved. Redact again to choose where to save it. If Windows said
+          &quot;File not found&quot;, it may be blocking Olympus from that folder: try a folder
+          outside Documents, Desktop and Pictures, or allow Olympus under Controlled folder access
+          in Windows Security.
+        </p>
+      )}
       <div
         style={{
           fontSize: "0.66rem",
@@ -133,8 +141,8 @@ export function RedactResult({
       </p>
 
       <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.7rem", flexWrap: "wrap" }}>
-        {/* In Tauri the redacted file is already on disk — only show the
-            download button for the browser path where bytes are in memory. */}
+        {/* In Tauri, Rust writes the file from its own save dialog, so the bytes
+            are never here — only show the download button on the browser path. */}
         {!isTauri() && (
           <button
             type="button"
