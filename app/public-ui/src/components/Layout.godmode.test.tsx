@@ -81,6 +81,8 @@ function renderLayout() {
 }
 
 const godmode = () => screen.queryByRole("link", { name: /^GODMODE$/ });
+const keyLinks = () =>
+  screen.queryAllByRole("link", { name: /^(KEYS|USERS|SBTs)$/ }).map((a) => a.textContent);
 
 beforeEach(() => {
   mockedApiFetch.mockReset();
@@ -101,8 +103,6 @@ describe("<Layout> GODMODE entry", () => {
 
     const link = await screen.findByRole("link", { name: /^GODMODE$/ });
     expect(link).toHaveAttribute("href", "/admin/godmode");
-    // The operator-key nav entries stay keyed to the operator key.
-    expect(screen.queryByRole("link", { name: /^USERS$/ })).not.toBeInTheDocument();
     // One /auth/whoami request serves both the chip and the nav entry.
     expect(screen.getByText(/admin · read/)).toBeInTheDocument();
     expect(mockedApiFetch).toHaveBeenCalledTimes(1);
@@ -112,12 +112,36 @@ describe("<Layout> GODMODE entry", () => {
     );
   });
 
+  it("leaves KEYS, USERS and SBTs to GODMODE for an admin, including while whoami loads", async () => {
+    let answer!: (v: unknown) => void;
+    serveWhoami({ [SESSION_KEY]: () => new Promise((r) => (answer = r)) });
+    // First-operator setup and sign-up put the same key in both slots.
+    setStoredApiKey(SESSION_KEY);
+    setStoredAdminKey(SESSION_KEY);
+    renderLayout();
+
+    expect(keyLinks()).toEqual([]);
+    act(() => answer(ADMIN));
+    expect(await screen.findByRole("link", { name: /^GODMODE$/ })).toBeInTheDocument();
+    expect(keyLinks()).toEqual([]);
+  });
+
+  it("keeps KEYS in the header when the server refuses the key", async () => {
+    serveWhoami({});
+    setStoredApiKey(SESSION_KEY);
+    renderLayout();
+    expect(await screen.findByRole("link", { name: /^KEYS$/ })).toBeInTheDocument();
+    expect(godmode()).not.toBeInTheDocument();
+  });
+
   it("stays hidden for a non-admin session", async () => {
     serveWhoami({ [SESSION_KEY]: () => Promise.resolve(READER) });
     setStoredApiKey(SESSION_KEY);
     renderLayout();
     expect(await screen.findByText(/user · read verify/)).toBeInTheDocument();
     expect(godmode()).not.toBeInTheDocument();
+    // No GODMODE, so the page showing their own key stays in the header.
+    expect(keyLinks()).toEqual(["KEYS"]);
   });
 
   it("stays hidden when the admin scope is held without the admin role", async () => {
