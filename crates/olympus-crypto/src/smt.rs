@@ -15,8 +15,14 @@
 //!   anchor, gossip, and verify.
 //! - **Per-shard subtree root** is the internal node at depth 64 along a shard's
 //!   prefix (`shard_subtree_root`), so per-shard audits/proofs still work.
-//! - Records in different shards occupy disjoint key regions, so the same
-//!   `record_key` in two shards can never collide.
+//! - Records in different shards occupy disjoint key regions **only while
+//!   their 64-bit prefixes differ**. Two shard ids sharing a prefix take
+//!   about 2^32 hashes to find; they share one subtree, and the same
+//!   `record_key` maps to one tree key in both. Proofs stay sound, because
+//!   the leaf binds the full `shard_id`, but callers must not rely on the key
+//!   alone to name a shard: the node refuses to register a shard whose prefix
+//!   another shard already holds, and verifiers compare the in-leaf
+//!   `shard_id` with the shard a proof claims.
 //! - Leaves use this crate's **canonical** [`crate::leaf_hash`] — identical to
 //!   the offline verifiers. The shard appears in two places: as the 64-bit key
 //!   prefix (above), and — since ADR-0005 — as the full `shard_id` bound into

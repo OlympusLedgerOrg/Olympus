@@ -194,6 +194,52 @@ async fn register_shard_rejects_malformed_id() {
     );
 }
 
+#[tokio::test]
+async fn register_shard_refuses_a_shard_prefix_collision() {
+    // Two ids whose 64-bit SMT prefixes are equal (deep audit C1-P3-5). They
+    // are fixed, not `unique_id`s, because the collision is the point; no
+    // other test registers either.
+    let h = common::boot().await;
+    let first = common::post_admin_json(
+        &h.client,
+        &common::url(h, "/admin/shards"),
+        &h.admin_key,
+        &serde_json::json!({ "shard_id": "s-d3b6a4065e6fe7fd" }),
+    )
+    .await;
+    assert_eq!(first.status(), 201, "the first of the pair registers");
+
+    let second = common::post_admin_json(
+        &h.client,
+        &common::url(h, "/admin/shards"),
+        &h.admin_key,
+        &serde_json::json!({ "shard_id": "s-3f84e6b3a20a5379" }),
+    )
+    .await;
+    assert_eq!(
+        second.status(),
+        409,
+        "a shard sharing a registered shard's SMT prefix must be refused"
+    );
+    let body: serde_json::Value = second.json().await.expect("JSON");
+    assert!(
+        body["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("SMT shard prefix") && d.contains("s-d3b6a4065e6fe7fd")),
+        "the refusal names the colliding shard: {body}"
+    );
+
+    let list = common::get_admin(&h.client, &common::url(h, "/admin/shards"), &h.admin_key).await;
+    let arr: serde_json::Value = list.json().await.expect("JSON");
+    assert!(
+        !arr.as_array()
+            .expect("array")
+            .iter()
+            .any(|r| r["shard_id"].as_str() == Some("s-3f84e6b3a20a5379")),
+        "the refused shard must not be registered"
+    );
+}
+
 // ── Fail-closed enforcement on the ingest write path ────────────────────────────
 
 #[tokio::test]
