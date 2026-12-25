@@ -1129,7 +1129,7 @@ pub(crate) struct StrRef {
     pub(crate) kind: WordKind,
 }
 
-/// Most tokens one operator may have before it. Real `TJ` arrays have a few hundred;
+/// Most tokens one operator may take, itself included. Real `TJ` arrays have a few hundred;
 /// the cap keeps a stream of nothing but operands from filling memory.
 const MAX_OPERANDS: usize = 1 << 18;
 
