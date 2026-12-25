@@ -423,8 +423,10 @@ Consequence for rotation:
 - After rotating the checkpoint SLH-DSA key, old checkpoints export
   only while the retired key stays pinned in
   `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS` (labelled by its key ID). Pin
-  it before switching keys. A validity window on the pin bounds the
-  persistence challenge's `proven` answer and nothing else. Once the
+  it before switching keys. A validity window on the pin bounds every
+  use of that key: the node refuses to sign under it outside the window,
+  and exports, verifies and serves only checkpoints whose timestamp the
+  window covers, so close the old key's window at the switch, not before. Once the
   node has accepted an ADR-0041 trust list, the pin does not keep them
   exportable: every renewal must carry the retired key's closed window
   forward (ADR-0041 Amendment 2). If one omits it, that key's checkpoints

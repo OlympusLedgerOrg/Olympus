@@ -532,8 +532,6 @@ fn pin_config_from(result: Result<String, std::env::VarError>) -> Result<Option<
 }
 
 /// Result of resolving an operator pin.
-// The window is read only by the federation-gated persistence challenge.
-#[cfg_attr(not(feature = "federation"), allow(dead_code))]
 #[derive(Debug)]
 enum PinLookup {
     /// A valid pin and its validity window.
@@ -547,9 +545,9 @@ enum PinLookup {
 type Pin = (String, [u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN], PinWindow);
 
 /// A pin's validity window in Unix seconds, both ends inclusive and optional.
-/// Only the persistence challenge consults it (ADR-0031 §4: `proven` needs a
-/// pinned key in its window at the checkpoint time); every other reader
-/// resolves the key by ID alone, as before.
+/// Every reader holds a checkpoint to it at the checkpoint's own timestamp:
+/// a pinned key signs and verifies only inside its window (audit A5-P2-2), and
+/// the persistence challenge answers `proven` only there (ADR-0031 §4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct PinWindow {
     pub valid_from: Option<i64>,
@@ -558,10 +556,19 @@ pub(crate) struct PinWindow {
 
 impl PinWindow {
     /// Whether `at` lies inside the window; an open end is unbounded.
-    #[cfg_attr(not(feature = "federation"), allow(dead_code))]
     pub(crate) fn covers(&self, at: i64) -> bool {
         self.valid_from.is_none_or(|from| at >= from)
             && self.valid_until.is_none_or(|until| at <= until)
+    }
+
+    /// The window for an error message, both ends inclusive.
+    fn describe(&self) -> String {
+        let end = |bound: Option<i64>| bound.map_or_else(|| "open".to_owned(), |t| t.to_string());
+        format!(
+            "valid_from {}, valid_until {}",
+            end(self.valid_from),
+            end(self.valid_until)
+        )
     }
 }
 
@@ -776,9 +783,13 @@ fn lookup_pin_by_key_id(config: Option<&str>, key_id: &[u8; 32]) -> Result<PinLo
 /// signed at `signed_at` (its `checkpoint_timestamp`). Never the key the row
 /// names: the key is resolved by key ID from the trust source.
 ///
-/// Before genesis: a matching pin wins (its window is not consulted here).
-/// Without one, the locally loaded key is used only when `key_id` is its ID.
-/// Malformed pin configuration fails on both paths.
+/// Before genesis: a matching pin wins, but only when its validity window
+/// covers `signed_at` (audit A5-P2-2). A pin whose window does not is a
+/// refusal, never a fall-through to the local key, so a retired key stops
+/// signing and its out-of-window rows stop verifying even while it is still
+/// the loaded one. Without a matching pin, the locally loaded key is used
+/// only when `key_id` is its ID. Malformed pin configuration fails on both
+/// paths.
 ///
 /// After genesis (ADR-0041 step 6, §8): only a `checkpoint_authority` entry
 /// of the Active snapshot whose window covers `signed_at`, and only while
@@ -806,7 +817,7 @@ fn trusted_checkpoint_key_from(
 ) -> Result<[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN], String> {
     match snapshot {
         Some(resolver) => snapshot_checkpoint_key(resolver, key_id, signed_at),
-        None => trusted_key_for_own_with_config(pins()?.as_deref(), local, key_id),
+        None => trusted_key_for_own_with_config(pins()?.as_deref(), local, key_id, signed_at),
     }
 }
 
@@ -840,9 +851,18 @@ fn trusted_key_for_own_with_config(
     config: Option<&str>,
     local: Option<&[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN]>,
     key_id: &[u8; 32],
+    signed_at: i64,
 ) -> Result<[u8; SLH_DSA_SHA2_256S_PUBLIC_KEY_LEN], String> {
     let pin_error = match lookup_pin_by_key_id(config, key_id)? {
-        PinLookup::Pinned(key, _) => return Ok(key),
+        PinLookup::Pinned(key, window) if window.covers(signed_at) => return Ok(key),
+        PinLookup::Pinned(_, window) => {
+            return Err(format!(
+                "checkpoint PQ key {} is pinned in OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS with a \
+                 validity window ({}) that does not cover {signed_at}",
+                hex::encode(key_id),
+                window.describe()
+            ))
+        }
         PinLookup::Absent(error) => error,
     };
     match local {
@@ -941,18 +961,71 @@ mod tests {
         let pk = test_public_key();
         let id = key_id(&pk);
         assert_eq!(
-            trusted_key_for_own_with_config(None, Some(&pk), &id).unwrap(),
+            trusted_key_for_own_with_config(None, Some(&pk), &id, 0).unwrap(),
             pk
         );
         assert_eq!(
-            trusted_key_for_own_with_config(Some("   "), Some(&pk), &id).unwrap(),
+            trusted_key_for_own_with_config(Some("   "), Some(&pk), &id, 0).unwrap(),
             pk
         );
-        let other = trusted_key_for_own_with_config(None, Some(&pk), &[9; 32])
+        let other = trusted_key_for_own_with_config(None, Some(&pk), &[9; 32], 0)
             .expect_err("another key ID must not resolve to the local key");
         assert!(other.contains("not configured"), "{other}");
-        let none = trusted_key_for_own_with_config(None, None, &id).expect_err("no key at all");
+        let none = trusted_key_for_own_with_config(None, None, &id, 0).expect_err("no key at all");
         assert!(none.contains("no local checkpoint PQ key"), "{none}");
+    }
+
+    /// A pinned key resolves only inside its validity window (audit A5-P2-2):
+    /// both ends are inclusive, an open end is unbounded, and outside the
+    /// window the lookup fails instead of falling back to the local key, even
+    /// when the local key is the pinned one, so a retired key that is still
+    /// loaded neither signs nor verifies past its `valid_until`.
+    #[test]
+    fn a_pinned_key_resolves_only_inside_its_window() {
+        let pk = test_public_key();
+        let id = key_id(&pk);
+        let windowed = |window: &str| {
+            format!(
+                r#"{{"{}":{{"public_key":"{}"{window}}}}}"#,
+                label(&pk),
+                hex::encode(pk)
+            )
+        };
+        let bounded = windowed(r#","valid_from":100,"valid_until":200"#);
+        for at in [100, 150, 200] {
+            assert_eq!(
+                trusted_key_for_own_with_config(Some(&bounded), Some(&pk), &id, at).unwrap(),
+                pk,
+                "inside the window at {at}"
+            );
+        }
+        for at in [99, 201, i64::MAX] {
+            let e = trusted_key_for_own_with_config(Some(&bounded), Some(&pk), &id, at)
+                .expect_err("outside the window must not resolve, not even to the local key");
+            assert!(
+                e.contains("validity window (valid_from 100, valid_until 200)")
+                    && e.contains(&format!("does not cover {at}")),
+                "{e}"
+            );
+        }
+        // Through the public entry point's pre-genesis path, with the pins read.
+        let e =
+            trusted_checkpoint_key_from(None, || Ok(Some(bounded.clone())), Some(&pk), &id, 201)
+                .expect_err("expired pin");
+        assert!(e.contains("does not cover 201"), "{e}");
+        // Open ends: only the given bound applies.
+        let until = windowed(r#","valid_until":200"#);
+        assert!(trusted_key_for_own_with_config(Some(&until), None, &id, i64::MIN).is_ok());
+        let e = trusted_key_for_own_with_config(Some(&until), None, &id, 201).unwrap_err();
+        assert!(e.contains("valid_from open, valid_until 200"), "{e}");
+        let from = windowed(r#","valid_from":100"#);
+        assert!(trusted_key_for_own_with_config(Some(&from), None, &id, i64::MAX).is_ok());
+        assert!(trusted_key_for_own_with_config(Some(&from), None, &id, 99).is_err());
+        // A bare pin has no window at all.
+        let bare = format!(r#"{{"{}":"{}"}}"#, label(&pk), hex::encode(pk));
+        for at in [i64::MIN, 0, i64::MAX] {
+            assert!(trusted_key_for_own_with_config(Some(&bare), None, &id, at).is_ok());
+        }
     }
 
     /// Malformed pin configuration fails instead of falling back (PR #1970).
@@ -960,10 +1033,10 @@ mod tests {
     fn malformed_pin_config_never_falls_back_to_the_local_key() {
         let pk = test_public_key();
         let id = key_id(&pk);
-        let json = trusted_key_for_own_with_config(Some("{not json"), Some(&pk), &id)
+        let json = trusted_key_for_own_with_config(Some("{not json"), Some(&pk), &id, 0)
             .expect_err("malformed JSON must fail");
         assert!(json.contains("must be a JSON object"), "{json}");
-        let pin = trusted_key_for_own_with_config(Some(r#"{"a":"zz"}"#), Some(&pk), &id)
+        let pin = trusted_key_for_own_with_config(Some(r#"{"a":"zz"}"#), Some(&pk), &id, 0)
             .expect_err("a malformed pin must fail");
         assert!(pin.contains("pinned checkpoint PQ key"), "{pin}");
     }
@@ -993,7 +1066,8 @@ mod tests {
         let config = format!(r#"{{"{}":"{}"}}"#, label(&pinned), hex::encode(pinned));
         let local = test_public_key();
         assert_eq!(
-            trusted_key_for_own_with_config(Some(&config), Some(&local), &key_id(&pinned)).unwrap(),
+            trusted_key_for_own_with_config(Some(&config), Some(&local), &key_id(&pinned), 0)
+                .unwrap(),
             pinned
         );
         match lookup_pin_by_key_id(Some(&config), &key_id(&local)).unwrap() {
@@ -1144,11 +1218,12 @@ mod tests {
         // Unpinned (including the local key): never in window.
         assert!(!at(&key_id(&test_public_key()), 150));
         assert!(!pinned_in_window_with_config(None, &key_id(&a), 150).unwrap());
-        // Windowed pins still resolve for every other reader.
+        // The own-checkpoint key resolution holds to the same window.
         assert_eq!(
-            trusted_key_for_own_with_config(Some(&config), None, &key_id(&b)).unwrap(),
+            trusted_key_for_own_with_config(Some(&config), None, &key_id(&b), 150).unwrap(),
             b
         );
+        assert!(trusted_key_for_own_with_config(Some(&config), None, &key_id(&b), 201).is_err());
 
         let inverted = format!(
             r#"{{"{}":{{"public_key":"{}","valid_from":2,"valid_until":1}}}}"#,
