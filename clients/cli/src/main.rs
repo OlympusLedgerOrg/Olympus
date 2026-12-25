@@ -12,6 +12,7 @@ mod ledger_evidence;
 mod scan;
 #[cfg(feature = "server")]
 mod server;
+mod terminal;
 
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -22,6 +23,7 @@ use olympus_manifest::diff::{seal_incremental, verify_link, LinkVerdict};
 use olympus_manifest::proof::{verify_against_manifest, ProofKind, RecordProofBundle, Verdict};
 use olympus_manifest::{DatasetManifest, DatasetMetadata, ManifestError, RecordIndex};
 use scan::ShardMode;
+use terminal::escape;
 
 const USAGE: &str = "\
 olympus — Olympus dataset-manifest client
@@ -107,8 +109,10 @@ const EXIT_OK: u8 = 0;
 const EXIT_UNANCHORED: u8 = 3;
 
 /// Map a manifest-layer error to a CLI message.
+/// A manifest error as printable text: its message can quote ids and
+/// labels from the input files.
 fn me(e: ManifestError) -> String {
-    e.to_string()
+    escape(&e.to_string()).into_owned()
 }
 
 fn now_unix() -> i64 {
@@ -120,7 +124,8 @@ fn now_unix() -> i64 {
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("reading {path}: {e}"))?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("parsing {path}: {e}"))
+    serde_json::from_slice(&bytes)
+        .map_err(|e| format!("parsing {path}: {}", escape(&e.to_string())))
 }
 
 fn write_bytes(path: &str, bytes: &[u8]) -> Result<(), String> {
@@ -268,10 +273,11 @@ olympus prove --manifest <path> --index <path> --shard <id> --record <id> [optio
 /// paths relative to `--data`, so they carry the shard prefix themselves.
 fn display_record(shard_id: &str, record_id: &str) -> String {
     let shard_prefix = record_id.strip_prefix(shard_id);
+    // Both ids come from the proof file, so the result is escaped.
     if matches!(shard_prefix, Some(rest) if rest.starts_with('/')) {
-        record_id.to_string()
+        escape(record_id).into_owned()
     } else {
-        format!("{shard_id}/{record_id}")
+        format!("{}/{}", escape(shard_id), escape(record_id))
     }
 }
 
@@ -530,11 +536,14 @@ fn bind_manifest(path: &str, content_hash: &str) -> Result<DatasetManifest, Stri
     if !actual.eq_ignore_ascii_case(content_hash) {
         return Err(format!(
             "manifest {path} is not the committed blob: blake3 {actual}, \
-             evidence contentHash {content_hash}"
+             evidence contentHash {}",
+            escape(content_hash)
         ));
     }
-    serde_json::from_slice(&bytes)
-        .map_err(|e| format!("{path} is not an Olympus dataset manifest: {e}"))
+    serde_json::from_slice(&bytes).map_err(|e| {
+        let e = escape(&e.to_string()).into_owned();
+        format!("{path} is not an Olympus dataset manifest: {e}")
+    })
 }
 
 /// Verify ledger evidence (`olympus fetch` output) without contacting a node.
@@ -588,7 +597,7 @@ fn cmd_verify_ledger_evidence(
         "Result: VALID\nContent Hash: {}\nShard: {}\nRecord: index {} of {}\n\
          Checkpoint: signed at {} (unix) by key {}",
         record.content_hash,
-        record.shard_id,
+        escape(&record.shard_id),
         record.index,
         record.size,
         record.signed_at_unix,
@@ -705,7 +714,7 @@ fn cmd_link(a: &Args) -> Result<u8, String> {
                 "STRUCTURAL LINK OK: dataset '{}' v{} names parent v{} − {} + {} \
                  (parent_root {}, child_root {}, diff_root {}); manifests are \
                  unauthenticated and diff completeness is unproven",
-                child.dataset_id,
+                child.dataset_id.escape_debug(),
                 child.version,
                 parent.version,
                 diff.removed.len(),
@@ -721,6 +730,7 @@ fn cmd_link(a: &Args) -> Result<u8, String> {
             Err(format!("version link did not verify: {verdict:?}"))
         }
         Err(e) => {
+            let e = me(e);
             println!("INVALID LINK: {e}");
             Err(format!("version link did not verify: {e}"))
         }

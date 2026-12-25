@@ -49,6 +49,9 @@ pub mod bitcoin_time;
 /// Offline reader of a published checkpoint history (`docs/reference/checkpoint-history.md`).
 pub mod checkpoint_history;
 
+/// Escaping for input-derived text a command-line tool prints.
+pub mod terminal;
+
 /// Node-hash domain prefix and separator — must match
 /// `crates/olympus-crypto/src/lib.rs` (`NODE_PREFIX`, `SEP`), the authority.
 const NODE_PREFIX: &[u8] = b"OLY:NODE:V1";
