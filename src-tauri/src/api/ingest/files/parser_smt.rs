@@ -149,8 +149,14 @@ async fn commit_leaf(
             // queryable backfill target) and let the ingest response succeed.
             if e.downcast_ref::<WriteOnceViolation>().is_some() {
                 // Leaves are never rewritten or removed, so this read cannot go
-                // stale. A failed or differing read stays a conflict.
-                if matches!(tree.get(&key).await, Ok(Some(v)) if v == value_hash) {
+                // stale. A failed or differing read stays a conflict. The key
+                // names the shard only by its 64-bit prefix, so another shard
+                // sharing that prefix can hold this key: the leaf must be this
+                // shard's as well as this content (deep audit A5-P3-2).
+                if matches!(
+                    tree.get_leaf(&key).await,
+                    Ok(Some(leaf)) if leaf.value_hash == value_hash && leaf.shard_id == shard_id
+                ) {
                     tracing::warn!(
                         "parser-smt: {content_hash} is already committed under another parser \
                          provenance; keeping the existing leaf"

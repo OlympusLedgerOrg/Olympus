@@ -309,8 +309,15 @@ impl<B: NodeBackend> PersistentSmt<B> {
 
     /// Value hash stored at `key`, if present.
     pub async fn get(&self, key: &[u8; 32]) -> anyhow::Result<Option<[u8; 32]>> {
-        let got = self.backend.get_leaves(std::slice::from_ref(key)).await?;
-        Ok(got.get(key).map(|r| r.value_hash))
+        Ok(self.get_leaf(key).await?.map(|r| r.value_hash))
+    }
+
+    /// The whole leaf record stored at `key`, if present. A key names its
+    /// shard only through a 64-bit prefix, so a caller asking whether *its*
+    /// record is committed must compare the record's `shard_id` too.
+    pub async fn get_leaf(&self, key: &[u8; 32]) -> anyhow::Result<Option<LeafRecord>> {
+        let mut got = self.backend.get_leaves(std::slice::from_ref(key)).await?;
+        Ok(got.remove(key))
     }
 
     /// Insert/update a single leaf. Returns the new global root.
