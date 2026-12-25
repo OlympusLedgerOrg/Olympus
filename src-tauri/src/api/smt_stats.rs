@@ -25,9 +25,9 @@ use crate::state::AppState;
 /// recomputed on read and only persisted for over-cap canopies, so a non-zero
 /// `deep_nodes` count is the operational signal that some canopy crossed
 /// `CANOPY_RECOMPUTE_CAP` (non-uniform / colliding record keys). Pinned const,
-/// mirrored here exactly as migration `0044` mirrors it (a change is a
+/// mirrored here as migrations `0044` and `0086` record it (a change is a
 /// migration-class event).
-const LAZY_DEPTH: i16 = 72;
+const LAZY_DEPTH: i16 = 96;
 
 type ApiError = (StatusCode, Json<Value>);
 

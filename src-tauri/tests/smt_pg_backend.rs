@@ -286,13 +286,13 @@ async fn pg_backend_packed_paths_match_reference_tree() {
     );
 
     // 1b. Lazy deep-node storage (ADR-0022): these 64 leaves have distinct
-    //     72-bit prefixes (uniform-ish keys), so every canopy is a singleton and
-    //     the flush must persist NO internal node deeper than LAZY_DEPTH (72).
-    let deep: i64 = sqlx::query_scalar("SELECT count(*) FROM smt_nodes WHERE depth > 72")
+    //     96-bit prefixes (uniform-ish keys), so every canopy is a singleton and
+    //     the flush must persist NO internal node deeper than LAZY_DEPTH (96).
+    let deep: i64 = sqlx::query_scalar("SELECT count(*) FROM smt_nodes WHERE depth > 96")
         .fetch_one(&pool)
         .await
         .expect("count deep nodes");
-    assert_eq!(deep, 0, "no smt_nodes row deeper than 72 may be persisted");
+    assert_eq!(deep, 0, "no smt_nodes row deeper than 96 may be persisted");
 
     // 2. load_hot — a fresh handle reloads the hot upper levels from the packed
     //    rows; it must reconstruct the identical root.
@@ -330,7 +330,7 @@ async fn pg_backend_packed_paths_match_reference_tree() {
 }
 
 /// A canopy crammed past `CANOPY_RECOMPUTE_CAP` (1024) must, after the lazy
-/// flush, keep its `depth > 72` nodes persisted — the read path falls back to
+/// flush, keep its `depth > 96` nodes persisted — the read path falls back to
 /// reading them rather than recomputing — and a reopened handle must still prove
 /// against it byte-for-byte. Exercises the over-cap flush + fallback end-to-end
 /// through real Postgres (the in-memory test covers the boundary crossing; this
@@ -341,13 +341,13 @@ async fn pg_over_cap_canopy_persists_deep_nodes() {
     bypass_ledger_triggers!(&pool, sqlx::query("TRUNCATE smt_nodes, smt_leaves"))
         .expect("clean slate");
 
-    // > cap leaves sharing a fixed 9-byte prefix (one shard + record[0]); the
-    // counter lives in record bytes below LAZY_DEPTH so they all land in one
-    // canopy and branch only deeper than 72.
+    // > cap leaves sharing a fixed 12-byte prefix (one shard + record[0..4]);
+    // the counter lives in record bytes below LAZY_DEPTH so they all land in
+    // one canopy and branch only deeper than 96.
     let hot = |i: u32| {
         let mut rec = [0u8; 32];
-        rec[0] = 0x5C;
-        rec[1..5].copy_from_slice(&i.to_be_bytes());
+        rec[..4].fill(0x5C);
+        rec[4..8].copy_from_slice(&i.to_be_bytes());
         LeafUpdate {
             key: shard_record_key("hot-shard", &rec),
             value_hash: {
@@ -378,7 +378,7 @@ async fn pg_over_cap_canopy_persists_deep_nodes() {
     assert_eq!(root, reference_root, "over-cap root must match reference");
 
     // The deep region for this hot canopy MUST be persisted (fallback needs it).
-    let deep: i64 = sqlx::query_scalar("SELECT count(*) FROM smt_nodes WHERE depth > 72")
+    let deep: i64 = sqlx::query_scalar("SELECT count(*) FROM smt_nodes WHERE depth > 96")
         .fetch_one(&pool)
         .await
         .expect("count deep nodes");
@@ -418,11 +418,11 @@ async fn pg_canopy_crossing_cap_persists_whole_deep_subtree() {
     bypass_ledger_triggers!(&pool, sqlx::query("TRUNCATE smt_nodes, smt_leaves"))
         .expect("clean slate");
 
-    // One canopy (fixed 9-byte prefix); counter below LAZY_DEPTH.
+    // One canopy (fixed 12-byte prefix); counter below LAZY_DEPTH.
     let hot = |i: u32| {
         let mut rec = [0u8; 32];
-        rec[0] = 0x77;
-        rec[1..5].copy_from_slice(&i.to_be_bytes());
+        rec[..4].fill(0x77);
+        rec[4..8].copy_from_slice(&i.to_be_bytes());
         LeafUpdate {
             key: shard_record_key("cross-shard", &rec),
             value_hash: {
@@ -445,7 +445,7 @@ async fn pg_canopy_crossing_cap_persists_whole_deep_subtree() {
     // Batch 1: 500 leaves — under cap → deep nodes dropped.
     let batch1: Vec<LeafUpdate> = (0..500u32).map(hot).collect();
     smt.update_batch(&batch1).await.expect("batch1");
-    let deep1: i64 = sqlx::query_scalar("SELECT count(*) FROM smt_nodes WHERE depth > 72")
+    let deep1: i64 = sqlx::query_scalar("SELECT count(*) FROM smt_nodes WHERE depth > 96")
         .fetch_one(&pool)
         .await
         .expect("count deep after batch1");
@@ -455,7 +455,7 @@ async fn pg_canopy_crossing_cap_persists_whole_deep_subtree() {
     // flush must materialise the canopy's whole deep subtree.
     let batch2: Vec<LeafUpdate> = (500..1100u32).map(hot).collect();
     let root = smt.update_batch(&batch2).await.expect("batch2");
-    let deep2: i64 = sqlx::query_scalar("SELECT count(*) FROM smt_nodes WHERE depth > 72")
+    let deep2: i64 = sqlx::query_scalar("SELECT count(*) FROM smt_nodes WHERE depth > 96")
         .fetch_one(&pool)
         .await
         .expect("count deep after batch2");
@@ -570,4 +570,43 @@ async fn pg_migration_0044_prunes_under_cap_keeps_over_cap() {
             .expect("count over");
     assert_eq!(under_kept, 0, "under-cap canopy's deep node must be pruned");
     assert_eq!(over_kept, 1, "over-cap canopy's deep node must be kept");
+}
+
+/// Migration `0086` (LAZY_DEPTH 72 -> 96) refuses a database that still holds
+/// SMT rows, because a tree stored under the old depth lacks its nodes at
+/// depths 73..96 and would read them as empty subtrees. On an empty SMT it does
+/// nothing. Run its SQL directly after the full migration set (the migrator
+/// already applied it to this fresh database).
+#[tokio::test]
+async fn pg_migration_0086_refuses_a_tree_stored_under_the_old_depth() {
+    const MIGRATION_0086: &str = include_str!("../../migrations/0086_smt_lazy_depth_96.sql");
+    let (pool, _pg) = open_pool().await;
+    bypass_ledger_triggers!(&pool, sqlx::query("TRUNCATE smt_nodes, smt_leaves"))
+        .expect("clean slate");
+    sqlx::raw_sql(MIGRATION_0086)
+        .execute(&pool)
+        .await
+        .expect("an empty SMT passes 0086");
+
+    sqlx::query(
+        "INSERT INTO smt_leaves (key, value_hash, shard_id, parser_id, \
+         canonical_parser_version, model_hash) VALUES ($1,$2,$3,$4,$5,$6)",
+    )
+    .bind(vec![0x42u8; 32])
+    .bind(vec![0u8; 32])
+    .bind("old-layout-shard")
+    .bind(PARSER_ID)
+    .bind(CPV)
+    .bind(MODEL_HASH)
+    .execute(&pool)
+    .await
+    .expect("insert a leaf written under the old layout");
+    let error = sqlx::raw_sql(MIGRATION_0086)
+        .execute(&pool)
+        .await
+        .expect_err("a stored tree must stop the migration");
+    assert!(
+        error.to_string().contains("retired 72-bit canopy depth"),
+        "{error}"
+    );
 }
