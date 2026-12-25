@@ -414,3 +414,11 @@ def test_exclusion_for_an_unlisted_shard_is_not_a_label_mismatch():
         if entry["shard_id"] == bundle["shard_id"]:
             entry["shard_id"] = "not-" + entry["shard_id"]
     assert verify_against_manifest(bundle, manifest) is Verdict.VALID
+
+
+@pytest.mark.parametrize("bad", [None, 7, ["alpha"]])
+def test_non_string_leaf_shard_id_is_malformed(bad):
+    bundle = json.loads(json.dumps(VECTORS["inclusion_bundle"]))
+    bundle["smt_proof"]["shard_id"] = bad
+    root = bytes.fromhex(VECTORS["manifest_root"])
+    assert verify(bundle, root) is Verdict.MALFORMED

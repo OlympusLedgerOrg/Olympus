@@ -235,6 +235,10 @@ def verify_detailed(bundle: dict, expected_root: bytes) -> ProofVerdict:
             return ProofVerdict(
                 Verdict.MALFORMED, f"smt_proof.{field} is malformed: {exc}"
             )
+    if is_existence and not isinstance(sp["shard_id"], str):
+        return ProofVerdict(
+            Verdict.MALFORMED, "smt_proof.shard_id must be a string"
+        )
     siblings = sp["siblings"]
     if not isinstance(siblings, list) or len(siblings) != hashing.SMT_DEPTH:
         return ProofVerdict(
