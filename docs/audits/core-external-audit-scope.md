@@ -50,7 +50,7 @@ Questions to answer:
   prefixes and field order.
 - Are existence and absence proofs sound when the prover is hostile, including the shard-subtree fold
   that uses only 192 of the 256 siblings?
-- Do lazily stored tree nodes (`LAZY_DEPTH` 72, `CANOPY_RECOMPUTE_CAP` 1024) always give the same
+- Do lazily stored tree nodes (`LAZY_DEPTH` 96, `CANOPY_RECOMPUTE_CAP` 1024) always give the same
   root as the in-memory reference tree, including for crowded prefixes, concurrent writers and
   failed transactions?
 - Is SLH-DSA-SHA2-256s used correctly: context strings, randomizer, key checks and key separation?

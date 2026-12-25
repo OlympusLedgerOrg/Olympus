@@ -262,6 +262,16 @@ disposable, so instead of a re-materialising migration, PostgreSQL migration
 still holds SMT rows. The constant stays pinned and mirrored in
 `src-tauri/src/api/smt_stats.rs`.
 
+The guards check for rows only while the migration runs, so every writer still
+on the depth-72 layout must be stopped first: on external PostgreSQL or a shared
+SQLite file that means every Olympus process using that store, not only the
+local node. A writer that keeps running across the migration can write the
+retired layout after the check, and nothing detects it later. An old binary
+started after the migration refuses to run, because SQLx rejects an applied
+migration (`0086`, or SQLite `0002`) that its own set does not contain; do not
+override that with `ignore_missing`. Mixed-version deployments are not
+supported.
+
 The refusal is lifted by starting that node from a fresh data directory, not by
 emptying the database alone. Olympus keeps the revocation freshness pin and the
 checkpoint signing pins outside the database (see
@@ -277,7 +287,9 @@ external PostgreSQL, recreate the database as
 describes and move the same key and pin files aside. The result is a new node
 with a new checkpoint key: pin that key in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS`
 before first start, and treat checkpoints signed under the old key as the old
-node's. This is acceptable only because pre-v1 data is disposable. It is not a
+node's. Keep the moved-aside directory intact: it holds the old node's
+database, checkpoint key, pins and signed history, which proof bundles already
+issued still depend on. This is acceptable only because pre-v1 data is disposable. It is not a
 recovery procedure: a node whose history must survive needs the band
 re-materialised from its leaves, which this amendment does not provide, and its
 pins must never be deleted or rewound.

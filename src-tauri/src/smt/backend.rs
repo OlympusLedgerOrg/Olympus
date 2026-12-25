@@ -1876,6 +1876,25 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(applied, 1);
+
+        // A depth-72 binary started after the upgrade refuses the file: SQLx
+        // rejects an applied migration that its own set does not contain.
+        fresh.pool().close().await;
+        let old_binary_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(dir.path().join("fresh.sqlite")))
+            .await
+            .unwrap();
+        let mut old_binary = sqlx::migrate!("../migrations-sqlite");
+        old_binary.dangerous_set_table_name(SQLITE_MIGRATIONS_TABLE);
+        old_binary.migrations = old_binary.migrations[..1].to_vec().into();
+        assert!(
+            matches!(
+                old_binary.run(&old_binary_pool).await,
+                Err(sqlx::migrate::MigrateError::VersionMissing(2))
+            ),
+            "a binary without migration 0002 must refuse an upgraded file"
+        );
     }
 
     #[tokio::test]
