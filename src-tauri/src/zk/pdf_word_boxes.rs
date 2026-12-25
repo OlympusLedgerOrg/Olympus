@@ -470,7 +470,7 @@ fn indexed_width(first: i32, widths: &[f32], code: u32) -> Option<f32> {
 fn font_metrics(dict: &[u8], dicts: &BTreeMap<u32, &[u8]>) -> Option<FontMetrics> {
     match name_after(dict, b"/Subtype")?.as_str() {
         "Type1" | "TrueType" | "MMType1" => {
-            let mut widths = reals_after(dict, b"/Widths");
+            let mut widths = array_after(dict, b"/Widths", dicts).map_or_else(Vec::new, reals);
             if widths.is_empty() {
                 // The spec lets a producer leave `/Widths` off a standard-14
                 // font, whose metrics are defined rather than guessed at.
@@ -494,7 +494,7 @@ fn font_metrics(dict: &[u8], dicts: &BTreeMap<u32, &[u8]>) -> Option<FontMetrics
         // every advance zero or mirrored, which is not something to guess at.
         "Type3" => {
             let first = i32::try_from(int_after(dict, b"/FirstChar")?).ok()?;
-            let mut widths = reals_after(dict, b"/Widths");
+            let mut widths = array_after(dict, b"/Widths", dicts).map_or_else(Vec::new, reals);
             if widths.is_empty() {
                 return None;
             }
@@ -526,6 +526,36 @@ fn referenced<'a>(dict: &'a [u8], dicts: &BTreeMap<u32, &'a [u8]>, key: &[u8]) -
         .first()
         .and_then(|id| dicts.get(id).copied())
         .unwrap_or(dict)
+}
+
+/// The array that is `key`'s value, from its `[` on, in the dictionary itself or in an
+/// object of its own.
+fn array_after<'a>(
+    dict: &'a [u8],
+    key: &[u8],
+    dicts: &BTreeMap<u32, &'a [u8]>,
+) -> Option<&'a [u8]> {
+    let value = value_after(dict, key)?;
+    let value = &value[skip_ws(value, 0)..];
+    let array = match read_decimal(value, 0) {
+        Some((id, _)) => dicts.get(&id).map(|body| &body[skip_ws(body, 0)..])?,
+        None => value,
+    };
+    array.starts_with(b"[").then_some(array)
+}
+
+/// The numbers at the start of an array.
+fn reals(array: &[u8]) -> Vec<f32> {
+    let mut out = Vec::new();
+    let mut i = skip_ws(array, 1);
+    while i < array.len() {
+        let (Some(value), next) = read_number(array, i) else {
+            break;
+        };
+        out.push(value);
+        i = skip_ws(array, next);
+    }
+    out
 }
 
 /// Standard-14 widths for a font that omits `/Widths`, or `None` when the font
@@ -577,7 +607,10 @@ fn standard_widths(dict: &[u8], dicts: &BTreeMap<u32, &[u8]>) -> Option<Widths> 
 fn type0_metrics(dict: &[u8], dicts: &BTreeMap<u32, &[u8]>) -> Option<FontMetrics> {
     let (code_bytes, cids) = encoding_map(dict, dicts)?;
     let descendant = descendant_dict(dict, dicts)?;
-    let dw = real_after(descendant, b"/DW").unwrap_or(1000.0);
+    let dw = match value_after(descendant, b"/DW") {
+        Some(_) => real_after(descendant, b"/DW")?,
+        None => 1000.0,
+    };
     if !dw.is_finite() || dw < 0.0 {
         return None;
     }
@@ -586,7 +619,7 @@ fn type0_metrics(dict: &[u8], dicts: &BTreeMap<u32, &[u8]>) -> Option<FontMetric
         height: 1.0,
         widths: Widths::Composite {
             dw,
-            w: w_array(descendant)?,
+            w: w_array(descendant, dicts)?,
             cids,
         },
     })
@@ -794,22 +827,26 @@ fn real_after(region: &[u8], key: &[u8]) -> Option<f32> {
 /// returns an empty map when `/W` is absent (every CID then takes `/DW`).
 /// `None` when `/W` is present but cannot be parsed: the font then gets no
 /// boxes rather than widths read from a half-parsed array.
-fn w_array(dict: &[u8]) -> Option<BTreeMap<u32, f32>> {
-    let after = match value_after(dict, b"/W") {
-        Some(after) => after,
-        None => return Some(BTreeMap::new()),
-    };
-    if after.get(skip_ws(after, 0)) != Some(&b'[') {
-        return None;
+fn w_array(dict: &[u8], dicts: &BTreeMap<u32, &[u8]>) -> Option<BTreeMap<u32, f32>> {
+    if value_after(dict, b"/W").is_none() {
+        return Some(BTreeMap::new());
     }
+    let after = array_after(dict, b"/W", dicts)?;
     enum State {
         First,
         Last(u32),
         Width(u32, u32),
     }
     let mut out: BTreeMap<u32, f32> = BTreeMap::new();
+    // Counts the writes, not the entries: ranges can repeat the same CIDs.
+    let mut written = 0usize;
+    let mut set = |cid: u32, width: f32| {
+        written += 1;
+        out.insert(cid, width);
+        (written <= MAX_CID_WIDTHS).then_some(())
+    };
     let mut state = State::First;
-    let mut i = skip_ws(after, 0) + 1;
+    let mut i = 1;
     loop {
         i = skip_ws(after, i);
         match *after.get(i)? {
@@ -830,9 +867,7 @@ fn w_array(dict: &[u8]) -> Option<BTreeMap<u32, f32>> {
                         _ => {
                             let (w, next) = read_number(after, i);
                             let w = w?;
-                            if out.len() < MAX_CID_WIDTHS {
-                                out.insert(cid, w);
-                            }
+                            set(cid, w)?;
                             cid = cid.checked_add(1)?;
                             i = next;
                         }
@@ -849,10 +884,7 @@ fn w_array(dict: &[u8]) -> Option<BTreeMap<u32, f32>> {
                     State::Last(first) => state = State::Width(first, w_array_int(n)?),
                     State::Width(first, last) => {
                         for cid in first..=last {
-                            if out.len() >= MAX_CID_WIDTHS {
-                                break;
-                            }
-                            out.insert(cid, n);
+                            set(cid, n)?;
                         }
                         state = State::First;
                     }
@@ -867,17 +899,18 @@ fn w_array_int(n: f32) -> Option<u32> {
     (n >= 0.0 && n.fract() == 0.0 && n <= u32::MAX as f32).then_some(n as u32)
 }
 
-/// The first `/DescendantFonts` dictionary — indirect (`[9 0 R]`) or inline.
+/// The first `/DescendantFonts` dictionary, inline or by reference. The array may be an
+/// object of its own.
 fn descendant_dict<'a>(dict: &'a [u8], dicts: &BTreeMap<u32, &'a [u8]>) -> Option<&'a [u8]> {
-    if let Some(id) = refs_after(dict, b"/DescendantFonts").first() {
-        return dicts.get(id).map(|body| dict_region(body));
-    }
-    let after = value_after(dict, b"/DescendantFonts")?;
-    let i = skip_ws(after, 0);
-    if after.get(i) != Some(&b'[') {
-        return None;
-    }
-    balanced_dict(after, skip_ws(after, i + 1))
+    let value = match array_after(dict, b"/DescendantFonts", dicts) {
+        Some(array) => &array[1..],
+        None => value_after(dict, b"/DescendantFonts")?,
+    };
+    let at = skip_ws(value, 0);
+    balanced_dict(value, at).or_else(|| {
+        let (id, _) = read_decimal(value, at)?;
+        dicts.get(&id).map(|body| dict_region(body))
+    })
 }
 
 /// `name → object id` pairs at the top level of a resource dictionary.
@@ -2041,6 +2074,47 @@ mod tests {
         let second = &page.words[1];
         assert!((second.x - 26.0).abs() < 0.01, "x {}", second.x);
         assert!((second.w - 2.5).abs() < 0.01, "w {}", second.w);
+    }
+
+    /// The width of code 3 in a Type0 font.
+    fn width_of_code_3(font: &str, objects: &[(u32, &str)]) -> Option<f32> {
+        let dicts = objects.iter().map(|&(id, d)| (id, d.as_bytes())).collect();
+        let font = format!("<< /Subtype /Type0 /Encoding /Identity-H {font} >>");
+        font_metrics(font.as_bytes(), &dicts)?.width(3)
+    }
+
+    #[test]
+    fn width_arrays_in_objects_of_their_own_are_read() {
+        // As Word writes them. Missing either one gave every code the default width.
+        let objects = [
+            (7, "[8 0 R]"),
+            (8, "<< /Subtype /CIDFontType2 /DW 1000 /W 9 0 R >>"),
+            (9, " [3 [250]]"),
+        ];
+        assert_eq!(
+            width_of_code_3("/DescendantFonts 7 0 R", &objects),
+            Some(250.0)
+        );
+        assert_eq!(
+            width_of_code_3("/DescendantFonts [8 0 R]", &objects),
+            Some(250.0)
+        );
+        assert_eq!(
+            width_of_code_3("/DescendantFonts [8 0 R]", &objects[..2]),
+            None
+        );
+        let simple = b"<< /Subtype /TrueType /FirstChar 3 /Widths 9 0 R >>";
+        let dicts = BTreeMap::from([(9, b"[250 300]".as_slice())]);
+        assert_eq!(font_metrics(simple, &dicts).unwrap().width(4), Some(300.0));
+    }
+
+    #[test]
+    fn width_ranges_that_repeat_are_refused_soon() {
+        let start = std::time::Instant::now();
+        let widths = "0 65534 500 ".repeat(80_000);
+        let font = format!("/DescendantFonts [<< /W [{widths}] >>]");
+        assert_eq!(width_of_code_3(&font, &[]), None);
+        assert!(start.elapsed().as_secs() < 5);
     }
 
     #[test]
