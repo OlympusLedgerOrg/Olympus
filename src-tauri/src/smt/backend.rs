@@ -1824,6 +1824,60 @@ mod tests {
         pool.close().await;
     }
 
+    /// Migration `0002` refuses a file whose tree was stored under the retired
+    /// depth-72 layout (ADR-0022 Amendment 1), and leaves a fresh file alone.
+    #[tokio::test]
+    async fn sqlite_migration_0002_refuses_a_tree_stored_under_the_old_depth() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old-depth.sqlite");
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        // The file as the depth-72 engine left it: only `0001` applied, one leaf.
+        let mut old = sqlx::migrate!("../migrations-sqlite");
+        old.dangerous_set_table_name(SQLITE_MIGRATIONS_TABLE);
+        old.migrations = old.migrations[..1].to_vec().into();
+        old.run(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO smt_leaves \
+             (key, value_hash, shard_id, parser_id, canonical_parser_version, model_hash) \
+             VALUES (?1, ?2, 'shard', 'p', 'v1', 'm')",
+        )
+        .bind(vec![1_u8; 32])
+        .bind(vec![2_u8; 32])
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        let error = match SqliteBackend::connect_path(&path).await {
+            Ok(_) => panic!("a depth-72 SQLite tree must be refused"),
+            Err(error) => format!("{error:#}"),
+        };
+        assert!(
+            error.contains("retired 72-bit canopy depth"),
+            "unexpected refusal: {error}"
+        );
+
+        // A fresh file passes the guard and records it as applied.
+        let fresh = SqliteBackend::connect_path(dir.path().join("fresh.sqlite"))
+            .await
+            .unwrap();
+        let applied: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM _olympus_smt_migrations WHERE version = 2 AND success",
+        )
+        .fetch_one(fresh.pool())
+        .await
+        .unwrap();
+        assert_eq!(applied, 1);
+    }
+
     #[tokio::test]
     async fn sqlite_schema_rejects_noncanonical_values() {
         let dir = tempfile::tempdir().unwrap();

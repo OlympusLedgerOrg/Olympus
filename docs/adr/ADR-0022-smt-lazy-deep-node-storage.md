@@ -257,7 +257,28 @@ records), still far below the ~185 per leaf this ADR removed.
 
 Raising `K` needs the `72 < depth ≤ 96` band re-materialised (see *Future
 reconsideration*). Olympus has one pre-v1 development deployment whose data is
-disposable, so instead of a re-materialising migration, migration `0086` refuses
-a database that still holds SMT rows and asks the operator to reset it. The
-constant stays pinned and mirrored in `src-tauri/src/api/smt_stats.rs`.
+disposable, so instead of a re-materialising migration, PostgreSQL migration
+`0086` and SQLite migration `migrations-sqlite/0002` refuse a database that
+still holds SMT rows. The constant stays pinned and mirrored in
+`src-tauri/src/api/smt_stats.rs`.
+
+The refusal is lifted by starting that node from a fresh data directory, not by
+emptying the database alone. Olympus keeps the revocation freshness pin and the
+checkpoint signing pins outside the database (see
+[backup-restore.md](../guides/backup-restore.md)), and against an empty history
+they correctly refuse: signing stops on every pinned shard and revocation reads
+stay unanchored. An existing embedded cluster also does not recreate a dropped
+application database. So the reset is: stop Olympus, move the whole app-data or
+data directory aside (embedded PostgreSQL, `keys/` with the checkpoint key and
+pins, and any `OLYMPUS_CHECKPOINT_PQ_KEY_FILE`, `OLYMPUS_CHECKPOINT_PIN_DIR` or
+`OLYMPUS_REVOCATION_PIN_FILE` target), then run first-operator setup again. For
+external PostgreSQL, recreate the database as
+[external-postgresql-roles.md](../reference/external-postgresql-roles.md)
+describes and move the same key and pin files aside. The result is a new node
+with a new checkpoint key: pin that key in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS`
+before first start, and treat checkpoints signed under the old key as the old
+node's. This is acceptable only because pre-v1 data is disposable. It is not a
+recovery procedure: a node whose history must survive needs the band
+re-materialised from its leaves, which this amendment does not provide, and its
+pins must never be deleted or rewound.
 
