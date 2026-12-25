@@ -17,6 +17,7 @@ EMBEDDED_POSTGRES_TESTS=(
     admin_key_recovery
     ingest_identity_race
     db_init_embedded
+    olympus_trust_node_db
 )
 readonly EMBEDDED_POSTGRES_TESTS
 
@@ -38,8 +39,11 @@ readonly EMBEDDED_POSTGRES_TESTS
 # the serial `cargo test` job below. Jobs that legitimately run the harness
 # binaries in parallel (e.g. the prover suite, which needs their `/zk/prove`
 # coverage) must still exclude this one.
+# `olympus_trust_node_db` drives the same entry point, from this process and
+# from the `olympus-trust` processes it runs.
 EXCLUSIVE_POSTGRES_TESTS=(
     db_init_embedded
+    olympus_trust_node_db
 )
 readonly EXCLUSIVE_POSTGRES_TESTS
 
