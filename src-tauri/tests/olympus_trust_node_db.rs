@@ -356,6 +356,10 @@ async fn rotate_beside_the_running_node(
     assert!(text.contains("the typed digest is not this candidate's"));
     let (code, text) = accept(dir, &winner, "yes");
     assert_eq!(code, Some(2), "{text}");
+    assert!(
+        text.contains("the typed digest must be 64 lowercase hex characters"),
+        "{text}"
+    );
     assert_eq!(
         load_accepted_chain(pool).await.expect("chain").links.len(),
         1
