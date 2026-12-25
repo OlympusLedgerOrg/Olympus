@@ -468,6 +468,7 @@ async fn reconstruct_beside_the_running_node(
         Some(2),
         "an existing directory is never reused: {text}"
     );
+    assert!(text.contains("File exists"), "{text}");
 
     // Superuser SQL stands in for a damaged database: drop one approval.
     let id = uuid::Uuid::parse_str(candidate).expect("id");
