@@ -1312,6 +1312,36 @@ pub async fn accept_candidate(
 
 // ── Activation ────────────────────────────────────────────────────────────
 
+/// Whether the next link in line may activate at `now`: ADR-0041 §3
+/// preconditions 5 (the signed `activation_at` has been reached) and 6 (its
+/// freshness, coverage and production-profile checks still pass; coverage is
+/// part of `validate`, re-run with the current lifetime bound). Every error is
+/// a fact about this link alone, not about the chain. Shared by
+/// [`activate_transition`] and [`super::reconcile::forecast_startup`].
+pub(crate) fn check_activation_due(
+    link: &AcceptedLink,
+    now: i64,
+    config: &TrustFreshnessConfig,
+    is_prod: bool,
+) -> Result<(), TrustTransitionError> {
+    if now < link.activation_at {
+        return Err(TrustTransitionError::ActivationTimeNotReached {
+            activation_at: link.activation_at,
+            now,
+        });
+    }
+    if let Some(violation) = snapshot_freshness_violation(&link.snapshot, now, config) {
+        return Err(violation.into());
+    }
+    link.snapshot.validate(config.max_lifetime.seconds())?;
+    if is_prod {
+        if let Some(role) = local_only_active_role(&link.snapshot) {
+            return Err(TrustTransitionError::LocalOnlyPolicyInProduction { role });
+        }
+    }
+    Ok(())
+}
+
 /// Activate an accepted transition by appending its `activated` event, only
 /// when ADR-0041 §3's six preconditions hold at `now`:
 ///
@@ -1357,25 +1387,10 @@ pub async fn activate_transition(
             predecessor_sequence,
         });
     }
-    // Precondition 5.
-    if now < link.activation_at {
-        let activation_at = link.activation_at;
+    // Preconditions 5 and 6 (authorization was re-verified by the loader).
+    if let Err(refusal) = check_activation_due(link, now, config, is_prod) {
         tx.rollback().await?;
-        return Err(TrustTransitionError::ActivationTimeNotReached { activation_at, now });
-    }
-    // Precondition 6 (freshness + coverage; authorization was re-verified by
-    // the loader). Coverage-at-activation is part of `validate`, re-run here
-    // with the current lifetime bound.
-    if let Some(violation) = snapshot_freshness_violation(&link.snapshot, now, config) {
-        tx.rollback().await?;
-        return Err(violation.into());
-    }
-    link.snapshot.validate(config.max_lifetime.seconds())?;
-    if is_prod {
-        if let Some(role) = local_only_active_role(&link.snapshot) {
-            tx.rollback().await?;
-            return Err(TrustTransitionError::LocalOnlyPolicyInProduction { role });
-        }
+        return Err(refusal);
     }
 
     append_event(&mut tx, candidate_id, "activated", None, None).await?;

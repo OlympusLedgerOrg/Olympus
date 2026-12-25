@@ -61,8 +61,9 @@
 //!   pin variables (ADR-0041 step 6).
 //!
 //! * `status` shows a node's accepted trust list: the Active snapshot with
-//!   every role's policy and issuers, and any accepted successor still
-//!   pending. It writes no trust state and works whether or not the node is
+//!   every role's policy and issuers, any accepted successor still pending,
+//!   and which snapshot a node started now would serve, predicted with
+//!   startup's own checks. It writes no trust state and works whether or not the node is
 //!   running. `--data-dir` names a node with the embedded database: a running
 //!   node's is read over a second local connection, and a stopped node's is
 //!   started and stopped again, which applies pending migrations as a node
