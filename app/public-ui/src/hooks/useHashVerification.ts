@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { verifyHash, verifyProofBundle } from "../lib/api";
 import { addRecentVerification, getStoredApiKey, setStoredApiKey } from "../lib/storage";
@@ -7,6 +7,16 @@ import { hashVerificationToVerdict, proofVerificationToVerdict } from "../lib/ve
 import { HASH_RE } from "../lib/constants";
 
 export type HashVerificationSource = "hash" | "file";
+
+// QA9: a committed record's checkpoint persisted ~13s after commit and the
+// backend verdict flipped at once, but the pending panel never re-checked,
+// so a first user who only waited kept seeing UNANCHORED past signing.
+// While the verdict is pending, re-ask the proof endpoint on this interval
+// (sequentially, never overlapping) for at most this long; after the cap
+// the panel keeps its manual re-check affordance. A verdict is only ever
+// rendered from a fresh response — never from the timer itself.
+const PENDING_POLL_INTERVAL_MS = 5000;
+const PENDING_POLL_CAP_MS = 10 * 60 * 1000;
 
 export function useHashVerification(setVerdictResult: (r: VerdictState | null) => void) {
   const [hashInput, setHashInput] = useState("");
@@ -26,6 +36,23 @@ export function useHashVerification(setVerdictResult: (r: VerdictState | null) =
   // if a newer submission has fired since. Prevents stale snapshot-verify
   // responses from an older hash overwriting the result of a newer one.
   const requestIdRef = useRef<number>(0);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const stopPendingPoll = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
+
+  // Navigating away stops polling and invalidates any in-flight response.
+  useEffect(
+    () => () => {
+      stopPendingPoll();
+      requestIdRef.current += 1;
+    },
+    [stopPendingPoll],
+  );
 
   const normalizedHash = hashInput.trim().toLowerCase();
   const hashStatus = useMemo(() => {
@@ -86,6 +113,56 @@ export function useHashVerification(setVerdictResult: (r: VerdictState | null) =
             ? { anchor: snapshot.snapshot_root }
             : {}),
         });
+
+        // Pending means committed but not yet covered by a signed
+        // checkpoint. Poll until the verdict leaves pending, a newer
+        // submission supersedes this one, the component unmounts, or the
+        // cap runs out. With checkpoint production disabled the record
+        // stays pending by construction, so polling would only spin.
+        if (upgraded.verdict === "pending" && snapshot.checkpoint_production_enabled !== false) {
+          const deadline = Date.now() + PENDING_POLL_CAP_MS;
+          const poll = async () => {
+            pollTimerRef.current = null;
+            if (!isCurrent()) return;
+            try {
+              const next = await verifyProofBundle({
+                proof_id: data.proof_id,
+                content_hash: data.content_hash,
+              });
+              if (!isCurrent()) return;
+              const nextVerdict = proofVerificationToVerdict(next);
+              setVerdictResult({
+                ...nextVerdict,
+                source,
+                details: [...nextVerdict.details, ...baseline.details],
+                displayHash: data.content_hash,
+                raw: { ...data, ...next },
+              });
+              if (nextVerdict.verdict !== "pending") {
+                addRecentVerification({
+                  hash: data.content_hash,
+                  type: pendingSourceRef.current,
+                  verdict: nextVerdict.verdict,
+                  timestamp: Date.now(),
+                  ...(nextVerdict.verdict === "verified" && next.snapshot_root
+                    ? { anchor: next.snapshot_root }
+                    : {}),
+                });
+                return;
+              }
+              if (next.checkpoint_production_enabled === false) return;
+            } catch {
+              // Transient failure: keep showing the last honest pending
+              // verdict and retry until the cap, never blank the panel.
+              if (!isCurrent()) return;
+            }
+            if (Date.now() < deadline) {
+              pollTimerRef.current = setTimeout(() => void poll(), PENDING_POLL_INTERVAL_MS);
+            }
+          };
+          stopPendingPoll();
+          pollTimerRef.current = setTimeout(() => void poll(), PENDING_POLL_INTERVAL_MS);
+        }
       } catch {
         // Snapshot endpoint failed (network, 5xx, etc.) — fall back to the
         // GET-only verdict so we don't blank the panel, but still respect the
@@ -99,7 +176,7 @@ export function useHashVerification(setVerdictResult: (r: VerdictState | null) =
         });
       }
     },
-    [setVerdictResult],
+    [setVerdictResult, stopPendingPoll],
   );
 
   const hashMutation = useMutation({
@@ -139,6 +216,7 @@ export function useHashVerification(setVerdictResult: (r: VerdictState | null) =
 
   const submitHash = useCallback(
     (hash: string, source: HashVerificationSource = "hash") => {
+      stopPendingPoll();
       setHashError(null);
       setVerdictResult(null);
       const normalized = hash.trim().toLowerCase();
@@ -173,9 +251,11 @@ export function useHashVerification(setVerdictResult: (r: VerdictState | null) =
   }, []);
 
   const reset = useCallback(() => {
+    stopPendingPoll();
+    requestIdRef.current += 1;
     setHashInput("");
     setHashError(null);
-  }, []);
+  }, [stopPendingPoll]);
 
   return {
     hashInput,
