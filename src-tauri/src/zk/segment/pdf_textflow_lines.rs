@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The lines and words of a PDF page, and the one way each line is written
-//! (`docs/rfcs/0000-pdf-text-flow.md` §1). Nothing commits or serves this yet.
+//! The lines and words of a PDF page, each line written back in one way. A step towards
+//! `docs/rfcs/0000-pdf-text-flow.md` §1, not all of it: a gap is still one number, not a
+//! base and a stretch, and pieces of a line that tags, `q`/`Q` or a raised baseline
+//! separate are not joined yet. Nothing commits or serves this.
 //!
 //! A word holds its letters and the kerning inside it. A gap is measured from the end
 //! of one word to the start of the next, so a word can change width without another
@@ -711,7 +713,7 @@ impl Line {
     }
 }
 
-/// The page's content, its lines in their canonical form.
+/// The page's content, each line written in its one form.
 pub fn write_page(items: &[Item]) -> Vec<u8> {
     let mut out = Vec::new();
     for item in items {
