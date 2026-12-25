@@ -6,6 +6,13 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Added
 
+- **Rotate a node's trust list with `olympus-trust` (ADR-0041 step 14).** `status`,
+  `stage`, `accept` and `reconstruct` work beside a running node, on a stopped one, and
+  on an external database. `accept` shows what changes for each role and needs the
+  snapshot digest typed at a terminal. Production rules apply unless
+  `--development-rules` is given. The node activates an accepted list itself, so there
+  is no activate command; recovery files are not supported yet. Runbook:
+  [Rotating the trust list](docs/guides/key-rotation.md#rotating-the-trust-list).
 - **Word redaction in PDFs checks two more leaks.** An embedded font usually holds
   only the letters the document uses, so a letter that only the hidden words use would
   stay listed in it: such a redaction is now refused. Where the PDF places the text

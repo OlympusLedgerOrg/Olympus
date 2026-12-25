@@ -56,8 +56,9 @@ review**.
   registry of migration 0056 was retired by migration 0082), per-row-pinned checkpoint-bundle export,
   rotation integration tests, role-separated trust resolution (an
   ADR-0041 subset: `olympus-crypto` `TrustRole` grants per issuer entry,
-  role-filtered at each verification site — full trust-list snapshots and
-  quorum rotation remain ADR-0041 future work), and signed timestamps on
+  role-filtered at each verification site), signed trust lists with quorum
+  rotation through `olympus-trust` (offline recovery, ADR-0041 step 9, remains
+  future work), and signed timestamps on
   ceremony manifests (schema v3) and record snapshots so validity windows
   evaluate at the authenticated signing time — making coordinator and
   checkpoint keys retirable — and a registry of historical redaction/ingest

@@ -5,9 +5,9 @@ the code works today**. It documents what is currently possible, what each rotat
 the exact order of operations that avoids the known traps. There is no Baby Jubjub authority
 key any more (migration `0082`, see the retired-key section below); credential issuer keys are
 SLH-DSA key-ID pins that carry role-scoped grants and validity windows (an
-[ADR-0041](../adr/ADR-0041-role-separated-trust-list-rotation.md) subset — see the
-role-scoped coordinator section below). Signed trust-list snapshots and quorum rotation per
-ADR-0041 remain roadmap work — see [ROADMAP.md](../ROADMAP.md).
+[ADR-0041](../adr/ADR-0041-role-separated-trust-list-rotation.md) subset) until a node accepts a
+signed trust list. From then on that list replaces the checkpoint and credential pins, and it is
+rotated as described in [Rotating the trust list](#rotating-the-trust-list).
 
 Security assumptions behind every procedure here are the ones stated in
 [threat-model.md](../threat-model.md), in particular its non-protections: key compromise itself is
@@ -265,6 +265,99 @@ files (and retired predecessors) are part of key custody below — losing
 one means that role cannot sign new material until a successor is pinned,
 and nothing can re-sign history under the lost key.
 
+
+## Rotating the trust list
+
+After `olympus-trust init-genesis`, a signed trust list (ADR-0041) decides which checkpoint and
+credential keys the node trusts. It expires, so it must be renewed even when no key changes: once the
+Active snapshot is past `expires_at` or `OLYMPUS_TRUST_LIST_MAX_AGE_SECS`, every trust decision is
+refused, and a production node does not start.
+
+Build the tool from the same release as the node; it refuses a running node of another release:
+
+```bash
+cargo build --locked --release --bin olympus-trust
+```
+
+**Which node.** `status`, `stage`, `accept` and `reconstruct` work while the node runs and while it is
+stopped.
+
+- Embedded database: pass `--data-dir` with the node's data directory (`OLYMPUS_DATA_DIR`, or the
+  desktop app-data directory), as the operating-system user the node runs as. Set `OLYMPUS_PG_PORT` if
+  the node does. On a stopped node the tool starts the database, applies pending migrations as a node
+  start would, and stops it again.
+- External database: set `DATABASE_URL` to the node's runtime URL and omit `--data-dir`. Do not run a
+  command while a node is starting on that database: the start can fail and must then be repeated.
+
+**Which rules.** Production rules apply unless you pass `--development-rules`, whatever `OLYMPUS_ENV`
+says. Set `OLYMPUS_TRUST_LIST_MAX_AGE_SECS` and `OLYMPUS_TRUST_LIST_MAX_LIFETIME_SECS` to **the node's
+values**. With looser values, `accept` can commit to a snapshot that the node then refuses to activate,
+and its sequence number cannot be used again.
+
+### Procedure
+
+1. Check the node and export its list. `status` exits 1 and prints `PROBLEM:` lines when the node would
+   not serve the list as it stands.
+
+   ```bash
+   olympus-trust status --data-dir "$DATA_DIR"
+   olympus-trust reconstruct --data-dir "$DATA_DIR" --out-dir ./accepted
+   ```
+
+2. Copy the highest-numbered file and edit the copy into the successor:
+   - set `kind` to `rotation`, empty `approvals`, and remove `genesis_approval_policy`,
+     `recovery_role` and `recovery_reason` if present;
+   - raise `snapshot.sequence` by one, and set `snapshot.previous_snapshot_digest` to the digest
+     `reconstruct` printed for the file you copied;
+   - set `issued_at`, `activation_at` and `expires_at` (Unix seconds). `activation_at` may not be
+     earlier than the predecessor's;
+   - change the keys. Copy the window of every key you still trust unchanged. Close the window of a key
+     you retire. **Drop a compromised key**, because a closed window still verifies what it signed.
+     A new key's window may not start before `issued_at`.
+3. Each signer compares `olympus-trust inspect --file next.json` with the others over a separate
+   channel, and keeps the `snapshot_digest`. They then sign in turn. Every role that changes needs its
+   threshold of signatures under the policy in the **current** list; a renewal that changes no role, or
+   one that adds a role, needs every active role's threshold.
+
+   ```bash
+   olympus-trust sign --file next.json --key signer-a.key --out next-a.json
+   olympus-trust sign --file next-a.json --key signer-b.key --out next-ab.json
+   ```
+
+4. Check the result against the exported predecessor, then stage it:
+
+   ```bash
+   olympus-trust verify --file next-ab.json --previous ./accepted/<the file you copied>
+   olympus-trust stage --file next-ab.json --data-dir "$DATA_DIR"
+   ```
+
+5. Accept it at a terminal. The command shows the current list, the new sequence number and what
+   changes for each role, then asks for the snapshot digest. Type the one from step 3.
+
+   ```bash
+   olympus-trust accept --candidate <id> --data-dir "$DATA_DIR"
+   ```
+
+   **This cannot be undone.** Only one successor can ever hold a sequence number. A mistake is
+   corrected by the next rotation.
+
+6. The node activates the snapshot itself once `activation_at` has passed: within a minute while
+   running, otherwise at its next start. There is no command to activate one early. Confirm that
+   `status` shows it as `active`, then run `reconstruct` again and keep the files off the host.
+
+**Changing the node's own checkpoint or credential key.** The node does not sign checkpoints under a
+key the Active list does not grant at that moment. Grant the successor key from `activation_at` in the
+new list, close the old key's window there, and switch the key file and restart at that time. The
+checkpoint signing pins need no change: they are kept per key, and a new key starts without any.
+
+**After restoring an older database.** The accepted list rolls back with the database, and no pin
+outside it notices. Compare `status` with your exported files before you start the node. Stage and
+accept each missing file again, in order, and never a different successor for the same sequence number.
+A file that has since expired or passed the maximum age cannot be accepted again; restore a newer
+database instead.
+
+**Not available yet.** Recovery with a role's offline recovery key (ADR-0041 §7) has no command, so
+`stage` refuses a recovery file. If a role loses its signing quorum, that role cannot be rotated.
 
 ## Key custody and backups
 

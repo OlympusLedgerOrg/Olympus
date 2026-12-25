@@ -817,9 +817,25 @@ pub async fn load_accepted_chain(pool: &PgPool) -> Result<AcceptedChain, TrustTr
     load_accepted_chain_conn(&mut conn).await
 }
 
+/// The signed transition file of every accepted link, in sequence order.
+/// These are the decoded files [`load_accepted_chain`]'s checks ran on, so a
+/// chain that does not verify yields none.
+pub async fn load_accepted_files(
+    pool: &PgPool,
+) -> Result<Vec<TrustTransitionFileV2>, TrustTransitionError> {
+    let mut conn = pool.acquire().await?;
+    Ok(load_verified_chain(&mut conn).await?.1)
+}
+
 async fn load_accepted_chain_conn(
     conn: &mut PgConnection,
 ) -> Result<AcceptedChain, TrustTransitionError> {
+    Ok(load_verified_chain(conn).await?.0)
+}
+
+async fn load_verified_chain(
+    conn: &mut PgConnection,
+) -> Result<(AcceptedChain, Vec<TrustTransitionFileV2>), TrustTransitionError> {
     let rows: Vec<AcceptedRow> = sqlx::query_as(
         "SELECT a.candidate_id, c.kind, a.next_sequence, a.next_snapshot_digest,
                 a.previous_snapshot_digest, a.activation_at,
@@ -838,6 +854,7 @@ async fn load_accepted_chain_conn(
     .await?;
 
     let mut links: Vec<AcceptedLink> = Vec::with_capacity(rows.len());
+    let mut files = Vec::with_capacity(rows.len());
     for row in rows {
         let candidate = CandidateRow {
             candidate_id: row.candidate_id,
@@ -1018,8 +1035,9 @@ async fn load_accepted_chain_conn(
             snapshot,
             activated: row.activated,
         });
+        files.push(file);
     }
-    Ok(AcceptedChain { links })
+    Ok((AcceptedChain { links }, files))
 }
 
 /// What [`validate_transition_offline`] established.
