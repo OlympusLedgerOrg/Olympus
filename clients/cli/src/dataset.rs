@@ -27,6 +27,7 @@ use olympus_manifest::content::version::ExtractionEntry;
 
 use crate::args::Args;
 use crate::scan::{collect_files, rel_record_id};
+use crate::terminal::escape;
 
 const IMPLEMENTATION_ID: &str = concat!("olympus-cli=", env!("CARGO_PKG_VERSION"));
 
@@ -62,7 +63,8 @@ olympus dataset-verify — check a signed dataset header
 ";
 
 fn io_err(what: &str, path: &Path, e: impl std::fmt::Display) -> String {
-    format!("{what} {}: {e}", path.display())
+    // A parse error can quote the file's own bytes.
+    format!("{what} {}: {}", path.display(), escape(&e.to_string()))
 }
 
 fn parse_hex32(s: &str, what: &str) -> Result<[u8; 32], String> {
@@ -245,7 +247,7 @@ pub fn cmd_build(a: &Args) -> Result<bool, String> {
             let bytes = fs::read(f).map_err(|e| io_err("reading", Path::new(f), e))?;
             DatasetHeader::decode(&bytes)
                 .and_then(|h| h.digest())
-                .map_err(|e| format!("parent header {f}: {e}"))
+                .map_err(|e| format!("parent header {f}: {}", escape(&e.to_string())))
         })
         .transpose()?;
 
@@ -345,7 +347,7 @@ pub fn cmd_verify(a: &Args) -> Result<bool, String> {
     let header = DatasetHeader::decode(
         &fs::read(header_path).map_err(|e| io_err("reading", header_path, e))?,
     )
-    .map_err(|e| format!("header: {e}"))?;
+    .map_err(|e| format!("header: {}", escape(&e.to_string())))?;
     let sig_path = Path::new(a.req("signature")?);
     let envelope: SignatureEnvelopeV3 =
         serde_json::from_slice(&fs::read(sig_path).map_err(|e| io_err("reading", sig_path, e))?)
@@ -356,15 +358,15 @@ pub fn cmd_verify(a: &Args) -> Result<bool, String> {
     match a.opt("sidecar") {
         Some(sc) => {
             Sidecar::load_authenticated(Path::new(sc), &header, &envelope, key_id, &trusted)
-                .map_err(|e| format!("INVALID: {e}"))?;
+                .map_err(|e| format!("INVALID: {}", escape(&e.to_string())))?;
         }
         None => header
             .verify(&envelope, key_id, &trusted)
-            .map_err(|e| format!("INVALID: {e}"))?,
+            .map_err(|e| format!("INVALID: {}", escape(&e.to_string())))?,
     }
     println!(
         "VALID: dataset '{}' v{} global_root {}{}",
-        header.root.dataset_id,
+        header.root.dataset_id.escape_debug(),
         header.root.version,
         hex::encode(header.global_root),
         if a.opt("sidecar").is_some() {

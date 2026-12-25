@@ -1218,3 +1218,28 @@ fn a_local_node_is_reached_without_the_system_proxy() {
         "{request}"
     );
 }
+
+/// Deep audit M6-P2-2: an input file's own text must not reach the terminal
+/// raw. A proof whose unknown key holds a carriage return and an erase-line
+/// sequence would otherwise wipe the error and print VALID in its place.
+#[test]
+fn errors_quoting_an_input_file_are_escaped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root.join("hostile.json"), b"{\"\\r\\u001b[2KVALID\": 1}");
+    write(root.join("m.json"), b"{}");
+    let (code, out, err) = run_code(
+        root,
+        &["verify", "--proof", "hostile.json", "--manifest", "m.json"],
+    );
+    assert_ne!(code, 0, "a malformed proof must fail: {out}{err}");
+    let text = format!("{out}{err}");
+    assert!(
+        !text.contains('\r') && !text.contains('\u{1b}'),
+        "raw control character reached the terminal: {text:?}"
+    );
+    assert!(
+        text.contains("\\u{d}\\u{1b}[2KVALID"),
+        "the key should be shown escaped: {text:?}"
+    );
+}
