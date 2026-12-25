@@ -95,6 +95,7 @@ pub(super) fn verify_signer_profile(token_der: &[u8]) -> Result<(), AnchorError>
             "RFC 3161 token must contain exactly one TSA signature".to_owned(),
         ));
     };
+    require_null_or_absent_parameters(&signer.digest_alg, "CMS signer digest algorithm")?;
     if signer.digest_alg.oid == ID_SHA1 {
         return Err(AnchorError::Parse(
             "SHA-1 CMS content signatures are not accepted".to_owned(),
@@ -205,6 +206,12 @@ fn verify_signing_certificate_attribute(
                 let first = signing.certs.into_iter().next().ok_or_else(|| {
                     AnchorError::Parse(format!("{label} contains no certificate ID"))
                 })?;
+                if let Some(algorithm) = &first.hash_algorithm {
+                    require_null_or_absent_parameters(
+                        algorithm,
+                        "SigningCertificateV2 hash algorithm",
+                    )?;
+                }
                 let expected = match first.hash_algorithm.as_ref().map(|a| a.oid) {
                     None | Some(ID_SHA256) => Sha256::digest(signer_cert_der).to_vec(),
                     Some(ID_SHA384) => Sha384::digest(signer_cert_der).to_vec(),
@@ -249,6 +256,27 @@ fn verify_ess_issuer_serial(
         )));
     }
     Ok(())
+}
+
+/// A digest algorithm's parameters must be absent or an ASN.1 NULL, as the
+/// Windows verifier requires.
+fn require_null_or_absent_parameters(
+    algorithm: &AlgorithmIdentifierOwned,
+    label: &str,
+) -> Result<(), AnchorError> {
+    let Some(parameters) = &algorithm.parameters else {
+        return Ok(());
+    };
+    let encoded = parameters
+        .to_der()
+        .map_err(|e| AnchorError::Parse(format!("encode {label} parameters: {e}")))?;
+    if encoded == [0x05, 0x00] {
+        Ok(())
+    } else {
+        Err(AnchorError::Parse(format!(
+            "{label} has non-canonical parameters"
+        )))
+    }
 }
 
 fn single_attribute<'a>(
@@ -426,6 +454,25 @@ mod tests {
                 "{oid}: {message}"
             );
         }
+    }
+
+    /// A digest algorithm with parameters other than NULL is refused, as on
+    /// Windows.
+    #[test]
+    fn digest_parameters_other_than_null_are_refused() {
+        let token = with_signer(|signer| {
+            signer.digest_alg.parameters = Some(Any::from_der(&[0x02, 0x01, 0x00]).unwrap());
+        });
+        let message = parse_error(verify_signer_profile(&token));
+        assert!(
+            message.contains("digest algorithm has non-canonical parameters"),
+            "{message}"
+        );
+        // NULL parameters are the canonical alternative to absent ones.
+        let token = with_signer(|signer| {
+            signer.digest_alg.parameters = Some(Any::from_der(&[0x05, 0x00]).unwrap());
+        });
+        verify_signer_profile(&token).unwrap();
     }
 
     /// Without its certificate the token gives the ESS hash nothing to bind.
