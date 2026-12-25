@@ -1,6 +1,6 @@
 # ADR-0022: Lazy deep-node storage (persist-shallow, recompute-deep) for the persistent SMT
 
-- **Status:** Accepted (decisions locked — see "Resolved decisions"); implemented (read path PR #1175; write-path lazy flush + migration `0044` in this PR)
+- **Status:** Accepted (decisions locked — see "Resolved decisions"); implemented (read path PR #1175; write-path lazy flush + migration `0044` in this PR). **Amended 2026-12-25:** `K` is 96, not 72 (Amendment 1, migration `0086`).
 - **Date:** 2026-06-04
 - **Supersedes / builds on:** ADR-0005 (structured leaf prefix + shard binding), migration `0043` (packed node bit-paths, PR #1172)
 - **Evidence:** PR #1173 `smt_node_depth_histogram` measurement; round-trip + storage benchmarks (PR #1169)
@@ -189,7 +189,7 @@ remains the oracle for parity tests.
 
 ## Resolved decisions (locked, 2026-06-04)
 
-1. **`K = 72`.** Clears the 64-bit shard prefix (cross-shard subtree roots stay
+1. **`K = 72`** *(superseded by Amendment 1: `K = 96`)*. Clears the 64-bit shard prefix (cross-shard subtree roots stay
    persisted) plus one byte-aligned record byte (canopy = a contiguous 9-byte
    key-prefix range). The canopy is bounded **in practice by prefix uniqueness,
    not by the margin**: uniform BLAKE3 record keys don't collide in 72 bits until
@@ -235,3 +235,28 @@ superseding ADR.
 
 _(Resolved above; retained for history.)_ `K` value · static-const vs config ·
 latency-regression gate.
+
+## Amendment 1 (2026-12-25): `K = 96`
+
+The deep audit (A5-P2-4) measured what decision 1 assumed away. A tree key is
+the 64-bit shard prefix followed by record-key bits, so within one shard `K = 72`
+leaves only 8 record bits: 256 canopies of about `M/256` leaves. 6,000 real
+record keys gave a mean canopy of 23 and a maximum of 37. On the in-memory
+backend a proof took 0.3 ms at canopy size 1, 37 ms at 100 and 457 ms at 1,000,
+and a one-leaf update 767 ms at 1,000, paid on every ingest under the global SMT
+write lock. Decision 1's "singletons until ~`2^36` leaves" counted the shard
+prefix as record bits; that holds only across shards, not inside one.
+
+`K` is now 96 (12 bytes), leaving 32 record bits: a shard's canopies stay
+singletons, or rarely pairs, until it nears ~`2^16` records by the birthday
+bound, and average one leaf at ~`2^32`. `CANOPY_RECOMPUTE_CAP` and the over-cap
+fallback are unchanged. The cost is storage: each leaf now persists roughly
+`32 - log2(M)` more internal nodes inside its shard (about 12 at a million
+records), still far below the ~185 per leaf this ADR removed.
+
+Raising `K` needs the `72 < depth ≤ 96` band re-materialised (see *Future
+reconsideration*). Olympus has one pre-v1 development deployment whose data is
+disposable, so instead of a re-materialising migration, migration `0086` refuses
+a database that still holds SMT rows and asks the operator to reset it. The
+constant stays pinned and mirrored in `src-tauri/src/api/smt_stats.rs`.
+

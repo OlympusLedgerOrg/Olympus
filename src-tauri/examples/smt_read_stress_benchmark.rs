@@ -9,8 +9,9 @@
 //! latency/throughput step across it under contention.
 //!
 //! This is a deliberate **worst case, not typical load.** Production record keys
-//! are uniform BLAKE3 hashes, so a 72-bit canopy prefix doesn't collide until
-//! ~`2^36` leaves — real canopies are singletons and reads are cheap. A
+//! are uniform BLAKE3 hashes, so the 32 record bits of a 96-bit canopy prefix
+//! keep a shard's canopies singletons until it nears ~`2^16` records — reads
+//! are cheap. A
 //! near-cap *single* canopy only arises under prefix collisions or
 //! non-hashed/adversarial keys; this bench exists to characterise that pessimal
 //! point and confirm the cap bounds it (the just-*under*-cap case folds the
@@ -61,13 +62,13 @@ fn splitmix(seed: u64) -> u64 {
 }
 
 /// A leaf in the single hot canopy `shard`/`canopy_byte`: all keys share the
-/// first 9 bytes (shard prefix + `record[0]`), so they fall in one canopy and
-/// branch only below `LAZY_DEPTH` (72). The counter lives in record bytes 1.. so
-/// it never perturbs the canopy prefix.
+/// first 12 bytes (shard prefix + `record[0..4]`), so they fall in one canopy
+/// and branch only below `LAZY_DEPTH` (96). The counter lives in record bytes
+/// 4.. so it never perturbs the canopy prefix.
 fn canopy_leaf(shard: &str, canopy_byte: u8, i: u64) -> LeafUpdate {
     let mut rec = [0u8; 32];
-    rec[0] = canopy_byte;
-    rec[1..9].copy_from_slice(&i.to_be_bytes());
+    rec[..4].fill(canopy_byte);
+    rec[4..12].copy_from_slice(&i.to_be_bytes());
     let mut value_hash = [0u8; 32];
     value_hash[..8].copy_from_slice(&splitmix(i).to_le_bytes());
     value_hash[31] = 0xAB;

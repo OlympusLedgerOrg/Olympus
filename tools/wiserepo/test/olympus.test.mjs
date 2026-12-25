@@ -16,7 +16,7 @@ describe("olympus_context", () => {
     const result = await getOlympusContext();
     if (result.source === "context.json") {
       assert.ok(result.data.critical_constants, "should have critical_constants key");
-      assert.strictEqual(result.data.critical_constants.LAZY_DEPTH, 72, "LAZY_DEPTH should be 72");
+      assert.strictEqual(result.data.critical_constants.LAZY_DEPTH, 96, "LAZY_DEPTH should be 96");
       assert.strictEqual(
         result.data.critical_constants.CANOPY_RECOMPUTE_CAP,
         1024,

@@ -31,7 +31,7 @@
   },
 
   "critical_constants": {
-    "LAZY_DEPTH": 72,
+    "LAZY_DEPTH": 96,
     "CANOPY_RECOMPUTE_CAP": 1024,
     "node_prefix": "OLY:NODE:V1|",
     "empty_leaf_prefix": "OLY:EMPTY-LEAF:V1",
