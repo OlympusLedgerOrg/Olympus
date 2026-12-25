@@ -395,7 +395,7 @@ fn generate_signing_key_file_registered(
         "checkpoint" => hex::encode(olympus_crypto::checkpoint_pq::checkpoint_pq_key_id(
             &public_key_array,
         )),
-        "redaction" => hex::encode(olympus_crypto::redaction_v5::redaction_pq_key_id(
+        "redaction" => hex::encode(olympus_crypto::redaction::redaction_pq_key_id(
             &public_key_array,
         )),
         "trust" => String::new(),

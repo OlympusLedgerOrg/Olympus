@@ -9,7 +9,7 @@
 
 const assert = require("node:assert/strict");
 const { blake3 } = require("@noble/hashes/blake3.js");
-const { BUNDLE_V5_DOMAIN, signingMessageV5 } = require("./redaction_v4.js");
+const { BUNDLE_V5_DOMAIN, signingMessageV5 } = require("./redaction_commitment.js");
 const {
   redactionPqKeyId,
   redactionPqDigest,

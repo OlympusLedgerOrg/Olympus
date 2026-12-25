@@ -12,8 +12,8 @@
 // and the V3 redaction leaf (Pedersen on Baby Jubjub, Poseidon fold), with
 // the vendored `light-poseidon` and `babyjubjub-permissive` crates. The
 // domain tags below that name them stay pinned so a retired tag is never
-// reused. BLAKE3 replaces them in `snapshot_tree`, `redaction_v4` and
-// `redaction_v5`; SLH-DSA-SHA2-256s replaces the Baby Jubjub signatures.
+// reused. BLAKE3 replaces them in `snapshot_tree` and
+// `redaction`; SLH-DSA-SHA2-256s replaces the Baby Jubjub signatures.
 // The SMT, canonical JSON and the leaf/node hashes below are unaffected.
 
 #[cfg(feature = "canonical")]
@@ -41,15 +41,11 @@ pub mod opaque_chunk;
 #[cfg(feature = "snapshot-tree")]
 pub mod checkpoint_v6;
 
-/// ADR-0048 step 7: the BLAKE3 redaction commitment, fold and V4 bundle
-/// encoders that replaced the retired V3 Pedersen/Poseidon leaf.
-#[cfg(feature = "redaction-v4")]
-pub mod redaction_v4;
-
-/// ADR-0048 step 5: the V5 redaction bundle payload and its
-/// `OLY:REDACTION:PQ:V1` SLH-DSA-SHA2-256s issuer signature.
-#[cfg(feature = "redaction-v5")]
-pub mod redaction_v5;
+/// The BLAKE3 redaction commitment and fold (ADR-0048 step 7), and the V5
+/// bundle payload with its `OLY:REDACTION:PQ:V1` SLH-DSA-SHA2-256s issuer
+/// signature (ADR-0048 step 5).
+#[cfg(feature = "redaction")]
+pub mod redaction;
 
 #[cfg(feature = "signature-envelope")]
 pub mod signature_envelope;

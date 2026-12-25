@@ -10,7 +10,7 @@
  *     ids, ooxml-part dense 0..N-1 + label per entry),
  *   - per-format revealed-leaf reconstruction (artifact-derived spans, then the
  *     per-format content_bytes rule),
- *   - the BLAKE3 commitment and fold (`redaction_v4.js`) == original_root,
+ *   - the BLAKE3 commitment and fold (`redaction_commitment.js`) == original_root,
  *   - recompute table_hash + the signing payload, verify the SLH-DSA issuer
  *     signature, recompute + check the nullifier,
  *   - canonical-form REJECT rules (lowercase 64-hex roots, leaves and
@@ -34,13 +34,13 @@ const fs = require("fs");
 const path = require("path");
 const assert = require("assert");
 const { blake3 } = require("@noble/hashes/blake3.js");
-const v4 = require("./redaction_v4.js");
+const commitment = require("./redaction_commitment.js");
 const { redactionPqKeyId, verifyRedactionV5 } = require("./slh_dsa.js");
 
 const NULLIFIER_V1_PREFIX = "OLY:REDACTION:NULLIFIER:V1";
 // The table tag's `:V4` is part of every V5 bundle's signed bytes.
-const TABLE_PREFIX = v4.DOMAINS.table;
-const BUNDLE_V5_PREFIX = v4.BUNDLE_V5_DOMAIN;
+const TABLE_PREFIX = commitment.DOMAINS.table;
+const BUNDLE_V5_PREFIX = commitment.BUNDLE_V5_DOMAIN;
 const REDACTION_PQ_SUITE = "slh-dsa-sha2-256s";
 const V5_VECTORS_PATH = path.join(
   __dirname,
@@ -1365,10 +1365,10 @@ function checkTable(bundle, format, opts) {
         leaves.push(hexToBuf(s.leaf_hex));
       } else {
         const cb = revealedContentBytes(format, slice, s.label || "", span.kind, span.preimage);
-        leaves.push(v4.revealedLeaf(s.segment_id, cb, hexToBuf(s.blinding_hex)));
+        leaves.push(commitment.revealedLeaf(s.segment_id, cb, hexToBuf(s.blinding_hex)));
       }
     }
-    const rootHex = Buffer.from(v4.foldRoot(leaves)).toString("hex");
+    const rootHex = Buffer.from(commitment.foldRoot(leaves)).toString("hex");
     if (rootHex !== bundle.original_root) {
       throw new Error("fold != original_root");
     }
@@ -1816,7 +1816,7 @@ async function main() {
   {
     // 1. The shared bundles: this file's table and nullifier encoders
     //    reproduce the producer's bytes.
-    const cd = JSON.parse(fs.readFileSync(vectorPath("redaction_v4_vectors.json"), "utf8"));
+    const cd = JSON.parse(fs.readFileSync(vectorPath("redaction_commitment_vectors.json"), "utf8"));
     assert.strictEqual(cd.domains.table, TABLE_PREFIX, "table tag mismatch");
     for (const vb of cd.bundles) {
       const segs = vb.segments.map((r) => ({

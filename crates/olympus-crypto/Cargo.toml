@@ -1,6 +1,6 @@
 [package]
 name = "olympus-crypto"
-version = "0.15.0"
+version = "0.16.0"
 edition = "2021"
 description = "Shared Olympus protocol crypto primitives"
 license = "Apache-2.0"
@@ -24,13 +24,11 @@ smt = [ "dep:serde" ]
 # Pulls no dependencies; off by default only to keep it out of the RISC Zero
 # canonicalization guest's pinned ELF/ImageID (see `trust-list` below).
 snapshot-tree = [  ]
-# ADR-0048 step 7: the BLAKE3 redaction commitment and V4 bundle encoders
-# (`redaction_v4`). Off by default to keep it out of the RISC Zero
-# canonicalization guest's pinned ELF/ImageID (see `trust-list` below).
-redaction-v4 = [ "dep:zeroize" ]
-# ADR-0048 step 5: the V5 redaction payload and its SLH-DSA issuer signature
-# (`redaction_v5`).
-redaction-v5 = [ "redaction-v4", "slh-dsa" ]
+# ADR-0048 steps 5 and 7: the BLAKE3 redaction commitment and the V5 bundle
+# payload with its SLH-DSA issuer signature (`redaction`). Off by default to
+# keep it out of the RISC Zero canonicalization guest's pinned ELF/ImageID
+# (see `trust-list` below).
+redaction = [ "dep:zeroize", "slh-dsa" ]
 # Experimental crypto-agility envelope for sidecar signatures. This is not a
 # consensus or ledger-hash feature; callers opt in when they want typed
 # Ed25519/hybrid signature metadata around an already-domain-separated digest.
@@ -117,16 +115,16 @@ name = "gen_sbt_pq_vectors"
 required-features = [ "slh-dsa" ]
 
 [[example]]
-name = "gen_redaction_v4_vectors"
-required-features = [ "redaction-v4" ]
+name = "gen_redaction_commitment_vectors"
+required-features = [ "redaction" ]
 
 [[example]]
 name = "gen_redaction_v5_vectors"
-required-features = [ "redaction-v5" ]
+required-features = [ "redaction" ]
 
 [[example]]
 name = "gen_redaction_v5_bundle_vectors"
-required-features = [ "redaction-v5" ]
+required-features = [ "redaction" ]
 
 [[example]]
 name = "gen_snapshot_tree_vectors"

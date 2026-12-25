@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // ADR-0048 step 7: the BLAKE3 redaction commitment, the segment table and the
-// V5 bundle payload, an independent port of `olympus_crypto::redaction_v4`.
+// V5 bundle payload, an independent port of `olympus_crypto::redaction`.
 // The Ed25519-signed V4 bundle is retired; the table keeps its
 // `OLY:REDACTION:TABLE:V4` tag, which every V5 bundle signs.
 //

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! ADR-0048 step 5: the SLH-DSA-SHA2-256s redaction issuer key that signs V5
-//! bundles (`olympus_crypto::redaction_v5`).
+//! bundles (`olympus_crypto::redaction`).
 //!
 //! The key is its own role, separate from the checkpoint and credential keys
 //! and from the Ed25519 ingest key, which signed the retired V4 bundles. Its
@@ -13,7 +13,7 @@
 //! the 128-hex-character public key as the value. A label that is not its
 //! key's ID is a configuration error. This node's own key is always included.
 
-use olympus_crypto::redaction_v5::{redaction_pq_key_id, RedactionPqPublicKey};
+use olympus_crypto::redaction::{redaction_pq_key_id, RedactionPqPublicKey};
 use olympus_crypto::signature_envelope::SlhDsaSigningKey;
 use zeroize::Zeroizing;
 

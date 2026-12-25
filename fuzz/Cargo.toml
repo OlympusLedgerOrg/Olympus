@@ -37,7 +37,7 @@ olympus-crypto = { path = "../crates/olympus-crypto", features = [
   "slh-dsa",
   # The mounted parser modules (src/lib.rs).
   "container",
-  "redaction-v4",
+  "redaction",
 ] }
 serde_json = "1"
 # The mounted parser modules' own dependencies, at the versions

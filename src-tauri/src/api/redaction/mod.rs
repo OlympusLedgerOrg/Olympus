@@ -14,7 +14,7 @@
 //! The producer loads the **segment manifest persisted at ingest**
 //! (`redaction_segment_manifests`, ADR-0026), whose ADR-0030 variable-depth root
 //! matches the commitment on the ledger. The per-segment leaf is the hiding
-//! BLAKE3 commitment from `olympus_crypto::redaction_v4`; revealed segments'
+//! BLAKE3 commitment from `olympus_crypto::redaction`; revealed segments'
 //! blindings are published in the bundle so a recipient can recompute their
 //! leaves. The Groth16 `redaction_validity` proof is dropped (ADR-0030 §4): the
 //! bundle's binding rests on the SLH-DSA-signed segment table + the fold to the

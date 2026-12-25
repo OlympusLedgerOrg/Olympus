@@ -22,8 +22,8 @@
 //! commitment `C = BLAKE3(OLY:REDACT:COMMIT:V1 || lp(content) || lp(blinding))`.
 //! The segment table hashes under `OLY:REDACTION:TABLE:V4`; that tag is the
 //! table's own name and sits inside every V5 bundle's signed bytes. These
-//! re-derive `olympus_crypto::redaction_v4` independently and are pinned by
-//! `verifiers/test_vectors/redaction_v4_vectors.json`.
+//! re-derive `olympus_crypto::redaction` independently and are pinned by
+//! `verifiers/test_vectors/redaction_commitment_vectors.json`.
 //!
 //! **The bundle (ADR-0048 step 5).** The table and nullifier under the
 //! `OLY:REDACTION_BUNDLE:V5` payload domain, signed by an SLH-DSA-SHA2-256s
@@ -46,7 +46,7 @@ use crate::slh_dsa;
 const NULLIFIER_V1_PREFIX: &[u8] = b"OLY:REDACTION:NULLIFIER:V1";
 
 // ADR-0048 step 7: the BLAKE3 commitment a bundle folds over (mirror
-// olympus_crypto::redaction_v4). The table tag's `:V4` is part of the signed
+// olympus_crypto::redaction). The table tag's `:V4` is part of the signed
 // bytes and must not change.
 const CONTENT_DOMAIN: &[u8] = b"OLY:REDACT:CONTENT:V1";
 const COMMIT_DOMAIN: &[u8] = b"OLY:REDACT:COMMIT:V1";
@@ -56,7 +56,7 @@ const ROOT_DOMAIN: &[u8] = b"OLY:REDACT:ROOT:V1";
 const TABLE_PREFIX: &[u8] = b"OLY:REDACTION:TABLE:V4";
 
 // ADR-0048 step 5: the V5 payload domain and the SLH-DSA issuer signature
-// (mirror olympus_crypto::redaction_v5).
+// (mirror olympus_crypto::redaction).
 const BUNDLE_V5_PREFIX: &[u8] = b"OLY:REDACTION_BUNDLE:V5";
 const REDACTION_PQ_KEY_DOMAIN_V1: &[u8] = b"OLY:REDACTION:PQ:KEY:V1";
 const REDACTION_PQ_DOMAIN_V1: &[u8] = b"OLY:REDACTION:PQ:V1";
@@ -264,7 +264,7 @@ fn hex32(s: &str) -> Result<[u8; 32], RejectReason> {
     raw.try_into().map_err(|_| RejectReason("hex not 32 bytes"))
 }
 
-// ── BLAKE3 commitment + fold (mirror olympus_crypto::redaction_v4) ───────────
+// ── BLAKE3 commitment + fold (mirror olympus_crypto::redaction) ───────────
 
 /// `leaf = BLAKE3(LEAF || BLAKE3(COMMIT || lp(content) || lp(blinding)))`,
 /// `content = BLAKE3(CONTENT || lp(u32_be(id)) || lp(content_bytes))`.
@@ -1669,7 +1669,7 @@ fn validate_redacted_bytes(
     }
 }
 
-// ── table_hash / payload / nullifier (mirror olympus_crypto::redaction_v4) ────
+// ── table_hash / payload / nullifier (mirror olympus_crypto::redaction) ────
 
 /// The segment-table digest.
 fn table_hash(segments: &[Segment]) -> [u8; 32] {
@@ -2773,15 +2773,15 @@ mod tests {
     // ── The commitment (ADR-0048 step 7) ────────────────────────────────────
 
     fn commitment_vectors() -> Value {
-        let raw = include_str!("../../test_vectors/redaction_v4_vectors.json");
-        serde_json::from_str(raw).expect("parse redaction_v4_vectors.json")
+        let raw = include_str!("../../test_vectors/redaction_commitment_vectors.json");
+        serde_json::from_str(raw).expect("parse redaction_commitment_vectors.json")
     }
 
     fn h32(v: &Value) -> [u8; 32] {
         hex32(v.as_str().unwrap()).unwrap()
     }
 
-    /// The shared commitment vectors (`olympus_crypto::redaction_v4`): every
+    /// The shared commitment vectors (`olympus_crypto::redaction`): every
     /// opening leaf, fold root, table digest and nullifier reproduces here.
     #[test]
     fn commitment_vectors_reproduce() {

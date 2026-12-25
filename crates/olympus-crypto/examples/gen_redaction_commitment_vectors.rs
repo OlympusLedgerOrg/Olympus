@@ -1,31 +1,29 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Generate `verifiers/test_vectors/redaction_v4_vectors.json`, the shared
-//! fixture for the ADR-0048 step 7 BLAKE3 redaction commitment and V4 bundle
-//! encoders (`olympus_crypto::redaction_v4`).
+//! Generate `verifiers/test_vectors/redaction_commitment_vectors.json`, the
+//! shared fixture for the ADR-0048 step 7 BLAKE3 redaction commitment and
+//! segment table (`olympus_crypto::redaction`).
 //!
-//! Run: `cargo run -p olympus-crypto --example gen_redaction_v4_vectors --features redaction-v4`
+//! Run: `cargo run -p olympus-crypto --example gen_redaction_commitment_vectors --features redaction`
 //!
 //! It pins segment openings (content, blinding, commitment, leaf), the
 //! variable-depth fold with its zero padding and count-bound root, the
-//! leaf sets that must not reproduce another count's root, and whole bundles
-//! with revealed
-//! and hidden segments down to the signed payload and nullifier. Inputs derive
-//! from fixed labels, so two runs write an identical file. The bundle
-//! signature is not pinned here: it belongs to the signing suite, not the
-//! commitment.
+//! leaf sets that must not reproduce another count's root, and whole tables
+//! with revealed and hidden segments down to the table hash and nullifier.
+//! Inputs derive from fixed labels, so two runs write an identical file. The
+//! signed payload and its signature are pinned by
+//! `redaction_v5_pq_vectors.json` and `redaction_v5_bundle_vectors.json`.
 
 use std::fs;
 use std::path::PathBuf;
 
-use olympus_crypto::redaction_v4::{
+use olympus_crypto::redaction::{
     commitment, content_digest, derive_blinding, fold_root, leaf, leaf_for_segment, node,
-    redaction_nullifier, signing_message_v4, table_hash_v4, tree_depth, BlindingScope, Hash32,
-    RedactionTableEntryV4, MAX_REDACTION_SEGMENTS, MIN_REDACTION_SEGMENTS, PAD_LEAF,
-    REDACTION_BUNDLE_V4_PREFIX, REDACTION_NULLIFIER_V1_PREFIX, REDACTION_TABLE_V4_PREFIX,
-    REDACT_BLIND_CONTEXT, REDACT_COMMIT_DOMAIN, REDACT_CONTENT_DOMAIN, REDACT_LEAF_DOMAIN,
-    REDACT_NODE_DOMAIN, REDACT_ROOT_DOMAIN,
+    redaction_nullifier, table_hash_v4, tree_depth, BlindingScope, Hash32, RedactionTableEntryV4,
+    MAX_REDACTION_SEGMENTS, MIN_REDACTION_SEGMENTS, PAD_LEAF, REDACTION_NULLIFIER_V1_PREFIX,
+    REDACTION_TABLE_V4_PREFIX, REDACT_BLIND_CONTEXT, REDACT_COMMIT_DOMAIN, REDACT_CONTENT_DOMAIN,
+    REDACT_LEAF_DOMAIN, REDACT_NODE_DOMAIN, REDACT_ROOT_DOMAIN,
 };
 use serde_json::{json, Value};
 
@@ -171,7 +169,6 @@ fn bundle(note: &str, hidden: &[usize]) -> Value {
         )
         .collect();
     let table = table_hash_v4(&entries);
-    let message = signing_message_v4(&root_hex, FORMAT, ids.len() as u32, RECIPIENT_ID, &table);
 
     let segments: Vec<Value> = rows
         .iter()
@@ -201,7 +198,6 @@ fn bundle(note: &str, hidden: &[usize]) -> Value {
         "original_root": root_hex,
         "segments": segments,
         "table_hash": hex::encode(table),
-        "signing_message_hex": hex::encode(message),
         "nullifier": hex::encode(redaction_nullifier(&root, &table, RECIPIENT_ID)),
     })
 }
@@ -238,8 +234,8 @@ fn main() {
         .collect();
 
     let out = json!({
-        "description": "ADR-0048 step 7 BLAKE3 redaction commitment and V4 bundle encoders \
-                        (olympus_crypto::redaction_v4). content = BLAKE3(content_domain || lp(u32be(segment_id)) || lp(bytes)); \
+        "description": "ADR-0048 step 7 BLAKE3 redaction commitment and segment table \
+                        (olympus_crypto::redaction). content = BLAKE3(content_domain || lp(u32be(segment_id)) || lp(bytes)); \
                         blinding = BLAKE3.keyed(BLAKE3.derive_key(blind_context, blind_secret), lp(blinding_format) || lp(shard_id) || lp(content_hash) || lp(u32be(segment_id))); \
                         C = BLAKE3(commit_domain || lp(content) || lp(blinding)); leaf = BLAKE3(leaf_domain || C); \
                         node = BLAKE3(node_domain || left || right). The fold pads to 2^ceil(log2 N) with 32 zero bytes, \
@@ -248,9 +244,8 @@ fn main() {
                         a verifier recomputes every revealed leaf and folds to original_root. \
                         table_hash = BLAKE3(table_domain || per row u32be(id) || u8(redacted) || u64be(offset) || u64be(length) || lp(label) || lp(value_hex)), \
                         where value_hex is the blinding (revealed) or leaf (hidden). \
-                        signing_message = bundle_domain || lp(original_root_hex) || lp(format) || u32be(count) || lp(recipient_id) || table_hash. \
                         nullifier = BLAKE3(nullifier_domain || root || table_hash || lp(recipient_id)). lp is a u32be length prefix.",
-        "generator": "cargo run -p olympus-crypto --example gen_redaction_v4_vectors --features redaction-v4",
+        "generator": "cargo run -p olympus-crypto --example gen_redaction_commitment_vectors --features redaction",
         "domains": {
             "content": text(REDACT_CONTENT_DOMAIN),
             "blind_context": REDACT_BLIND_CONTEXT,
@@ -259,7 +254,6 @@ fn main() {
             "node": text(REDACT_NODE_DOMAIN),
             "root": text(REDACT_ROOT_DOMAIN),
             "table": text(REDACTION_TABLE_V4_PREFIX),
-            "bundle": text(REDACTION_BUNDLE_V4_PREFIX),
             "nullifier": text(REDACTION_NULLIFIER_V1_PREFIX),
         },
         "min_segments": MIN_REDACTION_SEGMENTS,
@@ -279,7 +273,7 @@ fn main() {
         "negative_bundles": [tampered, wrong_blinding],
     });
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../verifiers/test_vectors/redaction_v4_vectors.json");
+        .join("../../verifiers/test_vectors/redaction_commitment_vectors.json");
     fs::write(&path, serde_json::to_string_pretty(&out).unwrap() + "\n").unwrap();
     println!("wrote {}", path.display());
 }

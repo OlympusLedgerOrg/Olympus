@@ -140,14 +140,13 @@ olympus-crypto = { path = "../crates/olympus-crypto", features = [
   "canonical",
   "snapshot-tree",
   "smt",
-  "redaction-v4",
+  "redaction",
   "signature-envelope",
   "trust-list",
   "trust-list-wire",
   "container",
   "persistence-challenge",
   "slh-dsa",
-  "redaction-v5",
   "revocation-anchor",
 ] }
 num-bigint = "0.4"

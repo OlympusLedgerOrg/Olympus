@@ -22,7 +22,7 @@
 //! blinding re-derivation works without a format branch.
 
 #[cfg(test)]
-use olympus_crypto::redaction_v4::{commitment, content_digest, leaf as v4_leaf};
+use olympus_crypto::redaction::{commitment, content_digest, leaf as v4_leaf};
 
 use crate::zk::segment::{
     variable_depth_fold_root, variable_geometry, BlindInput, Segment, SegmentError, SegmentFormat,

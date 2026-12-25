@@ -8,7 +8,7 @@
  * emits: the unsigned tables in `redaction_formats_vectors.json` (text-line,
  * pdf-object, pdf-xref-stream, ooxml-part), `redaction_textrun_vectors.json`,
  * `xml_word_vectors.json` and `ooxml_word_vectors.json`, and the encoder
- * vectors in `redaction_v4_vectors.json`. `verifyTable` runs every check but
+ * vectors in `redaction_commitment_vectors.json`. `verifyTable` runs every check but
  * the signature on them; the V5 suite checks the signatures over the same
  * tables. If ANY side changes (a domain tag, the leaf or fold rule, the table
  * byte layout, a segmenter), the vectors diverge and these assertions fail —
@@ -22,7 +22,7 @@ import formatsVectorsRaw from "../../../../verifiers/test_vectors/redaction_form
 import textrunVectorsRaw from "../../../../verifiers/test_vectors/redaction_textrun_vectors.json?raw";
 import ooxmlWordVectorsRaw from "../../../../verifiers/test_vectors/ooxml_word_vectors.json?raw";
 import xmlWordVectorsRaw from "../../../../verifiers/test_vectors/xml_word_vectors.json?raw";
-import commitmentVectorsRaw from "../../../../verifiers/test_vectors/redaction_v4_vectors.json?raw";
+import commitmentVectorsRaw from "../../../../verifiers/test_vectors/redaction_commitment_vectors.json?raw";
 import v5VectorsRaw from "../../../../verifiers/test_vectors/redaction_v5_bundle_vectors.json?raw";
 
 import {
