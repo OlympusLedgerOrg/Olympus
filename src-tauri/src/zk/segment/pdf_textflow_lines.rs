@@ -9,9 +9,10 @@
 //! number changing. Everything that is not text is kept byte for byte and in order,
 //! and it ends the line: moving it past text could cover or uncover something.
 //!
-//! **No glyph is left out unless it is known to be blank**, and so far that is only the
-//! space of a font that is not in the file. In an embedded font a space stays a letter,
-//! so its words join up across it: more is hidden than asked, and nothing disappears.
+//! **A word ends with the space after it**, and no glyph is left out: a glyph that reads
+//! as a space may still show something. A space that starts a line or a new style starts
+//! the word instead. A space the PDF sets apart from both is a word of its own, because
+//! that distance can be the stretch of a justified line, which belongs to the layout.
 //!
 //! **Refused by name** ([`Refusal`]), so the caller can use object granularity.
 
@@ -236,7 +237,7 @@ fn shows_text(
 
 // ── Fonts ─────────────────────────────────────────────────────────────────────
 
-/// A font a page names: how wide its codes are, and which are blank.
+/// A font a page names: how wide its codes are, and which read as spaces.
 struct Face {
     metrics: Rc<FontMetrics>,
     font: Rc<super::fonts::Font>,
@@ -309,13 +310,16 @@ struct Reader<'r, 't, 'a> {
 
 /// The pen at the end of the open line, on the line's own axis.
 struct Pen {
-    /// Where the source has it, after letter and word spacing.
+    /// Where the source has it, after letter but not word spacing.
     source: f32,
     /// Where the written line has it.
     written: f32,
     /// One em of the last word.
     em: f32,
-    in_word: bool,
+    /// The last word has a glyph that is not a space.
+    has_letter: bool,
+    /// The last glyph is a space.
+    after_space: bool,
 }
 
 fn read_page<'a>(
@@ -469,22 +473,21 @@ impl Reader<'_, '_, '_> {
             else {
                 return Err(no_widths(self));
             };
-            if !face.font.is_blank(code) {
-                self.glyph(state, code, width)?;
-            } else if let Some(pen) = &mut self.open {
-                pen.in_word = false;
-            }
+            self.glyph(state, code, width, face.font.is_space(code))?;
             state.tm[4] += advance * state.tm[0];
             state.tm[5] += advance * state.tm[1];
-            if let Some(pen) = &mut self.open {
-                pen.source = state.tm[4];
-            }
         }
         Ok(0.0)
     }
 
     /// Add one glyph to the open line, or start the next line with it.
-    fn glyph(&mut self, state: &TextState<'_>, code: &[u8], width: f32) -> Result<(), Refusal> {
+    fn glyph(
+        &mut self,
+        state: &TextState<'_>,
+        code: &[u8],
+        width: f32,
+        is_space: bool,
+    ) -> Result<(), Refusal> {
         let m = state.tm;
         let (x, em) = (m[4], state.size * state.th * m[0]);
         let is_level = |m: [f32; 6]| m[1].abs() <= MAX_SLOPE * m[0].abs();
@@ -503,6 +506,7 @@ impl Reader<'_, '_, '_> {
             rise: state.ts,
             mode: self.mode,
         };
+        let letter_spacing = state.tc * state.th * m[0];
         if let (Some(pen), Some(Item::Line(line))) = (&mut self.open, self.items.last_mut()) {
             let on_line = line.matrix[..4] == m[..4]
                 && (line.matrix[5] - m[5]).abs() <= BASELINE_EM * (state.size * m[3]).abs();
@@ -512,14 +516,25 @@ impl Reader<'_, '_, '_> {
             if on_line && (-LINE_BACK_EM..=LINE_GAP_EM).contains(&gap) && number.abs() < 1e6 {
                 pen.written -= number / 1000.0 * pen.em;
                 let mut added = 0;
-                let kerned = pen.in_word && (x - pen.source) / em <= WORD_GAP_EM;
+                let step = (x - pen.source) / em;
+                let joins = if is_space {
+                    // Whole TJ units, so rounding is not taken for a distance.
+                    (step * 1000.0).round() == 0.0
+                } else if pen.after_space {
+                    !pen.has_letter && (step * 1000.0).round() == 0.0
+                } else {
+                    step <= WORD_GAP_EM
+                };
+                let joins = joins && self.pending.is_empty();
                 match line.words.last_mut() {
-                    Some(word) if kerned && self.pending.is_empty() && word.style == style => {
+                    Some(word) if joins && word.style == style => {
+                        pen.has_letter |= !is_space;
                         let before = word.text.len();
                         word.push(number as i32, code);
                         added = word.text.len() - before;
                     }
                     _ => {
+                        pen.has_letter = !is_space;
                         *self.segments += 1;
                         line.gaps.push(number as i32);
                         let before = std::mem::take(&mut self.pending);
@@ -527,7 +542,8 @@ impl Reader<'_, '_, '_> {
                     }
                 }
                 pen.written += width / 1000.0 * em;
-                (pen.em, pen.in_word) = (em, true);
+                pen.source = x + width / 1000.0 * em + letter_spacing;
+                (pen.em, pen.after_space) = (em, is_space);
                 if !self.keep_bytes(added) {
                     return Err(TooMuchWork.into());
                 }
@@ -543,10 +559,11 @@ impl Reader<'_, '_, '_> {
         }));
         let written = x + width / 1000.0 * em;
         self.open = Some(Pen {
-            source: written,
+            source: written + letter_spacing,
             written,
             em,
-            in_word: true,
+            has_letter: !is_space,
+            after_space: is_space,
         });
         self.check_segments()
     }

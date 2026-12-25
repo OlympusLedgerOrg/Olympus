@@ -1042,7 +1042,7 @@ pub(crate) struct TextState<'a> {
     pub(crate) font: Option<Rc<FontMetrics>>,
     pub(crate) size: f32,
     /// Character spacing.
-    tc: f32,
+    pub(crate) tc: f32,
     /// Word spacing (applies to code 32 only, simple fonts).
     tw: f32,
     /// Horizontal scaling as a factor (`Tz / 100`).
