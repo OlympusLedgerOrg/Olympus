@@ -49,7 +49,7 @@ All notable changes to the Olympus protocol are documented in this file.
   carries an empty Ed25519 key id. Ed25519 and hybrid headers still verify
   as before; the CLI does not emit the new suite yet.
 - **V5 redaction issuer signature (ADR-0048 step 5, part 1).**
-  `olympus_crypto::redaction_v5` (feature `redaction-v5`) defines the V5
+  `olympus_crypto::redaction` (feature `redaction`) defines the V5
   payload, which is V4's layout under `OLY:REDACTION_BUNDLE:V5`, and its
   SLH-DSA-SHA2-256s issuer signature over
   `BLAKE3("OLY:REDACTION:PQ:V1" || lp(key_id) || BLAKE3(payload))`, with
@@ -296,8 +296,8 @@ All notable changes to the Olympus protocol are documented in this file.
   `ooxml_word_vectors.json`, each formerly `*_v4_vectors.json`) now hold
   unsigned tables, and `redaction_v5_bundle_vectors.json` signs the same
   tables, byte for byte unchanged. The `OLY:REDACTION:TABLE:V4` tag stays,
-  because every V5 bundle signs it. `olympus_crypto::redaction_v4` keeps its
-  V4 bundle encoders for now.
+  because every V5 bundle signs it. `olympus-crypto` 0.16.0 removes the
+  last V4 bundle encoder.
 
 - **Baby Jubjub, Pedersen and Poseidon (ADR-0048 step 8).** The vendored
   `light-poseidon` and `babyjubjub-permissive` crates are deleted.
@@ -384,20 +384,25 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Changed
 
-- **`olympus-crypto` 0.15.0 drops version suffixes from single-version
-  modules (breaking).** `redaction_v4` and `redaction_v5` become one
-  `redaction` module behind one `redaction` feature (formerly `redaction-v4`
-  and `redaction-v5`), and `trust_wire_v2` and `persistence_challenge_v2`
-  become `trust_wire` and `persistence_challenge`. Item names and every byte
-  tag are unchanged, including `OLY:REDACTION:TABLE:V4` and the `_v5`
-  signing functions, because the tags are what the signatures bind. The
+- **`olympus-crypto` 0.16.0 has one redaction module (breaking).**
+  `redaction_v4` and `redaction_v5` become one `redaction` module behind one
+  `redaction` feature (formerly `redaction-v4` and `redaction-v5`). Item names
+  and every byte tag are unchanged, including `OLY:REDACTION:TABLE:V4` and the
+  `_v5` signing functions, because the tags are what the signatures bind. The
   Ed25519 V4 bundle encoder `signing_message_v4` is removed; its payload
   domain stays pinned as `REDACTION_BUNDLE_V4_PREFIX` so nothing reuses it.
   The shared vectors `redaction_v4_vectors.json` are now
   `redaction_commitment_vectors.json`, without the retired V4 payload, and
   the JavaScript reference module `redaction_v4.js` is now
   `redaction_commitment.js`. The version bump rebuilds the canonicalization
-  guest, whose image ID moves from `055138b1…1d9f` to
+  guest, whose image ID moves from `687503ef…9b31` to
+  `f49ce4df57997d9b0e3de700b7327e91648d0f32a7b272d4a920bdd6bb9e828e`;
+  receipts for the old image must be re-proven. See ADR-0040.
+- **Two `olympus-crypto` modules lose their version suffix (breaking).**
+  `trust_wire_v2` is now `trust_wire` and `persistence_challenge_v2` is now
+  `persistence_challenge` (`olympus-crypto` 0.15.0). The types, functions,
+  domain tags and wire bytes are unchanged. The version bump rebuilds the
+  canonicalization guest, whose image ID moves from `055138b1…1d9f` to
   `687503efb6508f3f08e841e2536eff6e99826949d851ef0cb36b6de39aa89b31`;
   receipts for the old image must be re-proven. See ADR-0040.
 - **Rust SMT proof verification requires an expected root (breaking).**
