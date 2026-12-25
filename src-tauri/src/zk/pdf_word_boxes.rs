@@ -458,6 +458,29 @@ impl FontMetrics {
     }
 }
 
+/// What reading [`font_metrics`] costs: the bytes it goes through before it starts, and
+/// the widths it keeps, which a short `/W` range can make far more.
+#[cfg(feature = "textflow-segmenter")]
+pub(crate) fn metrics_cost(
+    dict: &[u8],
+    dicts: &BTreeMap<u32, &[u8]>,
+    metrics: Option<&FontMetrics>,
+) -> usize {
+    if let Some(metrics) = metrics {
+        return match &metrics.widths {
+            Widths::Composite { w, .. } => w.len(),
+            _ => 0,
+        };
+    }
+    let descendant = descendant_dict(dict, dicts).unwrap_or_default();
+    [b"/Widths".as_slice(), b"/Encoding", b"/FontDescriptor"]
+        .iter()
+        .map(|key| referenced(dict, dicts, key).len())
+        .sum::<usize>()
+        + descendant.len()
+        + referenced(descendant, dicts, b"/W").len()
+}
+
 /// `/Widths` lookup for a one-byte code.
 fn indexed_width(first: i32, widths: &[f32], code: u32) -> Option<f32> {
     let idx = i64::from(code) - i64::from(first);
@@ -1019,7 +1042,7 @@ pub(crate) struct TextState<'a> {
     pub(crate) font: Option<Rc<FontMetrics>>,
     pub(crate) size: f32,
     /// Character spacing.
-    tc: f32,
+    pub(crate) tc: f32,
     /// Word spacing (applies to code 32 only, simple fonts).
     tw: f32,
     /// Horizontal scaling as a factor (`Tz / 100`).
@@ -1075,6 +1098,19 @@ impl<'a> TextState<'a> {
         // widths are still missing will set `drift` on its next glyph.
         self.drift = false;
     }
+
+    /// The text settings besides the font, which `q` saves and `Q` puts back.
+    #[cfg(feature = "textflow-segmenter")]
+    pub(crate) fn settings(&mut self) -> [&mut f32; 6] {
+        [
+            &mut self.size,
+            &mut self.tc,
+            &mut self.tw,
+            &mut self.th,
+            &mut self.tl,
+            &mut self.ts,
+        ]
+    }
 }
 
 /// One placed word: its committed `segment_id` and the `(x, y, w, h)` rectangle
@@ -1093,7 +1129,7 @@ pub(crate) struct StrRef {
     pub(crate) kind: WordKind,
 }
 
-/// Most tokens one operator may have before it. Real `TJ` arrays have a few hundred;
+/// Most tokens one operator may take, itself included. Real `TJ` arrays have a few hundred;
 /// the cap keeps a stream of nothing but operands from filling memory.
 const MAX_OPERANDS: usize = 1 << 18;
 

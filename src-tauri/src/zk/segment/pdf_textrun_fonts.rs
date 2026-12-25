@@ -279,7 +279,7 @@ enum Codes {
 
 /// How one font turns the bytes of a show string into text.
 #[derive(Debug)]
-struct Font {
+pub(super) struct Font {
     codes: Codes,
     to_unicode: Option<Rc<CMap>>,
     /// Simple fonts: codes an `/Encoding /Differences` list renames to a glyph
@@ -345,6 +345,24 @@ impl Font {
             i += n;
         }
         Ok(())
+    }
+
+    /// Whether `code` reads as white space, which is where words end. It may still show
+    /// something: `/ToUnicode` is about copied text, not about what is drawn.
+    #[cfg(feature = "textflow-segmenter")]
+    pub(super) fn is_space(&self, code: &[u8]) -> bool {
+        let unmapped = matches!(self.codes, Codes::Single)
+            && !self.differences.contains_key(&code[0])
+            && self
+                .to_unicode
+                .as_ref()
+                .is_none_or(|map| code_value(code).and_then(|code| map.text(code)).is_none());
+        // Unmapped control codes read as spaces too, but fonts put ligatures there.
+        if unmapped {
+            return code == b" ";
+        }
+        self.text(code)
+            .is_some_and(|text| text.chars().all(char::is_whitespace))
     }
 
     fn text(&self, code: &[u8]) -> Option<String> {
@@ -506,7 +524,7 @@ fn leading_ref(b: &[u8]) -> Option<u32> {
 }
 
 /// Every `N G R` in an array's text.
-fn refs_in(array: &[u8]) -> Vec<u32> {
+pub(super) fn refs_in(array: &[u8]) -> Vec<u32> {
     let words: Vec<&[u8]> = array
         .split(|&c| is_delim(c))
         .filter(|p| !p.is_empty())
@@ -524,7 +542,7 @@ type Fonts = Rc<[Rc<Font>]>;
 /// Code space ranges compared, or dictionary bytes scanned, in about the time one step
 /// of [`Work`] takes.
 const RANGES_PER_STEP: usize = 8;
-const BYTES_PER_STEP: usize = 8;
+pub(super) const BYTES_PER_STEP: usize = 8;
 
 /// The document's fonts, found by resource name from each content object.
 ///
@@ -532,7 +550,7 @@ const BYTES_PER_STEP: usize = 8;
 /// dictionary from thousands of places.
 pub(super) struct FontTable<'a> {
     bodies: &'a BTreeMap<u32, (u16, Vec<u8>)>,
-    dicts: BTreeMap<u32, &'a [u8]>,
+    pub(super) dicts: BTreeMap<u32, &'a [u8]>,
     /// Content object, or an array object that lists several → the `/Font`
     /// dictionaries its font names can mean. Text shared by several pages has one per
     /// page.
@@ -719,8 +737,22 @@ impl<'a> FontTable<'a> {
         Ok(fonts)
     }
 
+    /// The dictionary of the font `name` means in one `/Font` dictionary.
+    pub(super) fn font_dict(
+        &mut self,
+        scope: &'a [u8],
+        name: &[u8],
+    ) -> Result<Option<&'a [u8]>, TooMuchWork> {
+        self.work.charge(scope.len() / BYTES_PER_STEP)?;
+        let after = value_after(scope, &[b"/", name].concat());
+        Ok(after.and_then(|after| match leading_ref(after) {
+            Some(id) => self.dicts.get(&id).copied(),
+            None => balanced_dict(after, skip_ws(after, 0)),
+        }))
+    }
+
     /// The font `name` means in one `/Font` dictionary.
-    fn entry(
+    pub(super) fn entry(
         &mut self,
         scope: &'a [u8],
         name: &[u8],
@@ -730,13 +762,7 @@ impl<'a> FontTable<'a> {
         if let Some(font) = self.entries.get(&key) {
             return Ok(font.clone());
         }
-        self.work.charge(scope.len() / BYTES_PER_STEP)?;
-        let after = value_after(scope, &[b"/", name].concat());
-        let dict = after.and_then(|after| match leading_ref(after) {
-            Some(id) => self.dicts.get(&id).copied(),
-            None => balanced_dict(after, skip_ws(after, 0)),
-        });
-        let font = match dict {
+        let font = match self.font_dict(scope, name)? {
             None => None,
             Some(dict) => Some(match self.fonts.get(&dict.as_ptr()) {
                 Some(font) => Rc::clone(font),
