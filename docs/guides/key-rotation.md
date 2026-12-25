@@ -290,12 +290,20 @@ stopped.
   command while a node is starting on that database: the start can fail and must then be repeated.
 
 **Which rules.** Production rules apply unless you pass `--development-rules`. `OLYMPUS_ENV` alone never
-relaxes them, and the flag is refused where `OLYMPUS_ENV` asks for production. Set `OLYMPUS_TRUST_LIST_MAX_AGE_SECS` and `OLYMPUS_TRUST_LIST_MAX_LIFETIME_SECS` to **the node's
-values**. `accept` refuses a snapshot that those limits would already make stale at its `activation_at`,
-but it can only judge by the values you give it. With looser ones it can commit to a snapshot that the
-node never activates. Its sequence number is then used up, and no later list can activate behind it. The
-same happens if the node is stopped from `activation_at` until the snapshot is no longer fresh, so leave
-room between the two.
+relaxes them, and the flag is refused where `OLYMPUS_ENV` asks for production.
+
+**Which limits.** Set `OLYMPUS_TRUST_LIST_MAX_AGE_SECS` and `OLYMPUS_TRUST_LIST_MAX_LIFETIME_SECS` to
+**the node's values**; `stage` and `accept` print the ones in use. `accept` refuses a snapshot that would
+be stale before the node has had a minute to activate it, but it can only judge by the values you give it.
+
+**An accepted snapshot that the node never activates blocks every later rotation.** Lists activate
+strictly in order, so nothing accepted behind it can take effect, and no command removes it. Once the
+Active list goes stale, the node trusts no key. This can happen in two ways:
+
+- `accept` ran with looser limits than the node's. If the snapshot has not expired, raising the node's
+  limit to cover it lets it activate.
+- The node was stopped from `activation_at` until the snapshot was no longer fresh. Leave days, not
+  minutes, between the two.
 
 ### Procedure
 
@@ -343,8 +351,9 @@ room between the two.
    olympus-trust accept --candidate <id> --data-dir "$DATA_DIR"
    ```
 
-   **This cannot be undone.** Only one successor can ever hold a sequence number. A mistake is
-   corrected by the next rotation.
+   **This cannot be undone.** Only one successor can ever hold a sequence number. The next rotation can
+   correct a mistake in a list that activates. It cannot correct one that never does: see "Which limits"
+   above.
 
 6. The node activates the snapshot itself once `activation_at` has passed: within a minute while
    running, otherwise at its next start. There is no command to activate one early. Confirm that
