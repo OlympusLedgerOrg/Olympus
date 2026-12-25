@@ -341,3 +341,76 @@ def test_relabelled_labels_fail_closed():
     bad_manifest = json.loads(json.dumps(manifest))
     bad_manifest["schema"] = "bogus"
     assert verify_against_manifest(bundle, bad_manifest) is Verdict.LABEL_MISMATCH
+
+
+# Two shard ids whose 64-bit SMT prefixes are equal (deep audit M6-P2-1).
+COLLIDING_A = "s-d3b6a4065e6fe7fd"
+COLLIDING_B = "s-3f84e6b3a20a5379"
+
+
+def _single_leaf_bundle(shard_id: str) -> tuple[dict, bytes]:
+    """An inclusion bundle for one record alone in a tree, and its root."""
+    from olympus_manifest.proof import record_tree_key
+
+    template = VECTORS["inclusion_bundle"]
+    sp = template["smt_proof"]
+    key = record_tree_key(shard_id, "r-1", 1)
+    value = bytes([0x44]) * 32
+    leaf = hashing.leaf_hash(
+        shard_id.encode(),
+        key,
+        value,
+        sp["parser_id"].encode(),
+        sp["canonical_parser_version"].encode(),
+        sp["model_hash"].encode(),
+    )
+    siblings = [hashing.empty_subtree_hash(h) for h in range(hashing.SMT_DEPTH)]
+    root = hashing.fold_to_root(key, leaf, siblings)
+    bundle = json.loads(json.dumps(template))
+    bundle.update(
+        manifest_root=root.hex(),
+        shard_id=shard_id,
+        record_id="r-1",
+        record_version=1,
+        content_hash=value.hex(),
+    )
+    bundle["smt_proof"].update(
+        key=list(key),
+        value_hash=list(value),
+        shard_id=shard_id,
+        siblings=[list(s) for s in siblings],
+        root_hash=list(root),
+    )
+    return bundle, root
+
+
+def test_inclusion_relabelled_to_a_colliding_shard_rejected():
+    assert hashing.shard_prefix(COLLIDING_A) == hashing.shard_prefix(COLLIDING_B)
+    bundle, root = _single_leaf_bundle(COLLIDING_B)
+    assert verify(bundle, root) is Verdict.VALID
+
+    # The derived key still matches, because the prefixes collide; only the
+    # in-leaf shard id tells the two shards apart.
+    relabelled = json.loads(json.dumps(bundle))
+    relabelled["shard_id"] = COLLIDING_A
+    assert verify(relabelled, root) is Verdict.KEY_MISMATCH
+
+
+def test_inclusion_for_a_shard_the_manifest_does_not_list_rejected():
+    manifest = json.loads(json.dumps(VECTORS["manifest"]))
+    bundle = VECTORS["inclusion_bundle"]
+    for entry in manifest["shards"]:
+        if entry["shard_id"] == bundle["shard_id"]:
+            entry["shard_id"] = "not-" + entry["shard_id"]
+    assert verify_against_manifest(bundle, manifest) is Verdict.LABEL_MISMATCH
+
+
+def test_exclusion_for_an_unlisted_shard_is_not_a_label_mismatch():
+    # A record is truly absent from a shard the dataset does not have, so the
+    # manifest's shard list binds inclusion only.
+    manifest = json.loads(json.dumps(VECTORS["manifest"]))
+    bundle = VECTORS["exclusion_bundle"]
+    for entry in manifest["shards"]:
+        if entry["shard_id"] == bundle["shard_id"]:
+            entry["shard_id"] = "not-" + entry["shard_id"]
+    assert verify_against_manifest(bundle, manifest) is Verdict.VALID

@@ -26,6 +26,16 @@ pub enum ManifestError {
     #[error("duplicate shard_id {0:?}")]
     DuplicateShard(String),
 
+    /// Two distinct `shard_id`s hash to the same 64-bit SMT shard prefix, so
+    /// they would share one subtree and one per-shard root.
+    #[error("shard_id {first:?} and {second:?} share an SMT shard prefix")]
+    ShardPrefixCollision {
+        /// The shard seen first in the index.
+        first: String,
+        /// The later shard whose prefix collides with it.
+        second: String,
+    },
+
     /// A `content_hash` was not exactly 32 bytes of hex.
     #[error("content_hash must be 32 bytes (64 hex chars); got {0}")]
     BadContentHash(String),

@@ -251,6 +251,14 @@ def verify_detailed(bundle: dict, expected_root: bytes) -> ProofVerdict:
             )
 
     try:
+        # The key carries only a 64-bit projection of the shard, so two
+        # shard ids can share a prefix; the leaf binds the full shard id
+        # and must be the one this bundle names (deep audit M6-P2-1).
+        if is_existence and sp["shard_id"] != shard_id:
+            return ProofVerdict(
+                Verdict.KEY_MISMATCH,
+                "bundle shard_id is not the leaf's shard_id",
+            )
         if smt._to_bytes(sp["key"]) != expected_key:
             return ProofVerdict(
                 Verdict.KEY_MISMATCH,
@@ -294,7 +302,8 @@ def verify_against_manifest_detailed(bundle: dict, manifest: dict) -> ProofVerdi
     Bundle and manifest schemas, dataset and version must agree, and — for
     inclusion, where the SMT proof carries the leaf-bound provenance triple —
     the manifest metadata ``parser_id`` / ``canonical_parser_version`` /
-    ``model_hash`` must match that triple. Any mismatch is
+    ``model_hash`` must match that triple, and the bundle's ``shard_id``
+    must be one the manifest lists. Any mismatch is
     :attr:`Verdict.LABEL_MISMATCH`, never a warning followed by ``VALID``.
     (Exclusion proofs carry no provenance triple; their labels are still
     bound to the manifest.)
@@ -332,6 +341,17 @@ def verify_against_manifest_detailed(bundle: dict, manifest: dict) -> ProofVerdi
             return ProofVerdict(
                 Verdict.LABEL_MISMATCH,
                 "manifest metadata provenance disagrees with the proof",
+            )
+        # An included record's shard must be one the manifest lists. An
+        # exclusion may name any shard: the record is truly absent from it.
+        shards = manifest.get("shards")
+        if not isinstance(shards, list) or not any(
+            isinstance(entry, dict) and entry.get("shard_id") == bundle.get("shard_id")
+            for entry in shards
+        ):
+            return ProofVerdict(
+                Verdict.LABEL_MISMATCH,
+                "the manifest does not list the bundle's shard_id",
             )
     expected_root = _hash32_field(manifest, "manifest_root")
     if isinstance(expected_root, ProofVerdict):

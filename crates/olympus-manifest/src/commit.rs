@@ -6,10 +6,10 @@
 //! retains the batch so it can answer inclusion / exclusion proofs without
 //! rebuilding the tree.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use olympus_crypto::leaf_hash;
-use olympus_crypto::smt::{shard_prefix, shard_record_key, SHARD_PREFIX_BITS};
+use olympus_crypto::smt::{shard_prefix, shard_record_key, SHARD_PREFIX_BITS, SHARD_PREFIX_BYTES};
 
 use crate::smt_batch::{BatchLeaf, SmtBatch};
 use crate::{
@@ -84,6 +84,7 @@ pub fn seal(
     let mut leaves: Vec<BatchLeaf> = Vec::with_capacity(index.record_count());
     let mut shard_entries: Vec<ShardEntry> = Vec::with_capacity(index.shards.len());
     let mut seen_shards: HashSet<&str> = HashSet::new();
+    let mut seen_prefixes: HashMap<[u8; SHARD_PREFIX_BYTES], &str> = HashMap::new();
 
     for shard in &index.shards {
         if shard.shard_id.is_empty() {
@@ -91,6 +92,15 @@ pub fn seal(
         }
         if !seen_shards.insert(shard.shard_id.as_str()) {
             return Err(ManifestError::DuplicateShard(shard.shard_id.clone()));
+        }
+        // Two shard ids sharing a 64-bit prefix would share one subtree, so
+        // each manifest shard_root would commit both shards' records and a
+        // proof could be relabelled between them (deep audit M6-P2-1).
+        if let Some(first) = seen_prefixes.insert(shard_prefix(&shard.shard_id), &shard.shard_id) {
+            return Err(ManifestError::ShardPrefixCollision {
+                first: first.to_string(),
+                second: shard.shard_id.clone(),
+            });
         }
 
         let mut seen_records: HashSet<(&str, u64)> = HashSet::new();
