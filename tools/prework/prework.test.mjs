@@ -234,7 +234,7 @@ describe("buildDigest", () => {
     const data = JSON.parse(readFileSync(path.join(root, "context.json"), "utf8"));
     const text = buildDigest({ context: data, route: ROUTE, task: "x" });
     assert.match(text, /project: Olympus v\d/);
-    assert.match(text, /LAZY_DEPTH=72/);
+    assert.match(text, /LAZY_DEPTH=96/);
     assert.doesNotMatch(text, /facts: 0 constants/);
   });
 });
