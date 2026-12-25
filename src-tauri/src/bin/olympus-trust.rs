@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Tool for ADR-0041 trust-list transition files. `init-genesis`,
-//! `status`, `stage` and `accept` open a node's database; every other command
-//! works on files alone.
+//! `status`, `stage`, `accept` and `reconstruct` open a node's database; every
+//! other command works on files alone.
 //!
 //! ```text
 //! olympus-trust inspect --file <transition.json>
@@ -16,6 +16,7 @@
 //! olympus-trust status [--data-dir <node data dir>] [--development-rules]
 //! olympus-trust stage  --file <signed.json> [--data-dir <node data dir>] [--development-rules]
 //! olympus-trust accept --candidate <id> [--data-dir <node data dir>] [--development-rules]
+//! olympus-trust reconstruct --out-dir <new dir> [--data-dir <node data dir>] [--development-rules]
 //! ```
 //!
 //! * `inspect` prints the snapshot digest and the exact 32-byte message an
@@ -86,6 +87,14 @@
 //!   `activation_at`: within a minute while running, otherwise at its next
 //!   start. There is no command to activate one early.
 //!
+//! * `reconstruct` rebuilds the accepted list from the database, checking
+//!   every digest, link and approval again, and writes each accepted
+//!   transition back out as its signed file, `<sequence>-<kind>.json`, in a
+//!   directory it creates. The directory appears under its name only when
+//!   every file is complete. Keep them off the host: they are the predecessor
+//!   for `verify --previous`, the starting point for the next rotation, and
+//!   the record of what a restored older database has lost.
+//!
 //! `stage` and `accept` find the node and choose the rules as `status` does,
 //! require both freshness limits under production rules, and refuse genesis
 //! (`init-genesis` installs it) and recovery files (not supported yet).
@@ -104,9 +113,9 @@ use olympus_tauri_lib::db::EmbeddedAccess;
 use olympus_tauri_lib::trust::offline::{add_approval, approval_message};
 use olympus_tauri_lib::trust::report::{chain_report, successor_changes, timestamp, TrustRules};
 use olympus_tauri_lib::trust::{
-    accept_candidate, check_pending_can_activate, load_accepted_chain, load_candidate,
-    open_candidates, stage_candidate, validate_transition_offline, AcceptedChain, AcceptedLink,
-    TrustFreshnessConfig, TrustTransitionError,
+    accept_candidate, check_pending_can_activate, load_accepted_chain, load_accepted_files,
+    load_candidate, open_candidates, stage_candidate, validate_transition_offline, AcceptedChain,
+    AcceptedLink, TrustFreshnessConfig, TrustTransitionError,
 };
 use rand::RngCore;
 use sqlx::PgPool;
@@ -124,12 +133,14 @@ const USAGE: &str = "usage:
       [--credential-pins <file>] [--checkpoint-pins <file>] --compatibility-import
   olympus-trust status [--data-dir <node data dir>] [--development-rules]
   olympus-trust stage  --file <signed.json> [--data-dir <node data dir>] [--development-rules]
-  olympus-trust accept --candidate <id> [--data-dir <node data dir>] [--development-rules]";
+  olympus-trust accept --candidate <id> [--data-dir <node data dir>] [--development-rules]
+  olympus-trust reconstruct --out-dir <new dir> [--data-dir <node data dir>] [--development-rules]";
 
 struct Args {
     file: Option<PathBuf>,
     key: Option<PathBuf>,
     out: Option<PathBuf>,
+    out_dir: Option<PathBuf>,
     previous: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     confirm_snapshot_digest: Option<PathBuf>,
@@ -148,6 +159,7 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Args, String> {
         file: None,
         key: None,
         out: None,
+        out_dir: None,
         previous: None,
         data_dir: None,
         confirm_snapshot_digest: None,
@@ -166,6 +178,7 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Args, String> {
             Some("--file") => &mut parsed.file,
             Some("--key") => &mut parsed.key,
             Some("--out") => &mut parsed.out,
+            Some("--out-dir") => &mut parsed.out_dir,
             Some("--previous") => &mut parsed.previous,
             Some("--data-dir") => &mut parsed.data_dir,
             Some("--confirm-snapshot-digest") => &mut parsed.confirm_snapshot_digest,
@@ -759,6 +772,53 @@ fn accept(args: &Args) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn reconstruct(args: &Args) -> Result<ExitCode, String> {
+    let dir = args
+        .out_dir
+        .as_deref()
+        .ok_or("reconstruct needs --out-dir")?;
+    let rules = node_rules(args)?;
+    let files = with_node(args, &rules, async |pool| {
+        Ok(load_accepted_files(pool).await?)
+    })?;
+    let Some(files) = files else {
+        return Ok(ExitCode::from(REFUSED));
+    };
+    if files.is_empty() {
+        println!("no accepted genesis: there is nothing to reconstruct");
+        return Ok(ExitCode::SUCCESS);
+    }
+    // Never replace or mix with an earlier export, and never leave a partial
+    // one under the requested name: a file that fails to write leaves only
+    // the `.partial` directory.
+    if std::fs::symlink_metadata(dir).is_ok() {
+        return Err(format!("{} already exists", dir.display()));
+    }
+    let mut partial = dir.as_os_str().to_owned();
+    partial.push(".partial");
+    let partial = PathBuf::from(partial);
+    std::fs::create_dir(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+    let mut written = Vec::with_capacity(files.len());
+    for file in &files {
+        let name = format!(
+            "{:04}-{}.json",
+            file.snapshot.sequence,
+            file.kind.wire_tag()
+        );
+        write_new(&partial.join(&name), file)?;
+        written.push((name, hex::encode(snapshot_digest_v2(&file.snapshot))));
+    }
+    std::fs::rename(&partial, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for (name, digest) in written {
+        println!(
+            "wrote {} snapshot_digest {digest}",
+            dir.join(name).display()
+        );
+    }
+    println!("reconstructed {} accepted transition(s)", files.len());
+    Ok(ExitCode::SUCCESS)
+}
+
 /// The bytes `write_new` writes for `file`.
 fn to_json(file: &TrustTransitionFileV2) -> Result<Vec<u8>, String> {
     serde_json::to_vec_pretty(&TrustTransitionFileWireV2::from_file(file))
@@ -1135,6 +1195,7 @@ fn main() -> ExitCode {
         Some("status") => status(&args),
         Some("stage") => stage(&args),
         Some("accept") => accept(&args),
+        Some("reconstruct") => reconstruct(&args),
         other => Err(format!("unknown command {other:?}")),
     };
     match result {

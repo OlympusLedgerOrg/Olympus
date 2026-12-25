@@ -35,7 +35,8 @@
 //! * **step 14 (offline half)** — [`offline`] and the `olympus-trust`
 //!   binary's `inspect`, `sign` and `verify`, which need no database.
 //! * **step 14 (database half, in part)** — [`report`] and `olympus-trust`'s
-//!   `status`, `stage` and `accept`, which also work while the node runs.
+//!   `status`, `stage`, `accept` and `reconstruct`, which also work while the
+//!   node runs.
 //!   There is no activate command: [`reconcile`] and [`scheduler`] activate a
 //!   due successor, and only after its signed `activation_at`.
 //!
@@ -83,6 +84,7 @@ pub use reconcile::{reconcile_at_startup, TrustReconcileOutcome};
 pub use resolver::{KeyIdClass, SnapshotTrustResolver};
 pub use store::{
     accept_candidate, activate_transition, check_pending_can_activate, load_accepted_chain,
-    load_candidate, open_candidates, stage_candidate, validate_transition_offline, AcceptedChain,
-    AcceptedLink, OfflineValidation, OpenCandidate, StagedCandidate, TrustTransitionError,
+    load_accepted_files, load_candidate, open_candidates, stage_candidate,
+    validate_transition_offline, AcceptedChain, AcceptedLink, OfflineValidation, OpenCandidate,
+    StagedCandidate, TrustTransitionError,
 };

@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! `olympus-trust status`, `stage` and `accept` against a node's embedded
-//! database: beside the running node, and again once it has stopped (ADR-0041
+//! `olympus-trust status`, `stage`, `accept` and `reconstruct` against a
+//! node's embedded database: beside the running node, and again once it has stopped (ADR-0041
 //! step 14).
 //!
 //! The node is this process holding `db::init_embedded`, which takes the
@@ -463,5 +463,94 @@ async fn rotate_beside_the_running_node(
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("active: sequence 2 (rotation)"), "{text}");
     assert!(!text.contains("staged:"), "{text}");
+    reconstruct_beside_the_running_node(pool, dir, &[genesis, &successor], &winner).await;
     successor.snapshot
+}
+
+/// The export equals what was accepted, approvals included, and a chain that
+/// does not verify exports nothing.
+#[cfg(unix)]
+async fn reconstruct_beside_the_running_node(
+    pool: &sqlx::PgPool,
+    dir: &Path,
+    accepted: &[&TrustTransitionFileV2; 2],
+    candidate: &str,
+) {
+    let reconstruct = |out: &Path| {
+        let args = ["reconstruct", "--out-dir", out.to_str().expect("utf-8")];
+        finish(olympus_trust(dir, &args, &LIMITS).output().expect("run"))
+    };
+    let out = dir.join("export");
+    let (code, text) = reconstruct(&out);
+    assert_eq!(code, Some(0), "{text}");
+    let paths = [
+        out.join("0001-genesis.json"),
+        out.join("0002-rotation.json"),
+    ];
+    for (path, original) in paths.iter().zip(accepted) {
+        let bytes = std::fs::read(path).expect("exported file");
+        let wire: TrustTransitionFileWireV2 = serde_json::from_slice(&bytes).expect("JSON");
+        assert_eq!(&&wire.try_into_file().expect("decode"), original);
+    }
+    let mut verify = Command::new(env!("CARGO_BIN_EXE_olympus-trust"));
+    verify.args(["verify", "--file"]).arg(&paths[1]);
+    let (code, text) = finish(
+        verify
+            .arg("--previous")
+            .arg(&paths[0])
+            .output()
+            .expect("run"),
+    );
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("VALID rotation sequence 2"), "{text}");
+    let (code, text) = reconstruct(&out);
+    assert_eq!(
+        code,
+        Some(2),
+        "an existing directory is never reused: {text}"
+    );
+    assert!(text.contains("export already exists"), "{text}");
+    // What an interrupted export leaves is refused too, and never completed.
+    let interrupted = dir.join("interrupted");
+    std::fs::create_dir(dir.join("interrupted.partial")).expect("leftover");
+    let (code, text) = reconstruct(&interrupted);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("interrupted.partial"), "{text}");
+    assert!(!interrupted.exists(), "no partial export under this name");
+
+    // Superuser SQL stands in for a damaged database: drop one approval.
+    let id = uuid::Uuid::parse_str(candidate).expect("id");
+    let kept: serde_json::Value = sqlx::query_scalar(
+        "SELECT approvals_json FROM trust_transition_candidates WHERE candidate_id = $1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .expect("approvals");
+    let set = async |approvals: &serde_json::Value| {
+        sqlx::query(
+            "UPDATE trust_transition_candidates SET approvals_json = $1 WHERE candidate_id = $2",
+        )
+        .bind(approvals)
+        .bind(id)
+        .execute(pool)
+        .await
+        .expect("rewrite approvals");
+    };
+    set(&serde_json::json!([kept[0]])).await;
+    let damaged = dir.join("damaged");
+    let (code, text) = reconstruct(&damaged);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("sequence 2 fails authorization re-verification"),
+        "{text}"
+    );
+    assert!(!damaged.exists(), "nothing is exported from it");
+    let (code, text) = status(dir, &[], &LIMITS);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("the accepted chain does not verify"),
+        "{text}"
+    );
+    set(&kept).await;
 }

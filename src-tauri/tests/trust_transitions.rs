@@ -32,8 +32,8 @@ use olympus_crypto::trust_wire::{TrustApprovalWireV2, TrustTransitionFileV2};
 use olympus_tauri_lib::trust::scheduler::{tick, TickOutcome, POLL_SECS};
 use olympus_tauri_lib::trust::{
     accept_candidate, activate_transition, load_accepted_chain, reconcile_at_startup,
-    stage_candidate, FreshnessLimit, SnapshotTrustResolver, TrustFreshnessConfig,
-    TrustReconcileOutcome, TrustTransitionError,
+    stage_candidate, validate_transition_offline, FreshnessLimit, SnapshotTrustResolver,
+    TrustFreshnessConfig, TrustReconcileOutcome, TrustTransitionError,
 };
 
 // ── Fixtures ─────────────────────────────────────────────────────────────
@@ -658,6 +658,60 @@ async fn acceptance_revalidates_under_the_lock_and_appends_a_rejected_event() {
         err,
         TrustTransitionError::CandidateTerminal { .. }
     ));
+}
+
+/// The runbook's "Key windows in a renewal": a fresher list does not extend a
+/// key, extending its window does, and a window that has ended stays ended.
+#[test]
+fn a_renewal_keeps_a_key_trusted_only_by_extending_its_window() {
+    let genesis = genesis_file();
+    let old = genesis.snapshot.entries[0].clone();
+    let renew = |valid_from: i64, valid_until: i64, issued_later: i64| {
+        rotation_file(1, snapshot_digest_v2(&genesis.snapshot), |s| {
+            s.issued_at += issued_later;
+            s.activation_at += issued_later;
+            s.expires_at += issued_later;
+            s.entries[0].valid_from = valid_from;
+            s.entries[0].valid_until = valid_until;
+        })
+    };
+    let check = |file: &TrustTransitionFileV2| {
+        let at = file.snapshot.activation_at;
+        validate_transition_offline(Some(&genesis.snapshot), file, at, &dev_config(), true)
+    };
+    let after_old_end = old.valid_until + 1;
+    let trusts = |file: &TrustTransitionFileV2, at: i64| {
+        SnapshotTrustResolver::with_clock(
+            file.snapshot.clone(),
+            snapshot_digest_v2(&file.snapshot),
+            dev_config(),
+            Arc::new(move || at),
+        )
+        .issuer_is_active_for(&old.pubkey, TrustRole::CredentialAuthority, at)
+    };
+
+    let copied = renew(old.valid_from, old.valid_until, 0);
+    check(&copied).expect("a copied window is a valid renewal");
+    assert!(copied.snapshot.expires_at > after_old_end, "still fresh");
+    assert!(trusts(&copied, old.valid_until - 1));
+    assert!(!trusts(&copied, after_old_end), "but the key has ended");
+
+    let extended = renew(old.valid_from, copied.snapshot.expires_at, 0);
+    check(&extended).expect("the future of a trusted key may be extended");
+    assert!(trusts(&extended, after_old_end));
+
+    // Issued after the old window ended: the gap cannot be claimed back, and
+    // no start may move into the past.
+    let late = old.valid_until + 10 - extended.snapshot.issued_at;
+    let too_late = renew(old.valid_from, old.valid_until + 50_000, late);
+    let backdated = renew(old.valid_from - 1, copied.snapshot.expires_at, 0);
+    for file in [too_late, backdated] {
+        let err = check(&file).expect_err("adds to the past");
+        assert!(
+            matches!(err, TrustTransitionError::HistoryNotCarriedForward(_)),
+            "{err}"
+        );
+    }
 }
 
 /// Freshness at acceptance is not enough: a snapshot that will be stale by its

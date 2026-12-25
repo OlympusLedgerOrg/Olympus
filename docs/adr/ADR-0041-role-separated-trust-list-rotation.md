@@ -616,7 +616,7 @@ A valid trust-list decision proves only that Olympus accepted an issuer for a st
 11. Add startup freshness, rollback, coverage, policy-profile, and equivocation checks.
 12. Add an ordered activation scheduler and startup reconciliation that atomically promote contiguous Accepted snapshots at their signed `activation_at`.
 13. Implement purpose-typed `ActiveSigners` and append-only signer-activation records with atomic effective-state rechecks.
-14. Add CLI commands to inspect, stage, sign, verify, accept, activate, reconstruct, recover, and initialize genesis.
+14. Add CLI commands to inspect, stage, sign, verify, accept, activate, reconstruct, recover, and initialize genesis. Built as `olympus-trust`, except `recover`, which waits for step 9, and `activate`, which the owner dropped on 2026-12-25: step 12's scheduler and startup reconciliation already activate a due successor.
 15. Document rotation, expiry monitoring, backups, recovery custody, and disaster recovery.
 16. Exercise one routine rotation, stale-node rejection, ordered activation, signer activation, reconstruction, and recovery dry run before production ceremony use.
 17. Deprecate the legacy flat issuer environment variable after migration tooling is proven.
