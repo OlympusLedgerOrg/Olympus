@@ -168,6 +168,16 @@ def py_number(tok: str) -> str | None:
         return None
 
 
+def neg_zero_standin(text: str) -> str:
+    """A number absent from `text` that Rust keeps as written.
+
+    Python prints a nonzero negative that underflows its context as `-0`, which
+    Rust reads as plain 0, so the model writes this instead and `explain` turns
+    it back into `-0`.
+    """
+    return next(f"-{d}e-999999999999999" for d in range(1, 10) if f"{d}e-999999999999999" not in text)
+
+
 def model(text: str, side: str) -> tuple[bytes, list[str], bool]:
     """`text` as the other side reads it, the classes that changed it, and
     whether that side refuses one of its numbers."""
@@ -193,6 +203,8 @@ def model(text: str, side: str) -> tuple[bytes, list[str], bool]:
             else:
                 normal = abs(Decimal(tok).adjusted()) <= decimal.getcontext().Emax - 28
                 found.append("python-decimal-precision" if normal else "python-decimal-range")
+        if seen == "-0" and side == "python":
+            seen = neg_zero_standin(text)
         out += [text[last:a], tok if seen is None else seen]
         last = b
     out.append(text[last:])
@@ -301,6 +313,14 @@ class Explainer:
         modelled, found, refused = m
         self.prefetch([(data, side)])
         expected = self.cache[modelled]
+        standin = neg_zero_standin(data.decode("utf-8")).encode() if side == "python" else b""
+        standins = modelled.count(standin) if standin else 0
+        if standins and accepted(expected):
+            body = bytes.fromhex(expected[3:])
+            # Swap back only if the answer spells the stand-in as often as the
+            # model wrote it; anything else leaves it to fail the match.
+            if body.count(standin) == standins:
+                expected = "ok " + body.replace(standin, b"-0").hex()
         if r[side] == expected and r[side] != r["rust"]:
             return found[0]
         if refused and r[side] in NUMBER_REFUSALS[side]:
@@ -532,6 +552,15 @@ def self_test(cmds: dict[str, "Oracle"], path: Path) -> int:
     if explainer.explain(data, "python", {**r, "python": "ok " + decomposed.encode().hex()}):
         bad += 1
         print("composition: an answer that is not NFC was explained")
+    # Python's `-0` for a negative that underflowed, put on the wrong element.
+    data = b"[-1e-1000030,1e-1000030]"
+    r = evaluate(cmds, [data])[0]
+    if explainer.explain(data, "python", r) != "python-decimal-range":
+        bad += 1
+        print("negative zero: the real Python answer is not explained")
+    if explainer.explain(data, "python", {**r, "python": "ok " + b"[0,-0]".hex()}):
+        bad += 1
+        print("negative zero: -0 on the positive number was explained")
     print(f"self-test on {len(rows)} rows, {bad} failures")
     return 1 if bad else 0
 
