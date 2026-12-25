@@ -24,7 +24,6 @@ use crate::zk::pdf_placement::FontDicts;
 use crate::zk::pdf_syntax::{
     balanced_dict, dict_region, find, is_delim, name_after, refs_after, skip_ws, value_after,
 };
-use crate::zk::pdf_word_boxes::referenced;
 use crate::zk::segment::text_copies::{TooMuchWork, Work};
 
 /// One character read from a show string: the text (`None` when the code has no
@@ -286,9 +285,6 @@ pub(super) struct Font {
     /// Simple fonts: codes an `/Encoding /Differences` list renames to a glyph
     /// whose name says its letter.
     differences: HashMap<u8, char>,
-    /// Code 32 is the space of a font that is not in the file.
-    #[cfg_attr(not(feature = "textflow-segmenter"), allow(dead_code))]
-    blank_space: bool,
     /// Identifies a font that holds only the letters the document uses; `None` for
     /// any other font.
     subset: Option<usize>,
@@ -351,12 +347,22 @@ impl Font {
         Ok(())
     }
 
-    /// Whether `code` is known to draw nothing: the space of a font that is not in the
-    /// file. What an embedded font draws for a code is not read here, and `/ToUnicode`
-    /// does not say: it is about copied text.
+    /// Whether `code` reads as white space, which is where words end. It may still show
+    /// something: `/ToUnicode` is about copied text, not about what is drawn.
     #[cfg(feature = "textflow-segmenter")]
-    pub(super) fn is_blank(&self, code: &[u8]) -> bool {
-        code == b" " && self.blank_space
+    pub(super) fn is_space(&self, code: &[u8]) -> bool {
+        let unmapped = matches!(self.codes, Codes::Single)
+            && !self.differences.contains_key(&code[0])
+            && self
+                .to_unicode
+                .as_ref()
+                .is_none_or(|map| code_value(code).and_then(|code| map.text(code)).is_none());
+        // Unmapped control codes read as spaces too, but fonts put ligatures there.
+        if unmapped {
+            return code == b" ";
+        }
+        self.text(code)
+            .is_some_and(|text| text.chars().all(char::is_whitespace))
     }
 
     fn text(&self, code: &[u8]) -> Option<String> {
@@ -657,7 +663,6 @@ impl<'a> FontTable<'a> {
                 codes: Codes::FromToUnicode,
                 to_unicode: Some(map),
                 differences: HashMap::new(),
-                blank_space: false,
                 subset: None,
             };
             let read = font.read(bytes, &mut self.work)?;
@@ -796,20 +801,10 @@ impl<'a> FontTable<'a> {
             });
             self.work
                 .charge(table.map_or(0, |table| table.len() / BYTES_PER_STEP))?;
-            let differences = table.map(differences).unwrap_or_default();
-            // A Type 3 font draws its own glyphs. A `/Differences` list may move the space.
-            let blank_space = name_after(dict, b"/Subtype").as_deref() != Some("Type3")
-                && find(
-                    referenced(dict, &self.dicts, b"/FontDescriptor"),
-                    b"/FontFile",
-                )
-                .is_none()
-                && (table.is_none() || differences.get(&b' ') == Some(&' '));
             return Ok(Font {
                 codes: Codes::Single,
                 to_unicode,
-                differences,
-                blank_space,
+                differences: table.map(differences).unwrap_or_default(),
                 subset,
             });
         }
@@ -832,7 +827,6 @@ impl<'a> FontTable<'a> {
             codes,
             to_unicode,
             differences: HashMap::new(),
-            blank_space: false,
             subset,
         })
     }
@@ -896,7 +890,6 @@ mod tests {
             codes,
             to_unicode: CMap::parse(cmap).map(Rc::new),
             differences: HashMap::new(),
-            blank_space: false,
             subset: None,
         }
     }
@@ -941,7 +934,6 @@ mod tests {
             codes,
             to_unicode: None,
             differences: HashMap::new(),
-            blank_space: false,
             subset: None,
         };
         assert_eq!(read(&font(Codes::Utf16), &[0, 0x4a, 0, 0xe9]), text("Jé"));
@@ -958,7 +950,6 @@ mod tests {
             differences: differences(
                 b"<< /Differences [1 /J /a.sc 5 /eacute /uni0042 /seven /g12] >>",
             ),
-            blank_space: false,
             subset: None,
         };
         assert_eq!(read(&font, &[1, 2, 5, 6, 7]), text("JaeB7"));

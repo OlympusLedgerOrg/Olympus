@@ -45,18 +45,48 @@ fn line(body: &str) -> String {
 
 #[test]
 fn a_line_has_one_form_however_it_was_drawn() {
-    let written = line("[(Paid)] TJ\n[-278] TJ\n[(Smith)] TJ\n[-278] TJ\n[(today)] TJ\n");
+    let written = line("[(Paid )] TJ\n[0] TJ\n[(Smith )] TJ\n[0] TJ\n[(today)] TJ\n");
     // `Paid` is 24.012 wide, `Smith` 30.672, a space 3.336.
     for source in [
         "/F1 12 Tf 72 720 Td (Paid Smith today) Tj",
-        "/F1 12 Tf 72 720 Td [(Paid ) (Sm) 0 (ith) -278 (today)] TJ",
-        "/F1 12 Tf 1 0 0 1 72 720 Tm (Paid) Tj 27.348 0 Td (Smith ) Tj 34.008 0 Td (today) Tj",
+        "/F1 12 Tf 72 720 Td [(Paid ) (Sm) 0 (ith ) (today)] TJ",
+        "/F1 12 Tf 1 0 0 1 72 720 Tm (Paid ) Tj 27.348 0 Td (Smith ) Tj 34.008 0 Td (today) Tj",
         "/F1 12 Tf 14 TL 72 734 Td (Paid Smith today) '",
-        "/F1 12 Tf 72 720 Td 5 Tw -1.664 Tw (Paid) Tj ET BT /F1 12 Tf 0 Tw 99.348 720 Td (Smith today) Tj",
+        "/F1 12 Tf 72 720 Td (Paid) Tj ( ) Tj ET BT /F1 12 Tf 99.348 720 Td (Smith today) Tj",
     ] {
-        assert_eq!(rewrite(&format!("BT {source} ET")).unwrap(), written, "{source}");
+        assert_eq!(
+            rewrite(&format!("BT {source} ET")).unwrap(),
+            written,
+            "{source}"
+        );
     }
     assert_eq!(rewrite(&written).unwrap(), written, "written again");
+    // Without space glyphs the gap says how far the next word is.
+    let apart = line("[(Paid)] TJ\n[-278] TJ\n[(Smith)] TJ\n");
+    let source = "BT /F1 12 Tf 72 720 Td (Paid) Tj 27.348 0 Td (Smith) Tj ET";
+    assert_eq!(rewrite(source).unwrap(), apart);
+}
+
+#[test]
+fn the_stretch_of_a_line_stays_out_of_its_words() {
+    let show = |text| rewrite(&format!("BT /F1 12 Tf 72 720 Td {text} ET")).unwrap();
+    // Word spacing comes after the space, however many there are.
+    let gap = |n| line(&format!("[(a )] TJ\n[{n}] TJ\n[(b)] TJ\n"));
+    assert_eq!(show("6 Tw (a b) Tj"), gap(-500));
+    assert_eq!(show("[(a ) -500 (b)] TJ"), gap(-500));
+    assert_eq!(
+        show("6 Tw (a  b) Tj"),
+        line("[(a )] TJ\n[-500] TJ\n[( )] TJ\n[-500] TJ\n[(b)] TJ\n")
+    );
+    // LibreOffice sets half of it before the space.
+    assert_eq!(
+        show("[(a) -146 ( ) -149 (b)] TJ"),
+        line("[(a)] TJ\n[-146] TJ\n[( )] TJ\n[-149] TJ\n[(b)] TJ\n")
+    );
+    assert_eq!(
+        show("( a  b ) Tj"),
+        line("[( a  )] TJ\n[0] TJ\n[(b )] TJ\n")
+    );
 }
 
 #[test]
@@ -119,11 +149,11 @@ fn everything_else_is_kept_and_ends_the_line() {
 }
 
 #[test]
-fn composite_codes_are_placed_by_their_own_widths() {
-    // Two letters are 12 wide, and the mapped space (code 1) is a glyph like any other.
+fn composite_codes_are_cut_after_the_mapped_space() {
+    // Two letters are 12 wide.
     assert_eq!(
-        rewrite("BT /F2 10 Tf 5 5 Td <00020003> Tj 17 0 Td <000100020003> Tj ET").unwrap(),
-        "BT\n/F2 10 Tf\n1 0 0 1 5 5 Tm\n[<00020003>] TJ\n[-500] TJ\n[<000100020003>] TJ\nET\n"
+        rewrite("BT /F2 10 Tf 5 5 Td <000200030001> Tj 17 0 Td <00020003> Tj ET").unwrap(),
+        "BT\n/F2 10 Tf\n1 0 0 1 5 5 Tm\n[<000200030001>] TJ\n[-250] TJ\n[<00020003>] TJ\nET\n"
     );
 }
 
@@ -222,30 +252,28 @@ fn what_cannot_be_cut_is_refused_by_name() {
 }
 
 #[test]
-fn a_glyph_that_reads_as_a_space_but_may_show_something_is_kept() {
-    // `/ToUnicode` says what to copy, not what is drawn. Only the space of a font that is
-    // not in the file is known to be blank.
-    let glyph = "<< /Type /Font /Subtype /Type3 /FontMatrix [.001 0 0 .001 0 0] /FirstChar 32 \
-                 /Widths [600 600] /ToUnicode 7 0 R >>";
-    let embedded = "<< /Type /Font /Subtype /TrueType /FirstChar 32 /Widths [600 600] \
-                    /Encoding /WinAnsiEncoding /FontDescriptor << /FontFile2 11 0 R >> >>";
-    let outside = "<< /Type /Font /Subtype /TrueType /FirstChar 32 /Widths [600 600] \
-                   /Encoding /WinAnsiEncoding >>";
-    for (font, expected) in [
-        (glyph, "[(! !)] TJ"),
-        (embedded, "[(! !)] TJ"),
-        (outside, "[(!)] TJ\n[-600] TJ\n[(!)] TJ"),
-    ] {
-        let bytes = pdf_with_resources(
-            "",
-            &format!("/Resources << /Font << /F1 {font} >> >>"),
-            b"BT /F1 10 Tf 5 5 Td (! !) Tj ET",
-            &[],
-        );
-        let pages = read_document(&bytes).unwrap();
-        let written = String::from_utf8(write_page(&pages[0].items)).unwrap();
-        assert!(written.contains(expected), "{font}: {written}");
-    }
+fn a_glyph_that_reads_as_a_space_is_kept() {
+    // `/ToUnicode` says what to copy, not what is drawn, and a Type 3 font draws anything.
+    let mapped = "/FirstChar 1 /Widths [600 600] /ToUnicode 7 0 R";
+    let drawn = "<< /Type /Font /Subtype /Type3 /FontMatrix [.001 0 0 .001 0 0]";
+    let cmap = "1 begincodespacerange <00> <FF> endcodespacerange \
+                2 beginbfchar <01> <0020> <02> <0041> endbfchar";
+    let bytes = pdf_with_resources(
+        "",
+        &format!("/Resources << /Font << /F1 {drawn} {mapped} >> >> >>"),
+        b"BT /F1 10 Tf 5 5 Td (\\002\\001\\002) Tj ET",
+        &[
+            b"null".to_vec(),
+            b"null".to_vec(),
+            format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len()).into(),
+        ],
+    );
+    let pages = read_document(&bytes).unwrap();
+    let written = String::from_utf8(write_page(&pages[0].items)).unwrap();
+    assert!(
+        written.contains("[(\\002\\001)] TJ\n[0] TJ\n[(\\002)] TJ"),
+        "{written}"
+    );
 }
 
 #[test]
