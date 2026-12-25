@@ -6,7 +6,6 @@
 //! This producer records and signs epochs and advances a local retained pin.
 //! The stacked enforcement leg consumes the proof helper below.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -25,6 +24,7 @@ use rand::RngCore;
 use zeroize::Zeroizing;
 
 use super::pq::CredentialPqWire;
+use crate::anchoring::pin_file;
 
 /// Advisory-lock key serializing epoch advancement (arbitrary constant).
 const EPOCH_LOCK: i64 = 0x4f4c_595f_5245_5631; // "OLY_REV1"
@@ -85,88 +85,31 @@ pub(crate) fn pin_path() -> PathBuf {
             return PathBuf::from(path);
         }
     }
-    if let Some(dir) = crate::anchoring::provisioning::desktop_app_data_dir() {
-        return dir.join("keys").join("revocation-epoch.pin");
-    }
-    let data_dir = std::env::var_os("OLYMPUS_DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::current_dir()
-                .unwrap_or_default()
-                .join("olympus-data")
-        });
-    data_dir.join("keys").join("revocation-epoch.pin")
+    crate::anchoring::provisioning::retained_pin_dir().join("revocation-epoch.pin")
 }
+
+/// How [`pin_file`] names this pin in its errors.
+const PIN: &str = "revocation pin";
 
 /// Read the retained pin. A missing file (or a missing pin directory) is
 /// no pin yet; a corrupt or unprotected one is an error — never silently
 /// treated as no pin. Reading never creates the directory.
 pub(crate) fn read_pin() -> Result<Option<RevocationPin>, String> {
     let path = pin_path();
-    if !validate_pin_parent(&path)? {
+    if !pin_file::validate_parent(&path, PIN)? {
         return Ok(None);
     }
     read_pin_at(&path)
 }
 
-/// Open the pin without following a link, then check and read that same
-/// handle: a regular file the operator owns that nobody else can modify.
-/// The caller has already validated the protected parent directory.
+/// Read the pin file. The caller has already validated its directory.
 fn read_pin_at(path: &Path) -> Result<Option<RevocationPin>, String> {
-    use std::io::Read;
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_OPEN_REPARSE_POINT: open a raced-in link itself so the
-        // handle check below refuses it instead of reading its target.
-        options.custom_flags(0x0020_0000);
-    }
-    #[cfg(not(any(unix, windows)))]
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            return Err("revocation pin is not a regular file".to_owned());
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("revocation pin {}: {e}", path.display())),
-    }
-    let file = match options.open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("revocation pin {}: {e}", path.display())),
-    };
-    let meta = file
-        .metadata()
-        .map_err(|e| format!("revocation pin {}: {e}", path.display()))?;
-    #[cfg(windows)]
-    crate::anchoring::safe_file::validate_pin_file(&file).map_err(|e| {
-        format!("revocation pin must be operator-owned and not writable by others: {e}")
-    })?;
-    if !meta.is_file() {
-        return Err("revocation pin is not a regular file".to_owned());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        // SAFETY: geteuid has no preconditions or side effects.
-        if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
-            return Err(
-                "revocation pin must be operator-owned and not writable by group or others"
-                    .to_owned(),
-            );
-        }
-    }
-    let mut text = String::new();
-    file.take(256)
-        .read_to_string(&mut text)
-        .map_err(|e| format!("revocation pin {}: {e}", path.display()))?;
+    pin_file::read(path, PIN)?
+        .map(|text| parse_pin(&text))
+        .transpose()
+}
+
+fn parse_pin(text: &str) -> Result<RevocationPin, String> {
     let mut parts = text.split_whitespace();
     let epoch: u64 = parts
         .next()
@@ -177,78 +120,13 @@ fn read_pin_at(path: &Path) -> Result<Option<RevocationPin>, String> {
         return Err("revocation pin corrupt: trailing data".to_string());
     }
     let digest = crate::anchoring::checkpoint_pq::decode_hex::<32>(digest_hex, "pin digest")?;
-    Ok(Some(RevocationPin {
+    Ok(RevocationPin {
         epoch,
         epoch_digest: digest,
-    }))
+    })
 }
 
-/// Check the pin's directory without creating it. `Ok(false)` means it does
-/// not exist yet (no pin was ever published); any other state must be a
-/// non-link directory that only the operator can modify.
-fn validate_pin_parent(path: &Path) -> Result<bool, String> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or("revocation pin needs a dedicated directory")?;
-    let metadata = match std::fs::symlink_metadata(parent) {
-        Ok(metadata) => metadata,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(format!("revocation pin dir: {e}")),
-    };
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err("revocation pin needs a dedicated non-link directory".to_owned());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        // SAFETY: geteuid has no preconditions or side effects.
-        if metadata.uid() != unsafe { libc::geteuid() } || metadata.mode() & 0o022 != 0 {
-            return Err("revocation pin directory must be operator-owned and not writable by group or others".to_owned());
-        }
-    }
-    #[cfg(windows)]
-    crate::anchoring::safe_file::validate_pin_directory(parent)
-        .map_err(|e| format!("revocation pin needs a protected directory: {e}"))?;
-    Ok(true)
-}
-
-fn pin_directory(path: &Path) -> Result<&Path, String> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or("revocation pin needs a dedicated directory")?;
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder
-        .create(parent)
-        .map_err(|e| format!("revocation pin dir: {e}"))?;
-    if !validate_pin_parent(path)? {
-        return Err("revocation pin dir: missing after creation".to_owned());
-    }
-    Ok(parent)
-}
-
-fn private_file_options() -> std::fs::OpenOptions {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    options
-}
-
-/// Hold the same sidecar lock across comparison, write, and replacement.
-/// Never remove the lock file: its identity must outlive each publication.
+/// Raise the retained pin, never lowering or replacing it at one epoch.
 fn advance_pin_at(path: &Path, pin: RevocationPin) -> Result<(), String> {
     advance_pin_at_checked(path, pin, None)
 }
@@ -259,65 +137,28 @@ fn advance_pin_at_checked(
     pin: RevocationPin,
     expected_base: Option<RevocationPin>,
 ) -> Result<(), String> {
-    let parent = pin_directory(path)?;
-    let mut lock_name = path.as_os_str().to_owned();
-    lock_name.push(".lock");
-    let lock = private_file_options()
-        .create(true)
-        .truncate(false)
-        .open(lock_name)
-        .map_err(|e| format!("revocation pin lock: {e}"))?;
-    if !lock
-        .metadata()
-        .map_err(|e| format!("revocation pin lock: {e}"))?
-        .is_file()
-    {
-        return Err("revocation pin lock is not a regular file".to_owned());
-    }
-    lock.lock()
-        .map_err(|e| format!("revocation pin lock: {e}"))?;
-
-    let existing = read_pin_at(path)?;
-    if expected_base.is_some_and(|base| !pin_authenticates(existing.as_ref(), &base)) {
-        return Err("revocation recovery: retained pin changed".to_owned());
-    }
-    if let Some(existing) = existing {
-        if pin.epoch < existing.epoch {
-            return Err("revocation_epoch_rollback_below_pin".to_owned());
+    pin_file::update(path, PIN, |text| {
+        let existing = text.map(parse_pin).transpose()?;
+        if expected_base.is_some_and(|base| !pin_authenticates(existing.as_ref(), &base)) {
+            return Err("revocation recovery: retained pin changed".to_owned());
         }
-        if pin.epoch == existing.epoch {
-            if pin.epoch_digest != existing.epoch_digest {
-                return Err("revocation_epoch_equivocation_at_pin".to_owned());
+        if let Some(existing) = existing {
+            if pin.epoch < existing.epoch {
+                return Err("revocation_epoch_rollback_below_pin".to_owned());
             }
-            #[cfg(unix)]
-            std::fs::File::open(parent)
-                .and_then(|dir| dir.sync_all())
-                .map_err(|e| format!("revocation pin directory sync: {e}"))?;
-            return Ok(());
+            if pin.epoch == existing.epoch {
+                if pin.epoch_digest != existing.epoch_digest {
+                    return Err("revocation_epoch_equivocation_at_pin".to_owned());
+                }
+                return Ok(None);
+            }
         }
-    }
-    let mut nonce = [0u8; 16];
-    rand::rngs::OsRng
-        .try_fill_bytes(&mut nonce)
-        .map_err(|e| format!("revocation pin nonce: {e}"))?;
-    let tmp = parent.join(format!(".revocation-pin-{}.tmp", hex::encode(nonce)));
-    let mut output = private_file_options()
-        .create_new(true)
-        .open(&tmp)
-        .map_err(|e| format!("revocation pin create: {e}"))?;
-    let result = (|| {
-        writeln!(output, "{} {}", pin.epoch, hex::encode(pin.epoch_digest))?;
-        output.sync_all()?;
-        drop(output);
-        std::fs::rename(&tmp, path)?;
-        #[cfg(unix)]
-        std::fs::File::open(parent)?.sync_all()?;
-        Ok::<_, std::io::Error>(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result.map_err(|e| format!("revocation pin publish: {e}"))
+        Ok(Some(format!(
+            "{} {}",
+            pin.epoch,
+            hex::encode(pin.epoch_digest)
+        )))
+    })
 }
 
 async fn publish_pin(row: &EpochRow) -> Result<(), String> {
@@ -411,7 +252,7 @@ async fn verified_head(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<(Option<EpochRow>, Records), String> {
     let path = pin_path();
-    pin_directory(&path)?;
+    pin_file::ensure_directory(&path, PIN)?;
     let retained = read_pin_at(&path)?;
     verified_head_from(tx, retained.as_ref(), None)
         .await
@@ -765,7 +606,7 @@ async fn recover_pin(
 ) -> Result<(), String> {
     let mut tx = pool.begin().await.map_err(|e| format!("epoch tx: {e}"))?;
     lock_epochs(&mut tx).await?;
-    if !validate_pin_parent(path)? {
+    if !pin_file::validate_parent(path, PIN)? {
         return Err("revocation recovery requires the existing retained pin".to_owned());
     }
     let retained =

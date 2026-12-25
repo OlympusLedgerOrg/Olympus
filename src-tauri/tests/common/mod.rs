@@ -288,6 +288,7 @@ async fn init() -> Booted {
         owner_only_acl::restrict_to_current_user(&pin_dir);
     }
     std::env::set_var("OLYMPUS_REVOCATION_PIN_FILE", pin_dir.join("epoch.pin"));
+    std::env::set_var("OLYMPUS_CHECKPOINT_PIN_DIR", &pin_dir);
     let pg_port = pick_free_port();
     let pg = start_embedded_pg(&data_root, pg_port).await;
     let database_url = pg.full_db_uri("olympus");

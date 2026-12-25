@@ -71,14 +71,21 @@ async fn insert_records(pool: &PgPool, shard: &str, n: usize) -> Vec<Hash32> {
     extend_records(pool, shard, Vec::new(), n).await
 }
 
-async fn extend_records(
+async fn extend_records(pool: &PgPool, shard: &str, leaves: Vec<Hash32>, n: usize) -> Vec<Hash32> {
+    extend_records_with(pool, shard, leaves, n, "content").await
+}
+
+/// [`extend_records`] with another content label, for two databases whose
+/// histories diverge at the same index.
+async fn extend_records_with(
     pool: &PgPool,
     shard: &str,
     mut leaves: Vec<Hash32>,
     n: usize,
+    content: &str,
 ) -> Vec<Hash32> {
     for i in leaves.len()..n {
-        let content_hash = hex64(&format!("{shard}-content-{i}"));
+        let content_hash = hex64(&format!("{shard}-{content}-{i}"));
         let original_root = hex64(&format!("{shard}-original-{i}"));
         let leaf = record_leaf(&content_hash, &original_root).unwrap();
         let snap = snapshot_new_record(&leaves, leaf).unwrap();
@@ -563,6 +570,126 @@ async fn tampered_provenance_or_node_state_is_not_signed() {
         .expect("matching current-size roots reuse the retained checkpoint");
     assert_eq!(reused.id, row.id);
     assert_eq!(count(&pool).await, 3);
+}
+
+/// Restoring an older backup rolls back the checkpoints the producer compares
+/// against, so only state outside the database can stop the same key signing a
+/// second history over sizes it already signed.
+#[tokio::test]
+async fn a_restored_backup_cannot_sign_over_a_later_checkpoint() {
+    const SHARD: &str = "restored-backup";
+    let (pool, _pg, _shared_db) = open_pool().await;
+    let key = checkpoint_pq_key::checkpoint_signing_key();
+    let live_options = (*pool.connect_options()).clone();
+    let live_name = live_options.get_database().expect("database").to_owned();
+    let restored_name = format!("restored_{}", uuid::Uuid::new_v4().simple());
+
+    let leaves = insert_records(&pool, SHARD, 2).await;
+    let entries = smt_entries(SHARD, 3);
+    write_smt(&pool, SHARD, &entries[..2]).await;
+    let backed_up = build_and_persist_for_shard(&pool, Some(&key), SHARD)
+        .await
+        .unwrap()
+        .expect("size 2");
+    assert_eq!(backed_up.tree_size, 2);
+
+    // The backup: a real copy of the database at size 2.
+    pool.close().await;
+    let admin = PgPool::connect_with(live_options.clone().database("postgres"))
+        .await
+        .expect("connect to the maintenance database");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE DATABASE \"{restored_name}\" TEMPLATE \"{live_name}\""
+    )))
+    .execute(&admin)
+    .await
+    .expect("copy the database");
+
+    // The original goes on to sign size 3.
+    let live = PgPool::connect_with(live_options.clone()).await.unwrap();
+    extend_records(&live, SHARD, leaves.clone(), 3).await;
+    write_smt(&live, SHARD, &entries[2..]).await;
+    let published = build_and_persist_for_shard(&live, Some(&key), SHARD)
+        .await
+        .unwrap()
+        .expect("size 3");
+    assert_eq!(published.tree_size, 3);
+
+    // The restored copy is behind what was signed.
+    let restored = PgPool::connect_with(live_options.database(&restored_name))
+        .await
+        .unwrap();
+    let behind = build_and_persist_for_shard(&restored, Some(&key), SHARD).await;
+
+    // It then takes a different third record, so size 3 has another root.
+    extend_records_with(&restored, SHARD, leaves, 3, "after-restore").await;
+    let mut diverged = entries[2];
+    diverged.1 = unhex(&hex64(&format!("{SHARD}-after-restore-2")));
+    write_smt(&restored, SHARD, &[diverged]).await;
+    let conflicting = build_and_persist_for_shard(&restored, Some(&key), SHARD).await;
+    let sizes: Vec<i64> = sqlx::query_scalar(
+        "SELECT tree_size FROM own_checkpoints WHERE shard_id = $1 ORDER BY tree_size",
+    )
+    .bind(SHARD)
+    .fetch_all(&restored)
+    .await
+    .unwrap();
+
+    // The original line is not held up by its own pin.
+    let reused = build_and_persist_for_shard(&live, Some(&key), SHARD)
+        .await
+        .unwrap()
+        .expect("the original still checkpoints");
+
+    // A checkpoint from before pins existed is pinned by the next pass even
+    // though its shard is idle: the newer shard is the one that pass visits.
+    let pin = signing_pin_file(SHARD).expect("the original line is pinned");
+    let pinned = std::fs::read_to_string(&pin).unwrap();
+    std::fs::remove_file(&pin).unwrap();
+    insert_records(&live, "restored-backup-newer", 4).await;
+    let awaiting = shards_awaiting_checkpoint(&live).await.unwrap();
+    assert!(!awaiting.iter().any(|s| s == SHARD), "{awaiting:?}");
+    build_and_persist_pending(&live, Some(&key)).await.unwrap();
+    let repinned = signing_pin_file(SHARD).map(|p| std::fs::read_to_string(p).unwrap());
+
+    restored.close().await;
+    live.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE \"{restored_name}\""
+    )))
+    .execute(&admin)
+    .await
+    .expect("drop the copy");
+
+    assert_eq!(sizes, [2], "the restored copy signed a second size 3");
+    let conflicting = conflicting.expect_err("a conflicting history must not be signed");
+    assert!(
+        conflicting.starts_with("checkpoint_conflicts_with_signing_pin"),
+        "{conflicting}"
+    );
+    let behind = behind.expect_err("a rolled-back database must be named");
+    assert!(
+        behind.starts_with("checkpoint_rollback_below_signing_pin"),
+        "{behind}"
+    );
+    assert_eq!(reused.id, published.id);
+    assert!(pinned.contains(&published.ledger_root), "{pinned}");
+    assert_eq!(repinned, Some(pinned));
+}
+
+/// The pin file naming `shard`, in the directory the key fixture set up.
+fn signing_pin_file(shard: &str) -> Option<std::path::PathBuf> {
+    let dir = std::env::var("OLYMPUS_CHECKPOINT_PIN_DIR").expect("isolated pin directory");
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "pin"))
+        .find(|path| {
+            std::fs::read_to_string(path)
+                .unwrap_or_default()
+                .split_whitespace()
+                .any(|field| field == shard)
+        })
 }
 
 #[tokio::test]
