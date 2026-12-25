@@ -253,6 +253,34 @@ describe("Office page view", () => {
     expect(onToggleIds).toHaveBeenCalledExactlyOnceWith([1, 2, 6]);
   });
 
+  it("drops a box drag that is still held when the page changes", () => {
+    const many = Array.from({ length: 450 }, (_, i) => word(i, `w${i}`, i));
+    const onToggleIds = setup("ooxml-word", { segments: many });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      return this.getAttribute("data-testid") === "unit-drag-overlay"
+        ? rect(0, 0, 400, 300)
+        : rect(10, 10, 40, 16);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Draw box" }));
+    fireEvent.pointerDown(within(page()).getByTestId("unit-drag-overlay"), {
+      clientX: 5,
+      clientY: 5,
+      pointerId: 1,
+      button: 0,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
+    fireEvent.pointerUp(within(page()).getByTestId("unit-drag-overlay"), {
+      clientX: 120,
+      clientY: 60,
+      pointerId: 1,
+    });
+    expect(onToggleIds).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
   it("is not shown for a commitment of whole parts", () => {
     setup("ooxml-part");
     expect(screen.queryByRole("group", { name: "Document page view" })).not.toBeInTheDocument();

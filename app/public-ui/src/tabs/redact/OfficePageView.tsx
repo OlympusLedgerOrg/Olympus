@@ -22,7 +22,7 @@
  * the copies, pictures and parts.
  */
 
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 
 /** About one screen of reading per view page. */
 const WORDS_PER_PAGE = 400;
@@ -167,7 +167,10 @@ export function OfficePageView({ words, isSelected, onToggle, busy, boxMode, ove
             );
           })}
         </div>
-        {boxMode && !busy && overlay}
+        {/* Keyed by page: a page change remounts the overlay, which drops any drag
+            still in progress, so a box begun on one page never selects words on
+            the next. */}
+        {boxMode && !busy && <Fragment key={page}>{overlay}</Fragment>}
       </div>
     </div>
   );
