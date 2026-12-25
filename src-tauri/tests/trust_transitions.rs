@@ -25,15 +25,15 @@ use olympus_crypto::trust_approval::{sign_trust_approval_v2, TrustApprovalKind};
 use olympus_crypto::trust_list::{
     genesis_approval_message_v2, snapshot_digest_v2, trust_rotation_message_v2,
     GenesisApprovalPolicy, PqPubKey, RotationPolicy, RotationPolicyProfile, TrustApprovalV2,
-    TrustListSnapshotV2, TrustRole, TrustTransitionKind, TrustedIssuerEntry,
+    TrustListError, TrustListSnapshotV2, TrustRole, TrustTransitionKind, TrustedIssuerEntry,
     TRUST_PQ_PUBLIC_KEY_LEN, TRUST_SNAPSHOT_FORMAT_VERSION_V2,
 };
 use olympus_crypto::trust_wire::{TrustApprovalWireV2, TrustTransitionFileV2};
 use olympus_tauri_lib::trust::scheduler::{tick, TickOutcome, POLL_SECS};
 use olympus_tauri_lib::trust::{
-    accept_candidate, activate_transition, load_accepted_chain, reconcile_at_startup,
-    stage_candidate, validate_transition_offline, FreshnessLimit, SnapshotTrustResolver,
-    TrustFreshnessConfig, TrustReconcileOutcome, TrustTransitionError,
+    accept_candidate, activate_transition, check_successor, load_accepted_chain,
+    reconcile_at_startup, stage_candidate, validate_transition_offline, FreshnessLimit,
+    SnapshotTrustResolver, TrustFreshnessConfig, TrustReconcileOutcome, TrustTransitionError,
 };
 
 // ── Fixtures ─────────────────────────────────────────────────────────────
@@ -809,6 +809,136 @@ async fn no_successor_is_accepted_behind_a_pending_link_that_cannot_activate() {
         ),
         "{err}"
     );
+}
+
+/// A due link still waits for the node's next look, so a successor is refused
+/// while that link would be stale one scheduler poll from now, as a candidate
+/// is (`a_snapshot_that_could_never_activate_does_not_take_the_sequence`).
+#[tokio::test]
+async fn no_successor_is_accepted_behind_a_due_link_that_expires_before_the_next_poll() {
+    let _guard = TRUST_DB_LOCK.lock().await;
+    let (pool, _pg) = open_pool().await;
+    clean_slate(&pool).await;
+    let config = max_age(5_000);
+    let genesis = stage_candidate(&pool, &genesis_file(), now(), &config, false)
+        .await
+        .expect("stage genesis");
+    let link = accept_candidate(&pool, genesis.candidate_id, now(), &config, false)
+        .await
+        .expect("accept genesis, due but not yet activated");
+    let successor = rotation_file(1, link.digest, |_| {});
+
+    // Genesis is fresh until t0 + 5 000. One second later than this, the
+    // next poll would find it one second too old.
+    let last = t0() + 5_000 - POLL_SECS as i64;
+    let blocked = |err: &TrustTransitionError| {
+        matches!(
+            err,
+            TrustTransitionError::PendingPredecessorBlocked { sequence: 1, reason }
+                if matches!(**reason, TrustTransitionError::SnapshotNotFresh(_))
+        )
+    };
+    let err = stage_candidate(&pool, &successor, last + 1, &config, false)
+        .await
+        .expect_err("genesis is fresh now but not at the next poll");
+    assert!(blocked(&err), "{err}");
+    // Staged without limits, acceptance under them refuses it too, and
+    // leaves sequence 2 free.
+    let staged = stage_candidate(&pool, &successor, last + 1, &dev_config(), false)
+        .await
+        .expect("stage without limits");
+    let err = accept_candidate(&pool, staged.candidate_id, last + 1, &config, false)
+        .await
+        .expect_err("acceptance refuses it");
+    assert!(blocked(&err), "{err}");
+    assert_eq!(
+        load_accepted_chain(&pool).await.expect("chain").links.len(),
+        1
+    );
+
+    // One second earlier the successor fits, and genesis then activates on
+    // the node's last look in time.
+    let staged = stage_candidate(&pool, &successor, last, &config, false)
+        .await
+        .expect("stage in time");
+    accept_candidate(&pool, staged.candidate_id, last, &config, false)
+        .await
+        .expect("accept in time");
+    activate_transition(
+        &pool,
+        link.candidate_id,
+        last + POLL_SECS as i64,
+        &config,
+        false,
+    )
+    .await
+    .expect("genesis activates at the next poll");
+}
+
+/// Lowering the maximum lifetime below the Active snapshot's own is what a
+/// compliant renewal is for, so offline review and the check `olympus-trust
+/// accept` makes before its prompt take the renewal, as staging and
+/// acceptance do. Only the successor is held to the new bound.
+#[tokio::test]
+async fn a_lowered_lifetime_bound_does_not_refuse_a_compliant_renewal_before_acceptance() {
+    let _guard = TRUST_DB_LOCK.lock().await;
+    let (pool, _pg) = open_pool().await;
+    clean_slate(&pool).await;
+    let genesis = stage_candidate(&pool, &genesis_file(), now(), &dev_config(), false)
+        .await
+        .expect("stage genesis");
+    let link = accept_candidate(&pool, genesis.candidate_id, now(), &dev_config(), false)
+        .await
+        .expect("accept genesis");
+    activate_transition(&pool, link.candidate_id, now(), &dev_config(), false)
+        .await
+        .expect("activate genesis, whose lifetime is 90 000 s");
+
+    let lowered = TrustFreshnessConfig {
+        max_age: FreshnessLimit::Unset,
+        max_lifetime: FreshnessLimit::Limited(10_000),
+    };
+    let renewal = rotation_file(1, link.digest, |s| {
+        s.expires_at = s.issued_at + 10_000;
+        for entry in &mut s.entries {
+            entry.valid_until = s.expires_at;
+        }
+    });
+    let chain = load_accepted_chain(&pool).await.expect("chain");
+    check_successor(&chain, &renewal, now(), &lowered, false)
+        .expect("the pre-prompt check takes the renewal");
+    let too_long = |err: &TrustTransitionError, lifetime: i64| {
+        matches!(
+            err,
+            TrustTransitionError::SnapshotInvalid(TrustListError::LifetimeTooLong {
+                lifetime: l,
+                max: 10_000,
+            }) if *l == lifetime
+        )
+    };
+    validate_transition_offline(Some(&link.snapshot), &renewal, now(), &lowered, false)
+        .expect("offline review takes it against the exported predecessor");
+    let staged = stage_candidate(&pool, &renewal, now(), &lowered, false)
+        .await
+        .expect("stage the renewal");
+    accept_candidate(&pool, staged.candidate_id, now(), &lowered, false)
+        .await
+        .expect("and acceptance takes it");
+
+    // The candidate is still held to the bound.
+    let over = rotation_file(2, staged.next_snapshot_digest, |s| {
+        s.expires_at = s.issued_at + 10_001;
+        for entry in &mut s.entries {
+            entry.valid_until = s.expires_at;
+        }
+    });
+    let chain = load_accepted_chain(&pool).await.expect("chain");
+    let err = check_successor(&chain, &over, now(), &lowered, false)
+        .expect_err("a successor over the bound is refused");
+    assert!(too_long(&err, 10_001), "{err}");
+    let err = validate_transition_offline(Some(&renewal.snapshot), &over, now(), &lowered, false)
+        .expect_err("offline review refuses it too");
+    assert!(too_long(&err, 10_001), "{err}");
 }
 
 #[tokio::test]

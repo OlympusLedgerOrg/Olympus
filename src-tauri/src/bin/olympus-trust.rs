@@ -113,9 +113,9 @@ use olympus_tauri_lib::db::EmbeddedAccess;
 use olympus_tauri_lib::trust::offline::{add_approval, approval_message};
 use olympus_tauri_lib::trust::report::{chain_report, successor_changes, timestamp, TrustRules};
 use olympus_tauri_lib::trust::{
-    accept_candidate, check_pending_can_activate, load_accepted_chain, load_accepted_files,
-    load_candidate, open_candidates, stage_candidate, validate_transition_offline, AcceptedChain,
-    AcceptedLink, TrustFreshnessConfig, TrustTransitionError,
+    accept_candidate, check_successor, load_accepted_chain, load_accepted_files, load_candidate,
+    open_candidates, stage_candidate, validate_transition_offline, AcceptedChain, AcceptedLink,
+    TrustFreshnessConfig, TrustTransitionError,
 };
 use rand::RngCore;
 use sqlx::PgPool;
@@ -725,16 +725,11 @@ fn accept(args: &Args) -> Result<ExitCode, String> {
             // which candidate won.
             commit(pool).await?;
         }
-        // Checked before asking, so nobody confirms a file the node would
-        // refuse. Acceptance checks again under the lock.
-        validate_transition_offline(
-            Some(&tip.snapshot),
-            &file,
-            now(),
-            &rules.freshness,
-            rules.production,
-        )?;
-        check_pending_can_activate(&chain, now(), &rules.freshness, rules.production)?;
+        // Checked before asking, with the checks acceptance itself applies,
+        // so nobody confirms a file the node would refuse and nothing the
+        // node would take is refused here. Acceptance checks again under the
+        // lock.
+        check_successor(&chain, &file, now(), &rules.freshness, rules.production)?;
         println!("\nCURRENT LIST");
         print_report(&chain, &rules);
         println!(
@@ -794,9 +789,7 @@ fn reconstruct(args: &Args) -> Result<ExitCode, String> {
     if std::fs::symlink_metadata(dir).is_ok() {
         return Err(format!("{} already exists", dir.display()));
     }
-    let mut partial = dir.as_os_str().to_owned();
-    partial.push(".partial");
-    let partial = PathBuf::from(partial);
+    let partial = partial_dir(dir)?;
     std::fs::create_dir(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
     let mut written = Vec::with_capacity(files.len());
     for file in &files {
@@ -805,7 +798,7 @@ fn reconstruct(args: &Args) -> Result<ExitCode, String> {
             file.snapshot.sequence,
             file.kind.wire_tag()
         );
-        write_new(&partial.join(&name), file)?;
+        write_bytes_new(&partial.join(&name), export_json(file)?)?;
         written.push((name, hex::encode(snapshot_digest_v2(&file.snapshot))));
     }
     std::fs::rename(&partial, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -819,10 +812,38 @@ fn reconstruct(args: &Args) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// `dir` with `.partial` added to its last component, so that `accepted`
+/// and `accepted/` both stage in `accepted.partial`.
+fn partial_dir(dir: &Path) -> Result<PathBuf, String> {
+    let mut name = dir
+        .file_name()
+        .ok_or_else(|| format!("{} does not name a new directory", dir.display()))?
+        .to_owned();
+    name.push(".partial");
+    Ok(dir.with_file_name(name))
+}
+
 /// The bytes `write_new` writes for `file`.
 fn to_json(file: &TrustTransitionFileV2) -> Result<Vec<u8>, String> {
     serde_json::to_vec_pretty(&TrustTransitionFileWireV2::from_file(file))
         .map_err(|e| e.to_string())
+}
+
+/// The bytes `reconstruct` writes for an accepted `file`: indented like
+/// every other file this tool writes, or compact when indenting would take
+/// it past [`MAX_FILE_BYTES`]. `stage` read the file under that cap, so the
+/// compact form normally fits; `write_bytes_new` still refuses one that
+/// does not, and writes nothing for it.
+fn export_json(file: &TrustTransitionFileV2) -> Result<Vec<u8>, String> {
+    export_json_within(file, MAX_FILE_BYTES)
+}
+
+fn export_json_within(file: &TrustTransitionFileV2, cap: u64) -> Result<Vec<u8>, String> {
+    let pretty = to_json(file)?;
+    if pretty.len() as u64 <= cap {
+        return Ok(pretty);
+    }
+    serde_json::to_vec(&TrustTransitionFileWireV2::from_file(file)).map_err(|e| e.to_string())
 }
 
 /// The size `file` would have once it carries its genesis policy's
@@ -881,7 +902,11 @@ fn size_at_threshold(file: &TrustTransitionFileV2) -> Result<Option<(u16, usize)
 /// a published `out` that is not the file this call wrote (device and
 /// inode) is reported as an error and left in place, never removed.
 fn write_new(out: &Path, file: &TrustTransitionFileV2) -> Result<(), String> {
-    let json = to_json(file)?;
+    write_bytes_new(out, to_json(file)?)
+}
+
+/// [`write_new`] for bytes already serialised.
+fn write_bytes_new(out: &Path, json: Vec<u8>) -> Result<(), String> {
     if json.len() as u64 > MAX_FILE_BYTES {
         return Err(format!(
             "the output would be {} bytes, more than the {MAX_FILE_BYTES} bytes \
@@ -1209,7 +1234,12 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::publish;
+    use super::{export_json_within, partial_dir, publish, to_json};
+    use olympus_crypto::trust_list::{
+        PqPubKey, TrustApprovalV2, TrustListSnapshotV2, TrustTransitionKind,
+        TRUST_PQ_PUBLIC_KEY_LEN, TRUST_PQ_SIGNATURE_LEN, TRUST_SNAPSHOT_FORMAT_VERSION_V2,
+    };
+    use olympus_crypto::trust_wire::TrustTransitionFileV2;
     use std::path::Path;
 
     const SUFFIX: [u8; 8] = [0x5a; 8];
@@ -1316,6 +1346,74 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_trailing_separator_stages_beside_the_export_not_inside_it() {
+        for dir in ["accepted", "accepted/", "./accepted/", "out/accepted//"] {
+            let expected = Path::new(dir).parent().unwrap_or(Path::new(""));
+            assert_eq!(
+                partial_dir(Path::new(dir)).expect("names a directory"),
+                expected.join("accepted.partial"),
+                "{dir}"
+            );
+        }
+        let err = partial_dir(Path::new("..")).expect_err("no last component");
+        assert!(err.contains("does not name a new directory"), "{err}");
+    }
+
+    /// A file with `approvals` stand-in approvals; nothing here is validated.
+    fn file_with(approvals: usize) -> TrustTransitionFileV2 {
+        let key = PqPubKey::slh_dsa_sha2_256s([7; TRUST_PQ_PUBLIC_KEY_LEN]);
+        TrustTransitionFileV2 {
+            kind: TrustTransitionKind::Rotation,
+            snapshot: TrustListSnapshotV2 {
+                format_version: TRUST_SNAPSHOT_FORMAT_VERSION_V2,
+                sequence: 2,
+                issued_at: 1,
+                expires_at: 3,
+                activation_at: 2,
+                previous_snapshot_digest: Some([9; 32]),
+                active_roles: Default::default(),
+                entries: Vec::new(),
+                rotation_policies: Default::default(),
+                recovery_keys: Default::default(),
+            },
+            approvals: (0..approvals)
+                .map(|_| TrustApprovalV2 {
+                    signer: key.clone(),
+                    signature: vec![0; TRUST_PQ_SIGNATURE_LEN],
+                })
+                .collect(),
+            recovery: None,
+            genesis_approval_policy: None,
+        }
+    }
+
+    #[test]
+    fn an_export_that_indenting_would_push_past_the_cap_is_written_compact() {
+        let file = file_with(3);
+        let pretty = to_json(&file).expect("pretty");
+        let compact = serde_json::to_vec(
+            &olympus_crypto::trust_wire::TrustTransitionFileWireV2::from_file(&file),
+        )
+        .expect("compact");
+        assert!(compact.len() < pretty.len());
+        let cap = |len: usize| u64::try_from(len).expect("small");
+        // Within the cap, the export is indented like every other file.
+        assert_eq!(
+            export_json_within(&file, cap(pretty.len())).expect("fits"),
+            pretty
+        );
+        // One byte over, it falls back to the compact form, which still fits.
+        assert_eq!(
+            export_json_within(&file, cap(pretty.len() - 1)).expect("compact"),
+            compact
+        );
+        assert_eq!(
+            export_json_within(&file, cap(compact.len())).expect("compact at the cap"),
+            compact
+        );
     }
 
     #[test]
