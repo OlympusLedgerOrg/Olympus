@@ -48,8 +48,20 @@ pub(crate) fn set_desktop_app_data_dir(path: PathBuf) {
     }
 }
 
-pub(crate) fn desktop_app_data_dir() -> Option<PathBuf> {
-    DESKTOP_APP_DATA_DIR.get().cloned()
+/// Where freshness pins kept outside the database live by default: desktop
+/// app-data, then `OLYMPUS_DATA_DIR`, then the headless default data dir.
+pub(crate) fn retained_pin_dir() -> PathBuf {
+    if let Some(keys) = desktop_keys_dir() {
+        return keys;
+    }
+    std::env::var_os("OLYMPUS_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .unwrap_or_default()
+                .join("olympus-data")
+        })
+        .join("keys")
 }
 
 fn desktop_keys_dir() -> Option<PathBuf> {

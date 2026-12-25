@@ -20,6 +20,7 @@ use olympus_crypto::snapshot_tree::Hash32;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::checkpoint_pin::{self, SigningPin};
 use super::checkpoint_pq::CheckpointPqWire;
 use crate::zk::snapshot::{parse_hash, record_leaf, SNAPSHOT_SUITE_BLAKE3};
 
@@ -395,6 +396,11 @@ pub async fn build_and_persist_pending(
     pq_key: Option<&std::sync::Arc<olympus_crypto::signature_envelope::SlhDsaSigningKey>>,
 ) -> Result<Vec<OwnCheckpointRow>, String> {
     let mut rows = Vec::new();
+    if let Some(key) = pq_key {
+        if let Err(e) = pin_existing_checkpoints(pool, key).await {
+            tracing::warn!("could not pin existing checkpoints: {e}");
+        }
+    }
     for shard in shards_awaiting_checkpoint(pool).await? {
         match build_and_persist_for_shard(pool, pq_key, &shard).await {
             Ok(Some(row)) => rows.push(row),
@@ -403,6 +409,54 @@ pub async fn build_and_persist_pending(
         }
     }
     Ok(rows)
+}
+
+fn signing_key_id(
+    key: &olympus_crypto::signature_envelope::SlhDsaSigningKey,
+) -> Result<Hash32, String> {
+    let public: [u8; 64] = key
+        .public_key_bytes()
+        .try_into()
+        .map_err(|_| "checkpoint key must be 64 bytes")?;
+    Ok(olympus_crypto::checkpoint_pq::checkpoint_pq_key_id(&public))
+}
+
+/// Pin the newest checkpoint of every shard this key signed before pins
+/// existed. Without it an idle shard would stay unpinned until it next grew.
+async fn pin_existing_checkpoints(
+    pool: &PgPool,
+    key: &olympus_crypto::signature_envelope::SlhDsaSigningKey,
+) -> Result<(), String> {
+    super::checkpoint_pq::register_local_key(key);
+    let key_id = signing_key_id(key)?;
+    for shard in checkpointed_shards(pool).await? {
+        if let Err(e) = pin_existing_checkpoint(pool, &key_id, &shard).await {
+            tracing::warn!(shard_id = %shard, "could not pin the existing checkpoint: {e}");
+        }
+    }
+    Ok(())
+}
+
+async fn pin_existing_checkpoint(
+    pool: &PgPool,
+    key_id: &Hash32,
+    shard: &str,
+) -> Result<(), String> {
+    let pins = checkpoint_pin::directory();
+    if checkpoint_pin::read(&pins, key_id, shard)?.is_some() {
+        return Ok(());
+    }
+    let newest = latest_verified_for_shard(pool, super::CHECKPOINT_SCOPE_SHARD, shard).await?;
+    let Some(row) = newest.filter(|r| r.pq_signature.key_id_hex == hex::encode(key_id)) else {
+        return Ok(());
+    };
+    let signed = row.checkpoint()?;
+    let pin = SigningPin {
+        size: signed.size,
+        snapshot_root: signed.snapshot_root,
+        smt_root: signed.blake3_smt_root,
+    };
+    checkpoint_pin::advance(&pins, key_id, shard, None, pin)
 }
 
 /// The shards [`build_and_persist_pending`] visits, in shard order: every
@@ -524,6 +578,7 @@ pub async fn build_and_persist_for_shard(
     // runtime worker (V8 audit, ledger cost).
     let shard_id = snap.shard_id.clone();
     let (stored_root, stored_path) = (snap.snapshot_root.clone(), snap.snapshot_path.clone());
+    let key_id = signing_key_id(pq_key)?;
     let FoldedTip {
         leaves,
         root,
@@ -531,7 +586,9 @@ pub async fn build_and_persist_for_shard(
         bits,
         prior_root,
     } = super::fold_lane::fold(move || {
-        fold_and_check_tip(
+        let pins = checkpoint_pin::directory();
+        let pin = checkpoint_pin::read(&pins, &key_id, &shard_id)?;
+        let tip = fold_and_check_tip(
             &shard_id,
             &rows,
             &stored_root,
@@ -539,7 +596,22 @@ pub async fn build_and_persist_for_shard(
             &parser_leaves,
             &smt_root,
             prior_candidates,
-        )
+        )?;
+        // The checkpoints compared above roll back with the database; the pin
+        // does not.
+        if let Some(pin) = &pin {
+            ensure_signing_pin_continuity(&shard_id, &tip.leaves, &parser_leaves, pin)?;
+        }
+        // Written before the signature exists, so a crash in between can leave
+        // a pin without a checkpoint but never a checkpoint without a pin. The
+        // records it names are already committed, so the next tick signs them.
+        let next = SigningPin {
+            size: tip.leaves.len() as u64,
+            snapshot_root: tip.root,
+            smt_root,
+        };
+        checkpoint_pin::advance(&pins, &key_id, &shard_id, pin, next)?;
+        Ok::<_, String>(tip)
     })
     .await??;
     let n = leaves.len();
@@ -1433,6 +1505,34 @@ fn check_prior_anchor(
             prior.blake3_smt_root,
             hex::encode(recomputed),
         ));
+    }
+    Ok(())
+}
+
+/// The same comparison against the pin kept outside the database: the first
+/// `pin.size` records must still fold to both roots this key already signed.
+fn ensure_signing_pin_continuity(
+    shard_id: &str,
+    snapshot_leaves: &[Hash32],
+    parser_leaves: &[ParserSmtLeaf],
+    pin: &SigningPin,
+) -> Result<(), String> {
+    let records = snapshot_leaves.len();
+    let covered = match usize::try_from(pin.size) {
+        Ok(covered) if covered <= records => covered,
+        _ => return Err(checkpoint_pin::rollback(shard_id, pin, records as u64)),
+    };
+    let snapshot_root = olympus_crypto::snapshot_tree::compute_root(&snapshot_leaves[..covered])
+        .map_err(|e| format!("rebuild pinned snapshot root: {e}"))?;
+    let covered_leaves: Vec<ParserSmtLeaf> = parser_leaves
+        .iter()
+        .filter(|leaf| leaf.snapshot_index < covered)
+        .cloned()
+        .collect();
+    if snapshot_root != pin.snapshot_root
+        || recompute_shard_subtree_root(shard_id, &covered_leaves) != pin.smt_root
+    {
+        return Err(checkpoint_pin::conflict(shard_id, pin));
     }
     Ok(())
 }

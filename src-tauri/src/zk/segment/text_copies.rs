@@ -15,9 +15,43 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
+use super::SegmentError;
+
 /// Text to look for, as [`tokens`] joined without separators, and the redacted
 /// segments it stands for.
 pub(super) type Needles = BTreeMap<String, BTreeSet<u32>>;
+
+/// Steps one check of a document may take: about one per character it reads, once for
+/// every font the character may be shown in. A document at the segment cap (65,536)
+/// whose words are whole lines of 90 letters needs 12 million.
+const MAX_WORK: usize = 1 << 24;
+
+/// The check needs more than [`MAX_WORK`] steps. The redaction is refused: a check that
+/// stopped halfway would not have found what is left.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct TooMuchWork;
+
+impl From<TooMuchWork> for SegmentError {
+    fn from(_: TooMuchWork) -> Self {
+        Self::TooMuchToCheck
+    }
+}
+
+/// The steps a check has left.
+pub(super) struct Work(usize);
+
+impl Default for Work {
+    fn default() -> Self {
+        Self(MAX_WORK)
+    }
+}
+
+impl Work {
+    pub(super) fn charge(&mut self, steps: usize) -> Result<(), TooMuchWork> {
+        self.0 = self.0.checked_sub(steps).ok_or(TooMuchWork)?;
+        Ok(())
+    }
+}
 
 /// Most neighbouring tokens of a copy that are joined to match one needle.
 const MAX_JOINED_TOKENS: usize = 64;
@@ -83,8 +117,18 @@ fn fold(c: char) -> String {
 /// Folded runs of letters and digits.
 pub(super) fn tokens(text: &str) -> Vec<String> {
     let mut out = Vec::new();
+    for_each_token(text, |token| out.push(token.to_owned()));
+    out
+}
+
+fn for_each_token(text: &str, mut visit: impl FnMut(&str)) {
     let mut token = String::new();
     for c in text.chars() {
+        // Most text: as below, without a string for every character.
+        if c.is_ascii_alphanumeric() {
+            token.push(c.to_ascii_lowercase());
+            continue;
+        }
         let folded = fold(c);
         if folded.is_empty() {
             continue; // marks its neighbour: does not end the token
@@ -92,27 +136,31 @@ pub(super) fn tokens(text: &str) -> Vec<String> {
         if c.is_alphanumeric() {
             token.push_str(&folded);
         } else if !token.is_empty() {
-            out.push(std::mem::take(&mut token));
+            visit(&token);
+            token.clear();
         }
     }
     if !token.is_empty() {
-        out.push(token);
+        visit(&token);
     }
-    out
 }
 
 /// The tokens of every place a copy can be, each with the place it came from (an
 /// object number or a line).
 #[derive(Default)]
 pub(super) struct CopyIndex {
-    tokens: Vec<String>,
-    places: Vec<u32>,
+    /// Every token, end to end: a document can have tens of millions of them.
+    text: String,
+    /// Where each token ends in `text`, and its place.
+    tokens: Vec<(usize, u32)>,
 }
 
 impl CopyIndex {
     pub(super) fn add(&mut self, place: u32, text: &str) {
-        self.tokens.extend(tokens(text));
-        self.places.resize(self.tokens.len(), place);
+        for_each_token(text, |token| {
+            self.text.push_str(token);
+            self.tokens.push((self.text.len(), place));
+        });
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -120,21 +168,27 @@ impl CopyIndex {
     }
 
     /// Redacted segment → the first place holding a copy of its text.
-    pub(super) fn find(&self, needles: &Needles) -> BTreeMap<u32, u32> {
+    pub(super) fn find(&self, needles: &Needles) -> Result<BTreeMap<u32, u32>, TooMuchWork> {
         let mut found = BTreeMap::new();
-        let mut joined = String::new();
-        for start in 0..self.tokens.len() {
-            joined.clear();
-            let place = self.places[start];
-            for at in start..self.tokens.len().min(start + MAX_JOINED_TOKENS) {
-                if self.places[at] != place {
+        let mut work = Work::default();
+        let mut from = 0usize;
+        for (start, &(first_end, place)) in self.tokens.iter().enumerate() {
+            let begin = std::mem::replace(&mut from, first_end);
+            for (joins, &(end, at)) in self.tokens[start..]
+                .iter()
+                .take(MAX_JOINED_TOKENS)
+                .enumerate()
+            {
+                if at != place {
                     break;
                 }
-                joined.push_str(&self.tokens[at]);
+                // Few tokens start a hidden word, so few are joined to the next.
+                work.charge(joins.min(1))?;
+                let joined = &self.text[begin..end];
                 // The first needle not before `joined` is the only one that can
                 // equal it, and starts with it if any needle does.
                 let next = needles
-                    .range::<str, _>((Bound::Included(joined.as_str()), Bound::Unbounded))
+                    .range::<str, _>((Bound::Included(joined), Bound::Unbounded))
                     .next();
                 match next {
                     Some((needle, segments)) if *needle == joined => {
@@ -142,12 +196,12 @@ impl CopyIndex {
                             found.entry(segment).or_insert(place);
                         }
                     }
-                    Some((needle, _)) if needle.starts_with(&joined) => {}
+                    Some((needle, _)) if needle.starts_with(joined) => {}
                     _ => break,
                 }
             }
         }
-        found
+        Ok(found)
     }
 }
 
@@ -170,6 +224,7 @@ mod tests {
         let find = |text: &str| {
             index
                 .find(&Needles::from([(text.to_owned(), BTreeSet::from([9]))]))
+                .unwrap()
                 .get(&9)
                 .copied()
         };
@@ -188,6 +243,19 @@ mod tests {
             ("jane".to_owned(), BTreeSet::from([0])),
             ("janesmith".to_owned(), BTreeSet::from([1])),
         ]);
-        assert_eq!(index.find(&needles), BTreeMap::from([(0, 1), (1, 1)]));
+        assert_eq!(index.find(&needles), Ok(BTreeMap::from([(0, 1), (1, 1)])));
+    }
+
+    #[test]
+    fn joining_tokens_is_bounded() {
+        // Every token starts the needle, and 64 of them make it.
+        let needles = Needles::from([("a".repeat(MAX_JOINED_TOKENS), BTreeSet::from([0]))]);
+        let find = |tokens: usize| {
+            let mut index = CopyIndex::default();
+            index.add(7, &"a ".repeat(tokens));
+            index.find(&needles)
+        };
+        assert_eq!(find(1000), Ok(BTreeMap::from([(0, 7)])));
+        assert_eq!(find(MAX_WORK / 32), Err(TooMuchWork));
     }
 }

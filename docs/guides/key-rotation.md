@@ -282,3 +282,9 @@ older than the retained pin, leave the pin in place and restore a database
 that contains the pinned history. For a head whose signer was withdrawn, use
 the [ADR-0052 recovery procedure](../adr/ADR-0052-revocation-epochs.md#recover-a-committed-head-after-signer-withdrawal)
 only with independently retained evidence.
+
+Preserve the newest `checkpoint-*.pin` files the same way (see
+`OLYMPUS_CHECKPOINT_PIN_DIR` and [backup-restore.md](backup-restore.md)). They
+record what each checkpoint key last signed for each shard, so a restored
+database cannot sign a second history under that key. Pins are per key: a
+successor key starts without any, so rotating needs no change to them.

@@ -136,6 +136,76 @@ fn transform_rect(rect: [f32; 4], m: Matrix, page: u32) -> Option<Placement> {
 
 // ── dictionary navigation ─────────────────────────────────────────────────────
 
+/// The `/Font` dictionaries of pages and of objects with their own `/Resources`.
+///
+/// Pages mostly share theirs, by reference or through the page tree, so each shared
+/// object is read once: reading it for every page took 40 s on a crafted 1 MB PDF.
+#[cfg(feature = "textrun-segmenter")]
+#[derive(Default)]
+pub(crate) struct FontDicts<'a> {
+    /// By the object number of the `/Resources`.
+    of_resources: HashMap<u32, Option<&'a [u8]>>,
+    /// By page or page-tree node.
+    of_node: HashMap<u32, Option<&'a [u8]>>,
+}
+
+#[cfg(feature = "textrun-segmenter")]
+impl<'a> FontDicts<'a> {
+    /// The `/Font` dictionary in `dict`'s own `/Resources`: `None` when it has no
+    /// resources, `Some(None)` when they name no fonts. `dicts` holds the dictionary of
+    /// every object.
+    pub(crate) fn own(
+        &mut self,
+        dict: &'a [u8],
+        dicts: &BTreeMap<u32, &'a [u8]>,
+    ) -> Option<Option<&'a [u8]>> {
+        let fonts_in = |resources| match refs_after(resources, b"/Font").first() {
+            Some(id) => dicts.get(id).copied(),
+            None => dict_value(resources, b"/Font", dicts),
+        };
+        let Some(&id) = refs_after(dict, b"/Resources").first() else {
+            return dict_value(dict, b"/Resources", dicts).map(fonts_in);
+        };
+        let resources = *dicts.get(&id)?;
+        let fonts = self.of_resources.entry(id);
+        Some(*fonts.or_insert_with(|| fonts_in(resources)))
+    }
+
+    /// The `/Font` dictionary a page uses. The nearest `/Resources` up the `/Parent`
+    /// chain wins, because resource dictionaries do not merge: a page that declares its
+    /// own without `/Font` has no fonts, exactly as a viewer reads it.
+    pub(crate) fn of_page(
+        &mut self,
+        page: u32,
+        dicts: &BTreeMap<u32, &'a [u8]>,
+    ) -> Option<&'a [u8]> {
+        let mut path = Vec::new();
+        let mut id = page;
+        let fonts = loop {
+            if let Some(&known) = self.of_node.get(&id) {
+                break known;
+            }
+            // A cyclic chain ends here too.
+            if path.len() == MAX_PARENT_DEPTH {
+                break None;
+            }
+            path.push(id);
+            let Some(&dict) = dicts.get(&id) else {
+                break None;
+            };
+            if let Some(fonts) = self.own(dict, dicts) {
+                break fonts;
+            }
+            match refs_after(dict, b"/Parent").first() {
+                Some(&parent) => id = parent,
+                None => break None,
+            }
+        };
+        self.of_node.extend(path.into_iter().map(|id| (id, fonts)));
+        fonts
+    }
+}
+
 /// The `<< … >>` region that is `key`'s value inside `region`, following one
 /// indirect reference (`/Resources 9 0 R`) through `regions` if needed.
 ///

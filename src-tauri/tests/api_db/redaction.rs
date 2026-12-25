@@ -837,6 +837,35 @@ async fn page_words_ids_are_the_ids_describe_reports_for_the_same_bytes() {
     }
 }
 
+/// Hiding a word whose width the PDF still shows goes through, with a warning.
+#[cfg(feature = "textrun-segmenter")]
+#[tokio::test]
+async fn redacting_a_word_that_can_be_measured_warns() {
+    let h = common::boot().await;
+    // One "word" that closes its string and places the next two by themselves.
+    let line = String::from("Paid) Tj 27 0 Td (Smith) Tj 34 0 Td (today");
+    let pdf = word_pdf(&[line], 1, 12.0, 10.0, 15.0, "0 0 300 100");
+    let (_, original_base64) = ingest_word_document(h, pdf, "measurable-word.pdf").await;
+
+    let issued = common::post_json_with_key(
+        &h.client,
+        &common::url(h, "/redaction/redact"),
+        &h.api_key,
+        &json!({
+            "original_base64": original_base64,
+            "redacted_obj_ids": [1],
+            "recipient_id": "1",
+        }),
+    )
+    .await;
+    assert_eq!(issued.status(), 200);
+    let issued: Value = issued.json().await.unwrap();
+    let warnings = issued["warnings"].as_array().expect("warnings[]");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0]["code"], "wordWidth");
+    assert_eq!(warnings[0]["objectIds"], json!(["1"]));
+}
+
 /// P2-4's automated half: the id a box returns is the id the producer hides,
 /// and the artifact loses that word alone.
 ///
@@ -904,6 +933,8 @@ async fn redacting_a_page_word_hides_only_that_word() {
     assert_eq!(bundle.version, 5);
     assert_eq!(bundle.format, "pdf-textrun");
     assert_eq!(issued["proofEmbedded"], false);
+    // The four words are placed in one go, so nothing measures the hidden one.
+    assert_eq!(issued["warnings"], json!([]));
 
     // On request the same artifact comes back carrying the bundle it returned.
     let embedded = common::post_json_with_key(

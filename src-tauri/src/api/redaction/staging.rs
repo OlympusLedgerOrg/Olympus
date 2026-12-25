@@ -43,6 +43,8 @@ pub enum RedactionWarningCode {
     SharedXObject,
     AmbiguousTextSpan,
     AnnotationAppearanceStream,
+    /// The text after a hidden word is placed separately and shows how wide it was.
+    WordWidth,
 }
 
 impl RedactionWarningCode {
@@ -52,6 +54,7 @@ impl RedactionWarningCode {
             Self::SharedXObject => "shared_xobject",
             Self::AmbiguousTextSpan => "ambiguous_text_span",
             Self::AnnotationAppearanceStream => "annotation_appearance_stream",
+            Self::WordWidth => "word_width",
         }
     }
 }
@@ -62,6 +65,7 @@ pub struct RedactionWarning {
     pub code: RedactionWarningCode,
     pub severity: RedactionWarningSeverity,
     pub message: String,
+    /// The objects it is about, or the hidden word segments for `WordWidth`.
     pub object_ids: Vec<String>,
 }
 
