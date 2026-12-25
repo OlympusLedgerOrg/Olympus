@@ -6,8 +6,9 @@
 //!
 //! A word holds its letters and the kerning inside it. A gap is measured from the end
 //! of one word to the start of the next, so a word can change width without another
-//! number changing. Everything that is not text is kept byte for byte and in order,
-//! and it ends the line: moving it past text could cover or uncover something.
+//! number changing. Every operator that is not text is kept as it was, in order.
+//! Color and graphics state changes stand between the words of a line. Any other one ends
+//! the line: moving it past text could cover or uncover something.
 //!
 //! **A word ends with the space after it**, and no glyph is left out: a glyph that reads
 //! as a space may still show something. A space that starts a line or a new style starts
