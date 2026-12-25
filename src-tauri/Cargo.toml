@@ -70,6 +70,10 @@ zkvm-prover = [ "risc0-zkvm/client", "risc0-zkvm/prove" ]
 # are untested. A document whose text does not tokenize simply yields no words
 # and falls back to the object scheme.
 textrun-segmenter = [  ]
+# PDF word redaction that hides the word's width (`docs/rfcs/0000-pdf-text-flow.md`),
+# a draft. Default-off: it reads a page's lines and writes them back, and nothing uses
+# it yet.
+textflow-segmenter = [ "textrun-segmenter" ]
 # RFC-0002 XML word-run redaction (`zk::segment::xml_word`). **Default-on since
 # RFC-0002 step 2 completed.** It was gated while the format was producer-only:
 # both offline verifiers refused the tag BY NAME because their span-derivation
