@@ -24,6 +24,7 @@ use crate::zk::pdf_placement::FontDicts;
 use crate::zk::pdf_syntax::{
     balanced_dict, dict_region, find, is_delim, name_after, refs_after, skip_ws, value_after,
 };
+use crate::zk::pdf_word_boxes::referenced;
 use crate::zk::segment::text_copies::{TooMuchWork, Work};
 
 /// One character read from a show string: the text (`None` when the code has no
@@ -279,12 +280,15 @@ enum Codes {
 
 /// How one font turns the bytes of a show string into text.
 #[derive(Debug)]
-struct Font {
+pub(super) struct Font {
     codes: Codes,
     to_unicode: Option<Rc<CMap>>,
     /// Simple fonts: codes an `/Encoding /Differences` list renames to a glyph
     /// whose name says its letter.
     differences: HashMap<u8, char>,
+    /// Simple fonts: code 32 is a space although nothing maps it.
+    #[cfg_attr(not(feature = "textflow-segmenter"), allow(dead_code))]
+    standard_space: bool,
     /// Identifies a font that holds only the letters the document uses; `None` for
     /// any other font.
     subset: Option<usize>,
@@ -345,6 +349,23 @@ impl Font {
             i += n;
         }
         Ok(())
+    }
+
+    /// Whether the font says that `code` is white space, which shows nothing. Stricter
+    /// than [`Self::text`]: in a font with its own encoding, code 32 may be any glyph.
+    #[cfg(feature = "textflow-segmenter")]
+    pub(super) fn is_space(&self, code: &[u8]) -> bool {
+        let unmapped = matches!(self.codes, Codes::Single)
+            && !self.differences.contains_key(&code[0])
+            && self
+                .to_unicode
+                .as_ref()
+                .is_none_or(|map| code_value(code).and_then(|code| map.text(code)).is_none());
+        if unmapped {
+            return code == b" " && self.standard_space;
+        }
+        self.text(code)
+            .is_some_and(|text| text.chars().all(char::is_whitespace))
     }
 
     fn text(&self, code: &[u8]) -> Option<String> {
@@ -506,7 +527,7 @@ fn leading_ref(b: &[u8]) -> Option<u32> {
 }
 
 /// Every `N G R` in an array's text.
-fn refs_in(array: &[u8]) -> Vec<u32> {
+pub(super) fn refs_in(array: &[u8]) -> Vec<u32> {
     let words: Vec<&[u8]> = array
         .split(|&c| is_delim(c))
         .filter(|p| !p.is_empty())
@@ -524,7 +545,7 @@ type Fonts = Rc<[Rc<Font>]>;
 /// Code space ranges compared, or dictionary bytes scanned, in about the time one step
 /// of [`Work`] takes.
 const RANGES_PER_STEP: usize = 8;
-const BYTES_PER_STEP: usize = 8;
+pub(super) const BYTES_PER_STEP: usize = 8;
 
 /// The document's fonts, found by resource name from each content object.
 ///
@@ -532,7 +553,7 @@ const BYTES_PER_STEP: usize = 8;
 /// dictionary from thousands of places.
 pub(super) struct FontTable<'a> {
     bodies: &'a BTreeMap<u32, (u16, Vec<u8>)>,
-    dicts: BTreeMap<u32, &'a [u8]>,
+    pub(super) dicts: BTreeMap<u32, &'a [u8]>,
     /// Content object, or an array object that lists several → the `/Font`
     /// dictionaries its font names can mean. Text shared by several pages has one per
     /// page.
@@ -645,6 +666,7 @@ impl<'a> FontTable<'a> {
                 codes: Codes::FromToUnicode,
                 to_unicode: Some(map),
                 differences: HashMap::new(),
+                standard_space: false,
                 subset: None,
             };
             let read = font.read(bytes, &mut self.work)?;
@@ -719,8 +741,22 @@ impl<'a> FontTable<'a> {
         Ok(fonts)
     }
 
+    /// The dictionary of the font `name` means in one `/Font` dictionary.
+    pub(super) fn font_dict(
+        &mut self,
+        scope: &'a [u8],
+        name: &[u8],
+    ) -> Result<Option<&'a [u8]>, TooMuchWork> {
+        self.work.charge(scope.len() / BYTES_PER_STEP)?;
+        let after = value_after(scope, &[b"/", name].concat());
+        Ok(after.and_then(|after| match leading_ref(after) {
+            Some(id) => self.dicts.get(&id).copied(),
+            None => balanced_dict(after, skip_ws(after, 0)),
+        }))
+    }
+
     /// The font `name` means in one `/Font` dictionary.
-    fn entry(
+    pub(super) fn entry(
         &mut self,
         scope: &'a [u8],
         name: &[u8],
@@ -730,13 +766,7 @@ impl<'a> FontTable<'a> {
         if let Some(font) = self.entries.get(&key) {
             return Ok(font.clone());
         }
-        self.work.charge(scope.len() / BYTES_PER_STEP)?;
-        let after = value_after(scope, &[b"/", name].concat());
-        let dict = after.and_then(|after| match leading_ref(after) {
-            Some(id) => self.dicts.get(&id).copied(),
-            None => balanced_dict(after, skip_ws(after, 0)),
-        });
-        let font = match dict {
+        let font = match self.font_dict(scope, name)? {
             None => None,
             Some(dict) => Some(match self.fonts.get(&dict.as_ptr()) {
                 Some(font) => Rc::clone(font),
@@ -775,10 +805,19 @@ impl<'a> FontTable<'a> {
             });
             self.work
                 .charge(table.map_or(0, |table| table.len() / BYTES_PER_STEP))?;
+            // A `/Differences` list says itself which code is the space.
+            let standard_space = table.is_none()
+                && (encoding.is_some()
+                    || find(
+                        referenced(dict, &self.dicts, b"/FontDescriptor"),
+                        b"/FontFile",
+                    )
+                    .is_none());
             return Ok(Font {
                 codes: Codes::Single,
                 to_unicode,
                 differences: table.map(differences).unwrap_or_default(),
+                standard_space,
                 subset,
             });
         }
@@ -801,6 +840,7 @@ impl<'a> FontTable<'a> {
             codes,
             to_unicode,
             differences: HashMap::new(),
+            standard_space: false,
             subset,
         })
     }
@@ -864,6 +904,7 @@ mod tests {
             codes,
             to_unicode: CMap::parse(cmap).map(Rc::new),
             differences: HashMap::new(),
+            standard_space: false,
             subset: None,
         }
     }
@@ -908,6 +949,7 @@ mod tests {
             codes,
             to_unicode: None,
             differences: HashMap::new(),
+            standard_space: false,
             subset: None,
         };
         assert_eq!(read(&font(Codes::Utf16), &[0, 0x4a, 0, 0xe9]), text("Jé"));
@@ -924,6 +966,7 @@ mod tests {
             differences: differences(
                 b"<< /Differences [1 /J /a.sc 5 /eacute /uni0042 /seven /g12] >>",
             ),
+            standard_space: false,
             subset: None,
         };
         assert_eq!(read(&font, &[1, 2, 5, 6, 7]), text("JaeB7"));

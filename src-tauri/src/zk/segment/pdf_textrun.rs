@@ -101,6 +101,9 @@ mod letters;
 #[cfg(test)]
 #[path = "pdf_textrun_limits.rs"]
 mod limits;
+#[cfg(feature = "textflow-segmenter")]
+#[path = "pdf_textflow_lines.rs"]
+pub mod textflow_lines;
 #[path = "pdf_textrun_width.rs"]
 mod width;
 pub(crate) use width::measurable_words;

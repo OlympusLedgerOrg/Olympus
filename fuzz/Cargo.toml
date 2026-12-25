@@ -21,8 +21,15 @@ doctest = false
 [features]
 # Mirror `olympus-desktop`'s default features of the same names, so the
 # mounted parser files compile the code a shipped build runs.
-default = [ "textrun-segmenter", "xml-segmenter", "ooxml-word-segmenter" ]
+# `textflow-segmenter` is off in the desktop crate and on here, to be fuzzed.
+default = [
+  "textrun-segmenter",
+  "textflow-segmenter",
+  "xml-segmenter",
+  "ooxml-word-segmenter",
+]
 textrun-segmenter = [  ]
+textflow-segmenter = [ "textrun-segmenter" ]
 xml-segmenter = [  ]
 ooxml-word-segmenter = [ "xml-segmenter" ]
 
