@@ -19,11 +19,8 @@ CREATE TEMP TRIGGER smt_lazy_depth_96_guard_refuse
 BEFORE INSERT ON smt_lazy_depth_96_guard
 WHEN NEW.stored_rows > 0
 BEGIN
-    SELECT RAISE(ABORT,
-        'migration 0002: this SQLite file holds a sparse Merkle tree stored under '
-        || 'the retired 72-bit canopy depth, which the 96-bit layout cannot read; '
-        || 'pre-v1 SMT data is not migrated, so start from a new file (ADR-0022 '
-        || 'Amendment 1)');
+    -- One string literal: an expression here needs SQLite 3.47 or later.
+    SELECT RAISE(ABORT, 'migration 0002: this SQLite file holds a sparse Merkle tree stored under the retired 72-bit canopy depth, which the 96-bit layout cannot read; pre-v1 SMT data is not migrated, so start from a new file (ADR-0022 Amendment 1)');
 END;
 
 INSERT INTO smt_lazy_depth_96_guard (stored_rows)
