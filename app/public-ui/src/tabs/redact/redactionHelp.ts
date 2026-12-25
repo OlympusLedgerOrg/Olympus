@@ -22,14 +22,16 @@ export function redactionHelp(format: RedactionFormat | null | undefined): strin
   switch (format) {
     case "pdf-object":
       return (
-        "Selected indirect objects are zero-filled in place (length + offsets preserved) so " +
-        "the non-redacted objects stay byte-identical and the artifact still binds."
+        "Each selected object becomes an empty null object and the PDF is rebuilt with a " +
+        "fresh cross-reference table, so the copy does not show how big a hidden object was. " +
+        "Kept objects are copied byte for byte and still match their committed leaves; the " +
+        "file length and offsets change."
       );
     case "pdf-xref-stream":
       return (
         "This PDF uses a compressed cross-reference table, so the redacted copy is rebuilt " +
-        "with a plain one. Its bytes differ from the original, but every kept object still " +
-        "matches its committed leaf."
+        "with a plain one and each selected object is blanked. Its bytes differ from the " +
+        "original, but every kept object still matches its committed leaf."
       );
     case "pdf-textrun":
       return (
@@ -38,8 +40,9 @@ export function redactionHelp(format: RedactionFormat | null | undefined): strin
       );
     case "text-line":
       return (
-        "Selected line blocks are zero-filled in place, so the length and every other line " +
-        "stay byte-identical."
+        "Each selected line block is replaced by the fixed line [REDACTED], so the copy does " +
+        "not show how long it was. Kept lines stay byte-identical but move, so the file " +
+        "length and the offsets after a hidden block change."
       );
     case "xml-word":
       return (
