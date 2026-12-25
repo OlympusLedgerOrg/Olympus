@@ -344,6 +344,10 @@ Active list goes stale, the node trusts no key. This can happen in two ways:
    olympus-trust stage --file next-ab.json --data-dir "$DATA_DIR"
    ```
 
+   `verify` applies production rules unless it is given `--allow-local-only`; `--development-rules`
+   does not change it. On a development node whose list uses a `local_only` policy, add
+   `--allow-local-only` to `verify`.
+
 5. Accept it at a terminal. The command shows the current list, the new sequence number and what
    changes for each role, then asks for the snapshot digest. Type the one from step 3.
 
@@ -357,7 +361,18 @@ Active list goes stale, the node trusts no key. This can happen in two ways:
 
 6. The node activates the snapshot itself once `activation_at` has passed: within a minute while
    running, otherwise at its next start. There is no command to activate one early. Confirm that
-   `status` shows it as `active`, then run `reconstruct` again and keep the files off the host.
+   `status` shows it as `active`, then export again to a new directory, because `reconstruct` refuses
+   one that exists, and keep the files off the host:
+
+   ```bash
+   olympus-trust reconstruct --data-dir "$DATA_DIR" --out-dir ./accepted-<new sequence>
+   ```
+
+   `status` reads the node's database. A running node serves the new list once its log shows
+   `trust: Active snapshot advanced` to the new sequence. If it logs `activation scheduler pass
+   failed` instead, it keeps serving the list it last verified, and a key the rotation removed stays
+   trusted there until a later pass succeeds. That message also says that a production node restarted
+   on such a chain refuses to start.
 
 ### Key windows in a renewal
 
