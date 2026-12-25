@@ -196,6 +196,19 @@ impl AnchoringConfig {
         let rfc3161_url = std::env::var("OLYMPUS_ANCHOR_RFC3161_URL")
             .ok()
             .and_then(|u| validate_anchor_url("OLYMPUS_ANCHOR_RFC3161_URL", u));
+        // The pinned roots are the only RFC 3161 trust on every platform, so a
+        // TSA URL without them refuses every receipt (audit A5-P2-1). Say so
+        // at boot rather than at the first anchor tick.
+        if rfc3161_url.is_some()
+            && std::env::var_os("OLYMPUS_ANCHOR_RFC3161_TRUST_ROOTS")
+                .is_none_or(|roots| roots.is_empty())
+        {
+            tracing::warn!(
+                "OLYMPUS_ANCHOR_RFC3161_URL is set but OLYMPUS_ANCHOR_RFC3161_TRUST_ROOTS is not: \
+                 no system root store is trusted for timestamps, so every RFC 3161 receipt will \
+                 be refused until the TSA's root is configured"
+            );
+        }
         // PQ-only cutover: Rekor submission is off. No dedicated Rekor
         // signing-key config exists, and the retired anchor key / ingest
         // key are never borrowed as its signer (see `rekor` module docs).
