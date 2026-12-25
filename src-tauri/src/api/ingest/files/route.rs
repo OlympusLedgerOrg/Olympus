@@ -649,7 +649,7 @@ async fn ingest_file_with_slots(
 
     // Check 2: probe the parser-bound SMT for a committed leaf at this identity.
     let probe = crate::smt::PersistentSmt::open_deferred(crate::smt::PgBackend::new(pool.clone()));
-    let smt_leaf = probe.get(&identity_key).await.map_err(|e| {
+    let smt_leaf = probe.get_leaf(&identity_key).await.map_err(|e| {
         tracing::error!("ingest_file identity pre-check SMT probe failed: {e}");
         err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -657,7 +657,18 @@ async fn ingest_file_with_slots(
         )
     })?;
     if let Some(existing) = smt_leaf {
-        if existing != new_vh {
+        // The key names the shard only by its 64-bit prefix. A leaf committed
+        // by another shard sharing that prefix holds this key, and accepting
+        // the upload would mark this shard's row committed against it, which
+        // defers both shards' checkpoints (deep audit A5-P3-2).
+        if existing.shard_id != shard_id {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "Another shard already holds this record key: the two shard ids \
+                 share an SMT shard prefix. Register a different shard_id.",
+            ));
+        }
+        if existing.value_hash != new_vh {
             return Err(err(
                 StatusCode::CONFLICT,
                 "Record identity already committed with different content; the \

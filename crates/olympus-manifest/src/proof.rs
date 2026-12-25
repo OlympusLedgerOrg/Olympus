@@ -131,7 +131,8 @@ pub enum Verdict {
     Valid,
     /// The proof's claimed root does not match the expected (anchored) root.
     RootMismatch,
-    /// The `(shard_id, record_id, version)` does not match the proof's key.
+    /// The `(shard_id, record_id, version)` does not match the proof's key,
+    /// or (inclusion) the bundle's `shard_id` is not the leaf's `shard_id`.
     KeyMismatch,
     /// For inclusion: the stated content hash disagrees with the committed leaf.
     ContentMismatch,
@@ -173,7 +174,12 @@ pub fn verify(bundle: &RecordProofBundle, expected_root: &[u8; 32]) -> Result<Ve
 
     match (bundle.kind, &bundle.smt_proof) {
         (ProofKind::Inclusion, Proof::Existence(p)) => {
-            if p.key != expected_key {
+            // The key carries only a 64-bit projection of the shard, so two
+            // shard ids can share a prefix (about 2^32 work). The leaf binds
+            // the full shard id: require it to be the one this bundle names,
+            // or a proof for a record in shard B verifies relabelled as shard
+            // A (deep audit M6-P2-1).
+            if p.shard_id != bundle.shard_id || p.key != expected_key {
                 return Ok(Verdict::KeyMismatch);
             }
             // The stated content hash must equal the committed leaf value.
@@ -205,9 +211,11 @@ pub fn verify(bundle: &RecordProofBundle, expected_root: &[u8; 32]) -> Result<Ve
 /// bundle and manifest schemas, dataset, version, and — for inclusion, where
 /// the SMT proof carries the leaf-bound provenance triple — the manifest
 /// metadata `parser_id` / `canonical_parser_version` / `model_hash` against
-/// that triple. Any mismatch is [`Verdict::LabelMismatch`], never a warning
+/// that triple — and, for inclusion, that the bundle's shard is one the
+/// manifest lists. Any mismatch is [`Verdict::LabelMismatch`], never a warning
 /// followed by `Valid`. (Exclusion proofs carry no provenance triple; their
-/// labels are still bound to the manifest.)
+/// labels are still bound to the manifest, and they may name a shard the
+/// manifest does not list, since a record is truly absent from it.)
 ///
 /// This is a structural check against a caller-supplied document: the
 /// manifest is **not authenticated** here, so [`Verdict::Valid`] from this
@@ -226,6 +234,16 @@ pub fn verify_against_manifest(
         return Ok(Verdict::LabelMismatch);
     }
     if let (ProofKind::Inclusion, Proof::Existence(p)) = (bundle.kind, &bundle.smt_proof) {
+        // An included record's shard must be one the manifest lists. An
+        // exclusion may name any shard: a record is truly absent from a shard
+        // the dataset does not have.
+        if !manifest
+            .shards
+            .iter()
+            .any(|s| s.shard_id == bundle.shard_id)
+        {
+            return Ok(Verdict::LabelMismatch);
+        }
         let m = &manifest.metadata;
         if p.parser_id != m.parser_id
             || p.canonical_parser_version != m.canonical_parser_version
@@ -380,5 +398,114 @@ mod tests {
             verify_against_manifest(&bundle, &manifest).unwrap(),
             Verdict::LabelMismatch
         );
+    }
+
+    /// Two shard ids whose 64-bit SMT prefixes are equal (found by the deep
+    /// audit in 59 s on 4 cores). Their tree keys for the same record coincide.
+    const COLLIDING_A: &str = "s-d3b6a4065e6fe7fd";
+    const COLLIDING_B: &str = "s-3f84e6b3a20a5379";
+
+    fn sealed_in(shard_id: &str) -> SealedManifest {
+        let index = RecordIndex {
+            shards: vec![ShardRecords {
+                shard_id: shard_id.to_string(),
+                records: vec![RecordEntry {
+                    record_id: "r-1".to_string(),
+                    content_hash: "33".repeat(32),
+                    version: 1,
+                    byte_size: None,
+                }],
+            }],
+        };
+        seal("ds", 1, 0, DatasetMetadata::default(), &index).unwrap()
+    }
+
+    #[test]
+    fn colliding_pair_really_shares_a_prefix() {
+        assert_eq!(
+            olympus_crypto::smt::shard_prefix(COLLIDING_A),
+            olympus_crypto::smt::shard_prefix(COLLIDING_B)
+        );
+        assert_eq!(
+            record_tree_key(COLLIDING_A, "r-1", 1),
+            record_tree_key(COLLIDING_B, "r-1", 1)
+        );
+    }
+
+    #[test]
+    fn inclusion_relabelled_to_a_colliding_shard_is_rejected() {
+        // Deep audit M6-P2-1: the derived key matches because the prefixes
+        // collide, so only the in-leaf shard id can tell the shards apart.
+        let s = sealed_in(COLLIDING_B);
+        let root = s.manifest_root();
+        let bundle = s.prove_inclusion(COLLIDING_B, "r-1", 1).unwrap();
+        assert_eq!(verify(&bundle, &root).unwrap(), Verdict::Valid);
+
+        let mut relabelled = bundle.clone();
+        relabelled.shard_id = COLLIDING_A.to_string();
+        assert_eq!(verify(&relabelled, &root).unwrap(), Verdict::KeyMismatch);
+
+        // The manifest does not list shard A, so the label check refuses first.
+        assert_eq!(
+            verify_against_manifest(&relabelled, &s.manifest).unwrap(),
+            Verdict::LabelMismatch
+        );
+        // A manifest edited to list A (the root is unchanged) still fails on
+        // the in-leaf shard id.
+        let mut manifest = s.manifest.clone();
+        manifest.shards[0].shard_id = COLLIDING_A.to_string();
+        assert_eq!(
+            verify_against_manifest(&relabelled, &manifest).unwrap(),
+            Verdict::KeyMismatch
+        );
+    }
+
+    #[test]
+    fn inclusion_for_a_shard_the_manifest_does_not_list_is_rejected() {
+        let s = sealed();
+        let bundle = s.prove_inclusion("alpha", "a-1", 1).unwrap();
+        let mut manifest = s.manifest.clone();
+        manifest.shards[0].shard_id = "beta".to_string();
+        assert_eq!(
+            verify_against_manifest(&bundle, &manifest).unwrap(),
+            Verdict::LabelMismatch
+        );
+    }
+
+    #[test]
+    fn exclusion_for_an_unlisted_shard_still_verifies() {
+        // A record is truly absent from a shard the dataset does not have.
+        let s = sealed();
+        let bundle = s.prove_exclusion("gamma", "g-1", 1).unwrap();
+        assert_eq!(
+            verify_against_manifest(&bundle, &s.manifest).unwrap(),
+            Verdict::Valid
+        );
+    }
+
+    #[test]
+    fn seal_refuses_shards_sharing_a_prefix() {
+        let index = RecordIndex {
+            shards: [COLLIDING_A, COLLIDING_B]
+                .into_iter()
+                .map(|shard_id| ShardRecords {
+                    shard_id: shard_id.to_string(),
+                    records: vec![RecordEntry {
+                        record_id: "r-1".to_string(),
+                        content_hash: "33".repeat(32),
+                        version: 1,
+                        byte_size: None,
+                    }],
+                })
+                .collect(),
+        };
+        let err = seal("ds", 1, 0, DatasetMetadata::default(), &index).unwrap_err();
+        match err {
+            ManifestError::ShardPrefixCollision { first, second } => {
+                assert_eq!(first, COLLIDING_A);
+                assert_eq!(second, COLLIDING_B);
+            }
+            other => panic!("expected ShardPrefixCollision, got {other:?}"),
+        }
     }
 }

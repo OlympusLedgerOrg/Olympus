@@ -485,6 +485,37 @@ fn main() {
         ..high("index 2^31: level-5 padding replaced by occupied slots")
     });
 
+    // Empty-slot value at an occupied position (deep audit C1-P3-2). Five
+    // slots whose last holds empty[0]: the root equals the size-4 root, so
+    // without the rule one root verifies at two sizes.
+    let mut padded5 = ls[..4].to_vec();
+    padded5.push(empty[0]);
+    let (padded_root, padded_sibs, padded_bits) = compute_path(&padded5, 4).unwrap();
+    assert_eq!(padded_root, compute_root(&ls[..4]).unwrap());
+    inclusion.push(Case {
+        note: "empty leaf at index 4 of 5 (the root is the size-4 root)",
+        leaf: empty[0],
+        siblings: padded_sibs.clone(),
+        bits: padded_bits.clone(),
+        index: 4,
+        size: 5,
+        root: padded_root,
+        prior_root: None,
+        expect_error: Some("empty_leaf"),
+    });
+    let (_, crossing_sibs, crossing_bits) = compute_path(&padded5, 3).unwrap();
+    inclusion.push(Case {
+        note: "index 3 of 5 whose height-2 sibling covers an empty slot 4",
+        leaf: ls[3],
+        siblings: crossing_sibs,
+        bits: crossing_bits,
+        index: 3,
+        size: 5,
+        root: padded_root,
+        prior_root: None,
+        expect_error: Some("empty_occupied_node"),
+    });
+
     // Append cases: 4 -> 5.
     let prior4 = compute_root(&ls[..4]).unwrap();
     let (root5b, asibs, abits) = compute_path(&ls, 4).unwrap();
@@ -502,7 +533,7 @@ fn main() {
     let (_, sibs3, bits3) = compute_path(&ls, 3).unwrap();
     let first = leaves(1);
     let (root1, sibs0, bits0) = compute_path(&first, 0).unwrap();
-    let append = [
+    let mut append = vec![
         abase("valid: append index 4, size 4 -> 5"),
         Case {
             leaf: first[0],
@@ -572,6 +603,32 @@ fn main() {
             expect_error: Some("non_canonical_padding"),
         },
     ];
+
+    append.push(Case {
+        note: "append of the empty leaf: 4 -> 5 with an unchanged root",
+        leaf: empty[0],
+        siblings: padded_sibs.clone(),
+        bits: padded_bits.clone(),
+        index: 4,
+        size: 5,
+        root: padded_root,
+        prior_root: Some(padded_root),
+        expect_error: Some("empty_leaf"),
+    });
+    let empty_first = vec![empty[0], ls[1]];
+    let (empty_first_root, empty_first_sibs, empty_first_bits) =
+        compute_path(&empty_first, 1).unwrap();
+    append.push(Case {
+        note: "append 1 -> 2 over an empty slot-0 leaf",
+        leaf: ls[1],
+        siblings: empty_first_sibs,
+        bits: empty_first_bits,
+        index: 1,
+        size: 2,
+        root: empty_first_root,
+        prior_root: Some(empty[SNAPSHOT_DEPTH]),
+        expect_error: Some("empty_occupied_node"),
+    });
 
     // Consistency-proof cases (Phase 2 core): frontier+suffix covers with
     // the OLY:SNAP:CONSISTENCY:V1 envelope digest.
@@ -668,6 +725,26 @@ fn main() {
         c.root = [0u8; 32];
         c.digest = consistency_digest("files", 0, &c.prior_root, 0, &c.root, &c.nodes);
         consistency.push(c);
+        // Extension by empty leaves (deep audit C1-P3-2): the root does not
+        // change, and the suffix node is the empty subtree at its height.
+        let mut padded8 = ls8[..7].to_vec();
+        padded8.push(empty[0]);
+        consistency.push(consistency_case(
+            "single append of the empty leaf 7 -> 8, unchanged root",
+            &padded8,
+            7,
+            8,
+            Some("empty_occupied_node"),
+        ));
+        let mut padded8 = ls8[..6].to_vec();
+        padded8.extend([empty[0], empty[0]]);
+        consistency.push(consistency_case(
+            "two empty leaves 6 -> 8, unchanged root",
+            &padded8,
+            6,
+            8,
+            Some("empty_occupied_node"),
+        ));
     }
     // Large sizes (ADR-0050), built from uniform subtree hashes. Covers that
     // start at or past 2^31 are where 32-bit signed bit tricks go wrong.
@@ -730,7 +807,7 @@ fn main() {
     }
 
     let fixture = json!({
-        "description": "ADR-0048 step 4 BLAKE3 snapshot tree. Reproduce every hash; verify each inclusion case with olympus_crypto::snapshot_tree::verify_inclusion and each append case with verify_append, checking in the order path length, direction bits, index, size, canonical padding, root. A negative must fail with exactly its expect_error code.",
+        "description": "ADR-0048 step 4 BLAKE3 snapshot tree. Reproduce every hash; verify each inclusion case with olympus_crypto::snapshot_tree::verify_inclusion and each append case with verify_append, checking in the order path length, direction bits, index, size, canonical padding, root, then no empty value at an occupied position (the leaf, then siblings whose range starts below size); and each consistency case checking, after both folds, that no node equals the empty subtree hash at its height. A negative must fail with exactly its expect_error code.",
         "generator": "cargo run -p olympus-crypto --example gen_snapshot_tree_vectors --features snapshot-tree",
         "depth": SNAPSHOT_DEPTH,
         "capacity": SNAPSHOT_CAPACITY,

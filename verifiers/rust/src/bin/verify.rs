@@ -44,6 +44,7 @@ use olympus_verifier::canonicalization::{self, CanonicalizationError};
 use olympus_verifier::checkpoint_bundle::{self, BundleError, BundleVerdict, WitnessOptions};
 use olympus_verifier::checkpoint_history::{self, Entry, Lookup, Position};
 use olympus_verifier::monitor_checkpoint::{monitor_hex, verify_monitor_checkpoint};
+use olympus_verifier::terminal::escape;
 use olympus_verifier::{record_evidence, revocation_epoch, slh_dsa};
 
 #[derive(Parser)]
@@ -246,7 +247,7 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("ERROR: {e}");
+                    eprintln!("ERROR: {}", escape(&e));
                     ExitCode::from(1)
                 }
             }
@@ -293,7 +294,7 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("ERROR: {e}");
+                    eprintln!("ERROR: {}", escape(&e));
                     ExitCode::from(1)
                 }
             }
@@ -315,7 +316,7 @@ fn run_checkpoint_history(args: &CheckpointHistoryArgs) -> ExitCode {
     let headers = match headers.transpose() {
         Ok(headers) => headers,
         Err(reason) => {
-            eprintln!("--btc-headers: {reason}");
+            eprintln!("--btc-headers: {}", escape(&reason));
             return ExitCode::from(2);
         }
     };
@@ -323,7 +324,7 @@ fn run_checkpoint_history(args: &CheckpointHistoryArgs) -> ExitCode {
         match checkpoint_history::read_history(&args.history, &args.pq_public_key, &args.start) {
             Ok(entries) => entries,
             Err(reason) => {
-                println!("INVALID: {reason}");
+                println!("INVALID: {}", escape(&reason));
                 return ExitCode::from(1);
             }
         };
@@ -380,7 +381,7 @@ fn describe(entry: &Entry) -> String {
     format!(
         "entry {}: shard {} size {} root {} (signed at Unix time {}, by the signer's own clock)",
         entry.sequence,
-        entry.position.shard,
+        escape(&entry.position.shard),
         entry.position.size,
         hex::encode(entry.position.root),
         entry.signed_at_unix
@@ -409,7 +410,7 @@ fn run_verify_record(
     checkpoint: Option<&str>,
 ) -> ExitCode {
     let usage = |m: &str| {
-        eprintln!("{m}");
+        eprintln!("{}", escape(m));
         ExitCode::from(2)
     };
     let key = match monitor_hex::<{ slh_dsa::PUBLIC_KEY_LEN }>(pq_public_key, "--pq-public-key") {
@@ -434,16 +435,16 @@ fn run_verify_record(
     match record_evidence::verify_record_evidence(&json, &key, doc.as_deref(), pin) {
         Ok(included) => {
             for line in included.lines {
-                println!("{line}");
+                println!("{}", escape(&line));
             }
             ExitCode::SUCCESS
         }
         Err(e @ record_evidence::RecordError::Malformed(_)) => {
-            eprintln!("{e}");
+            eprintln!("{}", escape(&e.to_string()));
             ExitCode::from(2)
         }
         Err(e) => {
-            eprintln!("{e}");
+            eprintln!("{}", escape(&e.to_string()));
             ExitCode::from(1)
         }
     }
@@ -470,8 +471,9 @@ fn run_verify_canonicalization(args: VerifyCanonicalizationArgs) -> ExitCode {
         Ok(receipt) => receipt,
         Err(error) => {
             eprintln!(
-                "ERROR: failed to load canonicalization receipt from {}: {error}",
-                args.canonicalization_receipt_file.display()
+                "ERROR: failed to load canonicalization receipt from {}: {}",
+                args.canonicalization_receipt_file.display(),
+                escape(&error)
             );
             return ExitCode::from(2);
         }
@@ -480,8 +482,9 @@ fn run_verify_canonicalization(args: VerifyCanonicalizationArgs) -> ExitCode {
         Ok(json) => json,
         Err(error) => {
             eprintln!(
-                "ERROR: failed to load SMT evidence from {}: {error}",
-                args.smt_evidence.display()
+                "ERROR: failed to load SMT evidence from {}: {}",
+                args.smt_evidence.display(),
+                escape(&error)
             );
             return ExitCode::from(2);
         }
@@ -507,7 +510,7 @@ fn run_verify_canonicalization(args: VerifyCanonicalizationArgs) -> ExitCode {
                 verified.image_id,
                 hex::encode(verified.source_commitment),
                 hex::encode(verified.canonical_digest),
-                root.checkpoint.shard_id,
+                escape(&root.checkpoint.shard_id),
                 hex::encode(root.checkpoint.blake3_smt_root),
                 hex::encode(root.checkpoint.snapshot_root),
                 root.checkpoint.size,
@@ -516,7 +519,7 @@ fn run_verify_canonicalization(args: VerifyCanonicalizationArgs) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) if error.is_rejection() => {
-            eprintln!("REJECT: {error}");
+            eprintln!("REJECT: {}", escape(&error.to_string()));
             ExitCode::from(1)
         }
         Err(error) => fail_canonicalization(error),
@@ -544,7 +547,10 @@ fn read_bounded_utf8(path: &Path, max_bytes: usize) -> Result<String, String> {
 }
 
 fn fail_canonicalization(error: CanonicalizationError) -> ExitCode {
-    eprintln!("ERROR: canonicalization evidence is malformed or unavailable: {error}");
+    eprintln!(
+        "ERROR: canonicalization evidence is malformed or unavailable: {}",
+        escape(&error.to_string())
+    );
     ExitCode::from(2)
 }
 
@@ -635,8 +641,9 @@ fn run_verify_checkpoint(args: VerifyCheckpointArgs) -> ExitCode {
             Ok(keys) => Some(keys),
             Err(error) => {
                 eprintln!(
-                    "ERROR: failed to load witness pin from {}: {error}",
-                    path.display()
+                    "ERROR: failed to load witness pin from {}: {}",
+                    path.display(),
+                    escape(&error)
                 );
                 return ExitCode::from(2);
             }
@@ -646,8 +653,9 @@ fn run_verify_checkpoint(args: VerifyCheckpointArgs) -> ExitCode {
         Ok(text) => text,
         Err(error) => {
             eprintln!(
-                "ERROR: failed to load bundle from {}: {error}",
-                args.bundle.display()
+                "ERROR: failed to load bundle from {}: {}",
+                args.bundle.display(),
+                escape(&error)
             );
             return ExitCode::from(2);
         }
@@ -659,7 +667,7 @@ fn run_verify_checkpoint(args: VerifyCheckpointArgs) -> ExitCode {
     match checkpoint_bundle::verify_bundle_json(&text, &public_key, anchor_pin, witness_options) {
         Ok((verdict, lines, _witness_status)) => {
             for line in lines {
-                println!("{line}");
+                println!("{}", escape(&line));
             }
             match verdict {
                 BundleVerdict::Valid { .. } | BundleVerdict::ValidWitnessed { .. } => {
@@ -671,11 +679,11 @@ fn run_verify_checkpoint(args: VerifyCheckpointArgs) -> ExitCode {
             }
         }
         Err(BundleError::Invalid(message)) => {
-            eprintln!("INVALID {message}");
+            eprintln!("INVALID {}", escape(&message));
             ExitCode::from(1)
         }
         Err(BundleError::Malformed(message)) => {
-            eprintln!("MALFORMED: {message}");
+            eprintln!("MALFORMED: {}", escape(&message));
             ExitCode::from(2)
         }
     }

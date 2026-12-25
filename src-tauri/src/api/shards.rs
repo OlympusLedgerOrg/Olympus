@@ -175,6 +175,25 @@ fn valid_shard_id(s: &str) -> bool {
     sanitize_shard(s)
 }
 
+/// The registered shard, other than `shard_id` itself, whose 64-bit SMT shard
+/// prefix equals `shard_id`'s, if any.
+///
+/// A record's tree key names its shard only by that prefix, so two shards
+/// sharing it share one subtree: the same record identity maps to one key in
+/// both, the write-once tree refuses whichever comes second, and each shard's
+/// signed subtree root covers the other's records. Two such names take about
+/// 2^32 hashes to find (deep audit C1-P3-5, A5-P3-2), so registration refuses
+/// the second.
+fn colliding_registered_shard<'a>(
+    shard_id: &str,
+    registered: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let prefix = olympus_crypto::smt::shard_prefix(shard_id);
+    registered
+        .into_iter()
+        .find(|other| *other != shard_id && olympus_crypto::smt::shard_prefix(other) == prefix)
+}
+
 /// Normalise an optional string field: trim, then treat blank as absent.
 fn norm_opt(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
@@ -227,6 +246,30 @@ async fn register_shard(
         }
     }
 
+    // The prefix check and the insert share one transaction under one
+    // advisory lock, so two concurrent registrations of a colliding pair
+    // cannot both pass the check.
+    let mut tx = pool.begin().await.map_err(db_err)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('register_shard'))")
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    let registered: Vec<String> = sqlx::query_scalar("SELECT shard_id FROM shards")
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    if let Some(other) = colliding_registered_shard(shard_id, registered.iter().map(String::as_str))
+    {
+        // Both ids passed `valid_shard_id`, so they hold only [A-Za-z0-9:._-].
+        return Err(err(
+            StatusCode::CONFLICT,
+            &format!(
+                "shard_id shares an SMT shard prefix with registered shard {other:?}; \
+                 choose another shard_id."
+            ),
+        ));
+    }
+
     let rec: Option<ShardRecord> = sqlx::query_as::<_, ShardRecord>(
         r#"
         INSERT INTO shards (shard_id, owner_user_id, label, created_by)
@@ -240,12 +283,15 @@ async fn register_shard(
     .bind(shard_id)
     .bind(owner.as_deref())
     .bind(label.as_deref())
-    .fetch_optional(pool)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(db_err)?;
 
     match rec {
-        Some(r) => Ok((StatusCode::CREATED, Json(r))),
+        Some(r) => {
+            tx.commit().await.map_err(db_err)?;
+            Ok((StatusCode::CREATED, Json(r)))
+        }
         // ON CONFLICT DO NOTHING returned no row: shard already registered.
         None => Err(err(StatusCode::CONFLICT, "shard_id already registered.")),
     }
@@ -610,6 +656,33 @@ mod tests {
         ] {
             assert!(!valid_shard_id(s), "{s:?} should be rejected");
         }
+    }
+
+    /// Two shard ids with equal 64-bit SMT prefixes, found by the deep audit.
+    const COLLIDING_A: &str = "s-d3b6a4065e6fe7fd";
+    const COLLIDING_B: &str = "s-3f84e6b3a20a5379";
+
+    #[test]
+    fn colliding_registered_shard_finds_a_prefix_twin() {
+        assert!(valid_shard_id(COLLIDING_A) && valid_shard_id(COLLIDING_B));
+        assert_eq!(
+            colliding_registered_shard(COLLIDING_B, ["files", COLLIDING_A]),
+            Some(COLLIDING_A)
+        );
+        assert_eq!(
+            colliding_registered_shard(COLLIDING_A, [COLLIDING_B]),
+            Some(COLLIDING_B)
+        );
+    }
+
+    #[test]
+    fn colliding_registered_shard_ignores_itself_and_unrelated_shards() {
+        // The same id is the plain duplicate case, answered by the insert.
+        assert_eq!(colliding_registered_shard(COLLIDING_A, [COLLIDING_A]), None);
+        assert_eq!(
+            colliding_registered_shard("files", ["shard-1", COLLIDING_A]),
+            None
+        );
     }
 
     #[test]
