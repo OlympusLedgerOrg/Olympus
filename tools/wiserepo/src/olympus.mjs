@@ -54,7 +54,7 @@ const INVARIANT_CHECKS = [
     id: "LAZY_DEPTH",
     description: "SMT lazy-storage depth (ADR-0022, pinned const)",
     grep: "LAZY_DEPTH",
-    expected: "72",
+    expected: "96",
     files: ["src-tauri/src/smt/tree.rs"],
   },
   {

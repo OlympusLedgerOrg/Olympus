@@ -13,6 +13,16 @@ All notable changes to the Olympus protocol are documented in this file.
   `--development-rules` is given. The node activates an accepted list itself, so there
   is no activate command; recovery files are not supported yet. Runbook:
   [Rotating the trust list](docs/guides/key-rotation.md#rotating-the-trust-list).
+- **A page view for Word, Excel and PowerPoint redactions.** An `ooxml-word`
+  commitment now shows its words as a page on the Redact screen: click a word, or
+  switch to Draw box and drag over several, as with a PDF. The page is built from
+  the committed words themselves, laid out by paragraph and cell from two new
+  presentation-only fields on `POST /redaction/describe` (`block`, `section`), so
+  every word on it is a committed segment; it is not the file's exact layout, and
+  words that cannot be hidden are left off. The drop box on the Redact screen now
+  names every type redaction takes (PDF, Office, XML, UTF-8 text) instead of only
+  PDF, and its help text follows the loaded file's format. A file committed as
+  whole `ooxml-part`s says plainly that none of its text can be hidden.
 - **Word redaction in PDFs checks two more leaks.** An embedded font usually holds
   only the letters the document uses, so a letter that only the hidden words use would
   stay listed in it: such a redaction is now refused. Where the PDF places the text
@@ -296,6 +306,11 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Fixed
 
+- **Word boxes in PDFs that store font arrays separately.** The Redact screen drew the
+  boxes of words in the wrong place, or none, when a PDF keeps a font's widths or its
+  descendant font in an array object of its own, as Word does. What a click hides was
+  and is decided by the committed words, not by the box. A crafted width
+  list that repeats the same codes can no longer keep the page preview busy.
 - **Crafted PDFs could stall a word redaction.** Before hiding words in a PDF, Olympus
   looks for places that would still show them. Small files could make that take most of
   a minute, or hundreds of megabytes of memory: thousands of pages that share one text,

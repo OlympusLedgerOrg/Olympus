@@ -106,27 +106,35 @@ const CACHE_DEPTH: usize = 20;
 /// Deepest node depth persisted to `smt_nodes` (ADR-0022). Nodes at
 /// `depth ≤ LAZY_DEPTH` are stored; deeper internal nodes are **recomputed** on
 /// demand from the leaves of the *canopy* beneath them (the leaves sharing the
-/// first `LAZY_DEPTH` key bits). `72` clears the 64-bit shard prefix
-/// (`SHARD_PREFIX_BITS`) — so every per-shard subtree root stays persisted —
-/// plus one record byte, and is byte-aligned (`72 / 8 = 9`) so a canopy is a
-/// contiguous tree-key prefix range that recompute can fold with a single
+/// first `LAZY_DEPTH` key bits). It is byte-aligned (`96 / 8 = 12`) so a canopy
+/// is a contiguous tree-key prefix range that recompute can fold with a single
 /// ordered leaf scan.
 ///
-/// What actually bounds a canopy is **prefix uniqueness, not the depth margin**:
-/// production record keys are uniform BLAKE3 hashes
-/// (`olympus_crypto::record_key`), so by the birthday bound two leaves don't
-/// collide in their first 72 bits until ~`2^36` (~68 billion) leaves. Below that
-/// scale every 72-bit prefix maps to a single leaf, so canopies are effectively
-/// singletons and recompute folds one leaf up an empty chain. (The earlier
-/// "8-bit margin ⇒ ≤256 leaves" framing was wrong — 184 key bits live below
-/// depth 72, so depth alone caps nothing.) A canopy can only grow large under
-/// 72-bit prefix collisions or non-hashed/adversarial record keys; that case is
-/// handled by the `CANOPY_RECOMPUTE_CAP` fallback below, which keeps prove/
-/// update latency bounded regardless of key distribution.
+/// What bounds a canopy is the record bits inside it, **not** the depth: a tree
+/// key is the 64-bit shard prefix (`SHARD_PREFIX_BITS`) followed by record-key
+/// bits, so every leaf of a shard shares the first 64 bits, and a canopy is
+/// set by the `LAZY_DEPTH - 64` record bits after them. Record keys are uniform
+/// BLAKE3 hashes (`olympus_crypto::record_key`), so a shard of `N` records has
+/// canopies of about `N / 2^(LAZY_DEPTH - 64)` leaves.
+///
+/// `96` leaves 32 record bits: canopies stay singletons (or pairs) until a
+/// shard nears ~2^16 records by the birthday bound, and still average one leaf
+/// at ~2^32 records per shard. It was `72`, which left only 8 record bits:
+/// 256 canopies of ~`N / 256` leaves each, so a shard of 1,000 records already
+/// folded about four leaves per proof and one of 250,000 about 1,000, under
+/// the global SMT write lock on every ingest (audit A5-P2-4; the earlier doc
+/// here counted the shard prefix as record bits and promised singleton
+/// canopies up to ~2^36 leaves). Moving from 72 to 96 needs no data migration
+/// only because no tree under the old depth is kept: migration `0086` refuses
+/// a database that still holds SMT rows (pre-v1 data is disposable).
+///
+/// A canopy can still grow large under prefix collisions or
+/// non-hashed/adversarial record keys; the `CANOPY_RECOMPUTE_CAP` fallback below
+/// keeps prove/update latency bounded regardless of key distribution.
 ///
 /// Pinned (not operator-tunable); changing it is a migration-class event
 /// (ADR-0022).
-const LAZY_DEPTH: usize = 72;
+const LAZY_DEPTH: usize = 96;
 
 /// Byte width of a canopy's tree-key prefix (`LAZY_DEPTH` bits). `LAZY_DEPTH`
 /// must be a whole number of bytes so a canopy maps to a contiguous key range.
@@ -135,7 +143,7 @@ const LAZY_PREFIX_BYTES: usize = LAZY_DEPTH / 8;
 /// Maximum number of leaves a single on-demand canopy recompute will fold.
 /// Beyond this the canopy is treated as "hot": instead of recomputing its deep
 /// subtree we read the persisted deep sibling nodes directly, so a pathological
-/// canopy (72-bit prefix collisions, or non-hashed record keys) can't turn one
+/// canopy (`LAZY_DEPTH`-bit prefix collisions, or non-hashed record keys) can't turn one
 /// `prove`/`update_batch` into an unbounded scan + fold. For uniform-hash keys
 /// canopies are singletons, so this fallback is essentially never taken; it is a
 /// worst-case latency guard, not the common path.
@@ -690,7 +698,7 @@ impl<B: NodeBackend> PersistentSmt<B> {
         self.cache = next_cache;
 
         // A non-zero `over_cap_canopies` is the operational signal that some
-        // canopy exceeded `CANOPY_RECOMPUTE_CAP` (72-bit prefix collisions or
+        // canopy exceeded `CANOPY_RECOMPUTE_CAP` (`LAZY_DEPTH`-bit prefix collisions or
         // non-hashed keys) and is now retaining persisted deep nodes — worth
         // watching, since it's off the uniform-hash happy path.
         tracing::debug!(
@@ -704,7 +712,7 @@ impl<B: NodeBackend> PersistentSmt<B> {
         );
 
         // Operational alert (ADR-0022): an over-cap canopy is off the
-        // uniform-hash happy path — it can only arise from 72-bit prefix
+        // uniform-hash happy path — it can only arise from `LAZY_DEPTH`-bit prefix
         // collisions or non-hashed/adversarial record keys, and it makes this
         // shard's reads/writes pay the persisted-deep-node fallback instead of a
         // cheap singleton recompute. Surface it at WARN so operators see drift
@@ -907,7 +915,7 @@ impl<B: NodeBackend> PersistentSmt<B> {
                 .await?;
 
             if canopy.len() > CANOPY_RECOMPUTE_CAP {
-                // "Hot" canopy (72-bit prefix collisions or non-hashed keys):
+                // "Hot" canopy (`LAZY_DEPTH`-bit prefix collisions or non-hashed keys):
                 // recomputing would be an unbounded fold, so read the persisted
                 // deep sibling nodes directly instead — bounding latency to the
                 // proof-path size. The write path keeps these deep nodes durable
@@ -1081,7 +1089,14 @@ fn compute_subtree(
 mod tests {
     use super::*;
     use crate::smt::backend::{MemBackend, MemReadTransaction, MemWriteTransaction};
-    use olympus_crypto::smt::{shard_record_key, verify_proof, SparseMerkleTree};
+    use olympus_crypto::smt::{
+        shard_record_key, verify_proof, SparseMerkleTree, SHARD_PREFIX_BYTES,
+    };
+
+    /// Record-key bytes inside a canopy prefix: a tree key is the 8-byte shard
+    /// prefix then the record key, so leaves of one shard that agree on these
+    /// leading record bytes share a canopy.
+    const CANOPY_RECORD_BYTES: usize = LAZY_PREFIX_BYTES - SHARD_PREFIX_BYTES;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -1398,22 +1413,23 @@ mod tests {
 
     /// Force many leaves into a *single* `LAZY_DEPTH` canopy so the deep
     /// recompute (ADR-0022) folds a real multi-leaf subtree at `depth >
-    /// LAZY_DEPTH`, not just empty siblings. `LAZY_DEPTH` is 72 bits = 9 key
-    /// bytes; the key is `shard_prefix(8) ‖ record(24)`, so leaves sharing a
-    /// shard *and* `record[0]` share the 72-bit prefix and branch only below it.
+    /// LAZY_DEPTH`, not just empty siblings. The key is
+    /// `shard_prefix(8) ‖ record(24)`, so leaves sharing a shard *and* the
+    /// first `CANOPY_RECORD_BYTES` record bytes share the canopy prefix and
+    /// branch only below it.
     #[tokio::test]
     async fn deep_recompute_multi_leaf_canopy_matches_reference() {
         let canopy_key = |i: u8| {
             let mut rec = [0u8; 32];
-            rec[0] = 0xAB; // shared 9th key byte → same canopy
-            rec[1] = i; // differ at depth > LAZY_DEPTH
-            rec[7] = i.wrapping_mul(31);
+            rec[..CANOPY_RECORD_BYTES].fill(0xAB); // shared → same canopy
+            rec[CANOPY_RECORD_BYTES] = i; // differ at depth > LAZY_DEPTH
+            rec[CANOPY_RECORD_BYTES + 6] = i.wrapping_mul(31);
             rec
         };
         let mut updates: Vec<LeafUpdate> = (0..12u8)
             .map(|i| upd("canopy-shard", canopy_key(i), i))
             .collect();
-        // A second canopy (different record[0]) + another shard, so the proof
+        // A second canopy (different leading record bytes) + another shard, so the proof
         // path also crosses persisted shard-prefix siblings, not only this canopy.
         updates.push(upd("canopy-shard", [0x07; 32], 99));
         updates.push(upd("other-shard", [2u8; 32], 0xCD));
@@ -1450,21 +1466,45 @@ mod tests {
         );
     }
 
+    /// Real record keys of one shard land in singleton canopies (audit
+    /// A5-P2-4). With the shard prefix taking 64 of the canopy bits, the old
+    /// 72-bit depth left 8 record bits: 20,000 records gave canopies of about
+    /// 78 leaves, each folded on every proof and update. The control below
+    /// shows that shape is real, so the bound on the current depth means
+    /// something.
+    #[test]
+    fn one_shards_records_get_singleton_canopies() {
+        let mut lcg = Lcg(0x5eed_a5f2);
+        let keys: Vec<[u8; 32]> = (0..20_000)
+            .map(|_| shard_record_key("busy-shard", &lcg.rk()))
+            .collect();
+        let largest_canopy = |prefix_bytes: usize| {
+            let mut sizes: HashMap<&[u8], usize> = HashMap::new();
+            for key in &keys {
+                *sizes.entry(&key[..prefix_bytes]).or_default() += 1;
+            }
+            sizes.into_values().max().unwrap()
+        };
+        assert!(largest_canopy(LAZY_PREFIX_BYTES) <= 2);
+        // Control: one record byte (the old 72-bit depth) piles them up.
+        assert!(largest_canopy(SHARD_PREFIX_BYTES + 1) > 50);
+    }
+
     /// Drive a single canopy past `CANOPY_RECOMPUTE_CAP` so `build_working_set`
     /// takes the over-cap fallback (read persisted deep nodes instead of folding
     /// the canopy). Proofs must still match the reference exactly — the fallback
-    /// is a latency guard, not a behaviour change. Keys here share a fixed 9-byte
-    /// prefix (same shard + `record[0]`), the pathological shape uniform-hash
-    /// keys never produce.
+    /// is a latency guard, not a behaviour change. Keys here share a fixed canopy
+    /// prefix (same shard + leading record bytes), the pathological shape
+    /// uniform-hash keys never produce.
     #[tokio::test]
     async fn over_cap_canopy_falls_back_and_matches_reference() {
-        // Spread the counter across record bytes that all sit below LAZY_DEPTH
-        // (byte index ≥ 1 of the record == key byte ≥ 9), keeping record[0] fixed
-        // so every key lands in the one canopy.
+        // Spread the counter across record bytes that all sit below LAZY_DEPTH,
+        // keeping the leading record bytes fixed so every key lands in the one
+        // canopy.
         let hot_key = |i: u32| {
             let mut rec = [0u8; 32];
-            rec[0] = 0x5C; // shared 9th key byte → one canopy for all i
-            rec[1..5].copy_from_slice(&i.to_be_bytes());
+            rec[..CANOPY_RECORD_BYTES].fill(0x5C); // shared → one canopy for all i
+            rec[CANOPY_RECORD_BYTES..CANOPY_RECORD_BYTES + 4].copy_from_slice(&i.to_be_bytes());
             rec
         };
         let n = (CANOPY_RECOMPUTE_CAP as u32) + 50; // strictly over the cap
@@ -1597,8 +1637,8 @@ mod tests {
     async fn lazy_flush_materialises_whole_canopy_on_cap_crossing() {
         let hot_key = |i: u32| {
             let mut rec = [0u8; 32];
-            rec[0] = 0x5C; // shared 9th key byte → one canopy
-            rec[1..5].copy_from_slice(&i.to_be_bytes());
+            rec[..CANOPY_RECORD_BYTES].fill(0x5C); // shared → one canopy
+            rec[CANOPY_RECORD_BYTES..CANOPY_RECORD_BYTES + 4].copy_from_slice(&i.to_be_bytes());
             rec
         };
         let cap = CANOPY_RECOMPUTE_CAP as u32;

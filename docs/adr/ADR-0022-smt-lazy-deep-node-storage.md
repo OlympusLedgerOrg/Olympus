@@ -2,6 +2,7 @@
 
 - **Status:** Accepted (decisions locked — see "Resolved decisions"); implemented (read path PR #1175; write-path lazy flush + migration `0044` in this PR)
 - **Date:** 2026-06-04
+- **Amended:** 2026-12-25, `K` is 96, not 72 (Amendment 1, migration `0086`)
 - **Supersedes / builds on:** ADR-0005 (structured leaf prefix + shard binding), migration `0043` (packed node bit-paths, PR #1172)
 - **Evidence:** PR #1173 `smt_node_depth_histogram` measurement; round-trip + storage benchmarks (PR #1169)
 
@@ -189,7 +190,7 @@ remains the oracle for parity tests.
 
 ## Resolved decisions (locked, 2026-06-04)
 
-1. **`K = 72`.** Clears the 64-bit shard prefix (cross-shard subtree roots stay
+1. **`K = 72`** *(superseded by Amendment 1: `K = 96`)*. Clears the 64-bit shard prefix (cross-shard subtree roots stay
    persisted) plus one byte-aligned record byte (canopy = a contiguous 9-byte
    key-prefix range). The canopy is bounded **in practice by prefix uniqueness,
    not by the margin**: uniform BLAKE3 record keys don't collide in 72 bits until
@@ -235,3 +236,72 @@ superseding ADR.
 
 _(Resolved above; retained for history.)_ `K` value · static-const vs config ·
 latency-regression gate.
+
+## Amendment 1 (2026-12-25): `K = 96`
+
+The deep audit (A5-P2-4) measured what decision 1 assumed away. A tree key is
+the 64-bit shard prefix followed by record-key bits, so within one shard `K = 72`
+leaves only 8 record bits: 256 canopies of about `M/256` leaves. 6,000 real
+record keys gave a mean canopy of 23 and a maximum of 37. On the in-memory
+backend a proof took 0.3 ms at canopy size 1, 37 ms at 100 and 457 ms at 1,000,
+and a one-leaf update 767 ms at 1,000, paid on every ingest under the global SMT
+write lock. Decision 1's "singletons until ~`2^36` leaves" counted the shard
+prefix as record bits; that holds only across shards, not inside one.
+
+`K` is now 96 (12 bytes), leaving 32 record bits: a shard's canopies stay
+singletons, or rarely pairs, until it nears ~`2^16` records by the birthday
+bound, and average one leaf at ~`2^32`. `CANOPY_RECOMPUTE_CAP` and the over-cap
+fallback are unchanged. The cost is storage: each leaf now persists roughly
+`32 - log2(M)` more internal nodes inside its shard (about 12 at a million
+records), still far below the ~185 per leaf this ADR removed.
+
+Raising `K` needs the `72 < depth ≤ 96` band re-materialised (see *Future
+reconsideration*). Olympus has one pre-v1 development deployment whose data is
+disposable, so instead of a re-materialising migration, PostgreSQL migration
+`0086` and SQLite migration `migrations-sqlite/0002` refuse a database that
+still holds SMT rows. The constant stays pinned and mirrored in
+`src-tauri/src/api/smt_stats.rs`.
+
+The guards check for rows only while the migration runs, so every writer still
+on the depth-72 layout must be stopped first: on external PostgreSQL or a shared
+SQLite file that means every Olympus process using that store, not only the
+local node. A writer that keeps running across the migration can write the
+retired layout after the check, and nothing detects it later. An old binary
+started after the migration refuses to run, because SQLx rejects an applied
+migration (`0086`, or SQLite `0002`) that its own set does not contain; do not
+override that with `ignore_missing`. Mixed-version deployments are not
+supported.
+
+The refusal is lifted by starting that node from a fresh data directory, not by
+emptying the database alone. Olympus keeps the revocation freshness pin and the
+checkpoint signing pins outside the database (see
+[backup-restore.md](../guides/backup-restore.md)), and against an empty history
+they correctly refuse: signing stops on every pinned shard and revocation reads
+stay unanchored. An existing embedded cluster also does not recreate a dropped
+application database. So the reset is:
+
+1. Stop every Olympus process using the store.
+2. Move the whole app-data or data directory aside: embedded PostgreSQL, and
+   `keys/` with the checkpoint key and pins. Move any
+   `OLYMPUS_CHECKPOINT_PIN_DIR` or `OLYMPUS_REVOCATION_PIN_FILE` target aside
+   too. For external PostgreSQL, recreate the database as
+   [external-postgresql-roles.md](../reference/external-postgresql-roles.md)
+   describes and move the same key and pin files aside.
+3. Give the new node a new checkpoint key. If `OLYMPUS_CHECKPOINT_PQ_KEY_FILE`
+   is set, setup loads that exact path and never generates one, so either unset
+   it to let desktop setup generate the key, or make a new key at a new path
+   (`olympus-pq-keygen --purpose checkpoint --out <new path>`) and point the
+   variable there. Never copy the old private key into the new store.
+4. Run first-operator setup.
+5. Read the new key's `keyIdHex` and `publicKeyHex` from the local
+   `/monitor/checkpoint-authorities` response, add that key to
+   `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS`, and restart so the pin loads.
+
+The result is a new node with a new checkpoint key. Treat checkpoints signed
+under the old key as the old node's. Keep the moved-aside directory intact: it holds the old node's
+database, checkpoint key, pins and signed history, which proof bundles already
+issued still depend on. This is acceptable only because pre-v1 data is disposable. It is not a
+recovery procedure: a node whose history must survive needs the band
+re-materialised from its leaves, which this amendment does not provide, and its
+pins must never be deleted or rewound.
+

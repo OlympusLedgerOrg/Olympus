@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { CommittedUnitSelect } from "./CommittedUnitSelect";
 import type { RedactionSegmentDescription } from "../../lib/api";
@@ -176,5 +176,114 @@ describe("committed selection units", () => {
     setup("text-line", { bytes: null });
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "last" } });
     expect(screen.getByText(/only labels were searched/)).toBeInTheDocument();
+  });
+});
+
+describe("Office page view", () => {
+  const word = (segmentId: number, text: string, block: number, section = "Document") =>
+    ({
+      segmentId,
+      kind: "word",
+      text,
+      redactable: true,
+      shown: true,
+      location: section,
+      block,
+      section,
+    }) as RedactionSegmentDescription;
+  const segments = [
+    word(0, "Pay", 0),
+    word(1, "Smith", 0),
+    word(2, "now", 1),
+    word(3, "Draft", 2, "Header"),
+    { segmentId: 4, kind: "word", text: "Author", redactable: true, shown: false },
+    { segmentId: 5, kind: "word", text: "7123", redactable: false, shown: true, block: 1 },
+    { segmentId: 6, kind: "part", text: "docProps/thumbnail.jpeg", redactable: true },
+  ] as RedactionSegmentDescription[];
+
+  function page() {
+    return screen.getByRole("group", { name: "Document page view" });
+  }
+
+  it("lays out the committed words by paragraph and part, leaving out what cannot be hidden", () => {
+    setup("ooxml-word", { segments });
+    const view = within(page());
+    const paragraphs = page().querySelectorAll("p.mb-2");
+    expect([...paragraphs].map((p) => p.textContent?.trim())).toEqual([
+      "Pay Smith",
+      "now",
+      "Draft",
+    ]);
+    expect(view.getByText("Document")).toBeInTheDocument();
+    expect(view.getByText("Header")).toBeInTheDocument();
+    // A stored copy and a protected word are not on the page.
+    expect(view.queryByRole("button", { name: "Hide Author" })).not.toBeInTheDocument();
+    expect(view.queryByText("7123")).not.toBeInTheDocument();
+  });
+
+  it("clicks a word on the page with the same companions as the list", () => {
+    const onToggleIds = setup("ooxml-word", { segments });
+    fireEvent.click(within(page()).getByRole("button", { name: "Hide Smith" }));
+    expect(onToggleIds).toHaveBeenCalledExactlyOnceWith([1, 6]);
+  });
+
+  it("marks selected words on the page", () => {
+    setup("ooxml-word", { segments, selectedIds: [2] });
+    expect(within(page()).getByRole("button", { name: "Hide now" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("draws a box over words on the page and adds only the unselected ones", () => {
+    const onToggleIds = setup("ooxml-word", { segments, selectedIds: [0] });
+    fireEvent.click(screen.getByRole("button", { name: "Draw box" }));
+    const overlay = within(page()).getByTestId("unit-drag-overlay");
+    vi.spyOn(overlay, "getBoundingClientRect").mockReturnValue(rect(0, 0, 400, 300));
+    const place = (name: string, x: number, y: number) =>
+      vi
+        .spyOn(within(page()).getByRole("button", { name }), "getBoundingClientRect")
+        .mockReturnValue(rect(x, y, 40, 16));
+    place("Hide Pay", 10, 10);
+    place("Hide Smith", 60, 10);
+    place("Hide now", 10, 40);
+    place("Hide Draft", 10, 200);
+    fireEvent.pointerDown(overlay, { clientX: 5, clientY: 5, pointerId: 1, button: 0 });
+    fireEvent.pointerUp(overlay, { clientX: 120, clientY: 60, pointerId: 1 });
+    expect(onToggleIds).toHaveBeenCalledExactlyOnceWith([1, 2, 6]);
+  });
+
+  it("drops a box drag that is still held when the page changes", () => {
+    const many = Array.from({ length: 450 }, (_, i) => word(i, `w${i}`, i));
+    const onToggleIds = setup("ooxml-word", { segments: many });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      return this.getAttribute("data-testid") === "unit-drag-overlay"
+        ? rect(0, 0, 400, 300)
+        : rect(10, 10, 40, 16);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Draw box" }));
+    fireEvent.pointerDown(within(page()).getByTestId("unit-drag-overlay"), {
+      clientX: 5,
+      clientY: 5,
+      pointerId: 1,
+      button: 0,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
+    expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
+    fireEvent.pointerUp(within(page()).getByTestId("unit-drag-overlay"), {
+      clientX: 120,
+      clientY: 60,
+      pointerId: 1,
+    });
+    expect(onToggleIds).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
+  it("is not shown for a commitment of whole parts", () => {
+    setup("ooxml-part");
+    expect(screen.queryByRole("group", { name: "Document page view" })).not.toBeInTheDocument();
+    expect(screen.getByText(/none of it can be hidden/)).toBeInTheDocument();
   });
 });
