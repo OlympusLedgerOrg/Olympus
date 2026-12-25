@@ -78,6 +78,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::config::{snapshot_freshness_violation, FreshnessViolation, TrustFreshnessConfig};
+use super::scheduler::POLL_SECS;
 
 /// Advisory-lock key serialising trust-transition acceptance + activation.
 /// Same distinctive range as `smt::backend::SMT_WRITE_LOCK_KEY`
@@ -152,6 +153,23 @@ pub enum TrustTransitionError {
     DecreasingActivationTime { predecessor: i64, candidate: i64 },
     #[error("snapshot fails the freshness window: {0}")]
     SnapshotNotFresh(#[from] FreshnessViolation),
+    #[error(
+        "the snapshot could not be relied on to activate: a node may need until {deadline}, \
+         {POLL_SECS} s after it falls due, and by then it would fail the freshness window: \
+         {violation}"
+    )]
+    UnusableAtActivation {
+        deadline: i64,
+        violation: FreshnessViolation,
+    },
+    #[error(
+        "accepted sequence {sequence} is still pending and cannot activate, so no successor \
+         can either: {reason}"
+    )]
+    PendingPredecessorBlocked {
+        sequence: u64,
+        reason: Box<TrustTransitionError>,
+    },
 
     // ── authorization rejections ──────────────────────────────────────────
     #[error("pinned recovery key is invalid: {0}")]
@@ -475,6 +493,26 @@ fn check_successor_shape(
     Ok(())
 }
 
+/// Refuse a successor to a chain whose pending links cannot all activate, now
+/// or at their own signed times: links activate strictly in order, so nothing
+/// behind a blocked one ever would.
+pub fn check_pending_can_activate(
+    chain: &AcceptedChain,
+    now: i64,
+    config: &TrustFreshnessConfig,
+    is_prod: bool,
+) -> Result<(), TrustTransitionError> {
+    for link in &chain.links[chain.active_len()..] {
+        check_activation_due(link, now.max(link.activation_at), config, is_prod).map_err(
+            |reason| TrustTransitionError::PendingPredecessorBlocked {
+                sequence: link.sequence,
+                reason: Box::new(reason),
+            },
+        )?;
+    }
+    Ok(())
+}
+
 /// What a successful validation pins for the immutable candidate row:
 /// the recomputed digest, plus the authorization context and verification
 /// result JSON (ADR-0041 §6's required record fields).
@@ -499,6 +537,19 @@ fn validate_transition(
     snapshot.validate(config.max_lifetime.seconds())?;
     if let Some(violation) = snapshot_freshness_violation(snapshot, now, config) {
         return Err(violation.into());
+    }
+    // An accepted snapshot that never activates blocks every later one for
+    // good, so it must still be fresh when its time comes, not only today. A
+    // running node looks every `POLL_SECS`, so it must last that long too.
+    let deadline = snapshot
+        .activation_at
+        .max(now)
+        .saturating_add(POLL_SECS as i64);
+    if let Some(violation) = snapshot_freshness_violation(snapshot, deadline, config) {
+        return Err(TrustTransitionError::UnusableAtActivation {
+            deadline,
+            violation,
+        });
     }
     if is_prod {
         // ADR-0041 §2: production rejects any *active* role governed by a
@@ -817,9 +868,25 @@ pub async fn load_accepted_chain(pool: &PgPool) -> Result<AcceptedChain, TrustTr
     load_accepted_chain_conn(&mut conn).await
 }
 
+/// The signed transition file of every accepted link, in sequence order.
+/// These are the decoded files [`load_accepted_chain`]'s checks ran on, so a
+/// chain that does not verify yields none.
+pub async fn load_accepted_files(
+    pool: &PgPool,
+) -> Result<Vec<TrustTransitionFileV2>, TrustTransitionError> {
+    let mut conn = pool.acquire().await?;
+    Ok(load_verified_chain(&mut conn).await?.1)
+}
+
 async fn load_accepted_chain_conn(
     conn: &mut PgConnection,
 ) -> Result<AcceptedChain, TrustTransitionError> {
+    Ok(load_verified_chain(conn).await?.0)
+}
+
+async fn load_verified_chain(
+    conn: &mut PgConnection,
+) -> Result<(AcceptedChain, Vec<TrustTransitionFileV2>), TrustTransitionError> {
     let rows: Vec<AcceptedRow> = sqlx::query_as(
         "SELECT a.candidate_id, c.kind, a.next_sequence, a.next_snapshot_digest,
                 a.previous_snapshot_digest, a.activation_at,
@@ -838,6 +905,7 @@ async fn load_accepted_chain_conn(
     .await?;
 
     let mut links: Vec<AcceptedLink> = Vec::with_capacity(rows.len());
+    let mut files = Vec::with_capacity(rows.len());
     for row in rows {
         let candidate = CandidateRow {
             candidate_id: row.candidate_id,
@@ -1018,8 +1086,9 @@ async fn load_accepted_chain_conn(
             snapshot,
             activated: row.activated,
         });
+        files.push(file);
     }
-    Ok(AcceptedChain { links })
+    Ok((AcceptedChain { links }, files))
 }
 
 /// What [`validate_transition_offline`] established.
@@ -1087,6 +1156,7 @@ pub async fn stage_candidate(
 ) -> Result<StagedCandidate, TrustTransitionError> {
     let chain = load_accepted_chain(pool).await?;
     let validated = validate_transition(chain.tip(), file, now, config, is_prod)?;
+    check_pending_can_activate(&chain, now, config, is_prod)?;
 
     let candidate_id = Uuid::new_v4();
     let snapshot = &file.snapshot;
@@ -1131,6 +1201,66 @@ pub async fn stage_candidate(
         next_sequence: snapshot.sequence,
         next_snapshot_digest: validated.digest,
     })
+}
+
+/// Refuse a candidate whose outcome, `rejected` or `superseded`, is final.
+async fn refuse_terminal(
+    conn: &mut PgConnection,
+    candidate_id: Uuid,
+) -> Result<(), TrustTransitionError> {
+    let terminal: Option<(String,)> = sqlx::query_as(
+        "SELECT event_kind FROM trust_candidate_events
+          WHERE candidate_id = $1 AND event_kind IN ('rejected', 'superseded')
+          LIMIT 1",
+    )
+    .bind(candidate_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match terminal {
+        Some((event_kind,)) => Err(TrustTransitionError::CandidateTerminal {
+            candidate_id,
+            event_kind,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Read one candidate for an operator to review: its signed file, and the
+/// snapshot digest recomputed from it. Refuses a candidate that already has a
+/// terminal outcome, as acceptance does. Acceptance checks that and decodes
+/// the immutable row again under the lock.
+pub async fn load_candidate(
+    pool: &PgPool,
+    candidate_id: Uuid,
+) -> Result<(TrustTransitionFileV2, [u8; 32]), TrustTransitionError> {
+    let mut conn = pool.acquire().await?;
+    refuse_terminal(&mut conn, candidate_id).await?;
+    fetch_candidate(&mut conn, candidate_id).await?.decode()
+}
+
+/// A staged candidate that could still be accepted.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct OpenCandidate {
+    pub candidate_id: Uuid,
+    pub next_sequence: i64,
+    pub next_snapshot_digest: String,
+}
+
+/// Candidates for the next free sequence with no outcome yet, oldest first.
+/// The columns are unsigned: this is a list to choose from, and accepting one
+/// decodes and verifies its row.
+pub async fn open_candidates(pool: &PgPool) -> Result<Vec<OpenCandidate>, TrustTransitionError> {
+    Ok(sqlx::query_as(
+        "SELECT c.candidate_id, c.next_sequence, c.next_snapshot_digest
+           FROM trust_transition_candidates c
+          WHERE c.next_sequence >
+                (SELECT COALESCE(MAX(a.next_sequence), 0) FROM trust_accepted_transitions a)
+            AND NOT EXISTS (SELECT 1 FROM trust_candidate_events e
+                             WHERE e.candidate_id = c.candidate_id)
+          ORDER BY c.validated_at, c.candidate_id",
+    )
+    .fetch_all(pool)
+    .await?)
 }
 
 // ── Acceptance ────────────────────────────────────────────────────────────
@@ -1183,20 +1313,9 @@ pub async fn accept_candidate(
     // A rejected/superseded event is terminal for the candidate (ADR-0041
     // §6). Whatever failed is recorded immutably; a retry means staging a
     // fresh candidate, so the event history reads as one attempt per row.
-    let terminal: Option<(String,)> = sqlx::query_as(
-        "SELECT event_kind FROM trust_candidate_events
-          WHERE candidate_id = $1 AND event_kind IN ('rejected', 'superseded')
-          LIMIT 1",
-    )
-    .bind(candidate_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if let Some((event_kind,)) = terminal {
+    if let Err(terminal) = refuse_terminal(&mut tx, candidate_id).await {
         tx.rollback().await?;
-        return Err(TrustTransitionError::CandidateTerminal {
-            candidate_id,
-            event_kind,
-        });
+        return Err(terminal);
     }
 
     // Slot ownership next: a candidate whose successor slot is already
@@ -1226,7 +1345,9 @@ pub async fn accept_candidate(
     }
 
     let chain = load_accepted_chain_conn(&mut tx).await?;
-    match validate_transition(chain.tip(), &file, now, config, is_prod) {
+    let validated = validate_transition(chain.tip(), &file, now, config, is_prod)
+        .and_then(|ok| check_pending_can_activate(&chain, now, config, is_prod).map(|()| ok));
+    match validated {
         Err(error) => {
             // Record the rejection against the immutable candidate, keep the
             // candidate itself untouched, and surface the typed error.

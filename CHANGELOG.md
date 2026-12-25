@@ -6,6 +6,13 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Added
 
+- **Rotate a node's trust list with `olympus-trust` (ADR-0041 step 14).** `status`,
+  `stage`, `accept` and `reconstruct` work beside a running node, on a stopped one, and
+  on an external database. `accept` shows what changes for each role and needs the
+  snapshot digest typed at a terminal. Production rules apply unless
+  `--development-rules` is given. The node activates an accepted list itself, so there
+  is no activate command; recovery files are not supported yet. Runbook:
+  [Rotating the trust list](docs/guides/key-rotation.md#rotating-the-trust-list).
 - **A page view for Word, Excel and PowerPoint redactions.** An `ooxml-word`
   commitment now shows its words as a page on the Redact screen: click a word, or
   switch to Draw box and drag over several, as with a PDF. The page is built from
