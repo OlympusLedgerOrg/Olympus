@@ -7,7 +7,7 @@ use super::super::leaks::tests::pdf_with_resources;
 use super::*;
 
 const HELVETICA: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
-/// Two-byte codes: 1 is a space, 2 and 3 are letters 600 wide.
+/// Two-byte codes: 1 reads as a space and is 250 wide, 2 and 3 are 600 wide.
 const GLYPHS: &str = "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 7 0 R \
                       /DescendantFonts 8 0 R >>";
 
@@ -119,10 +119,11 @@ fn everything_else_is_kept_and_ends_the_line() {
 }
 
 #[test]
-fn composite_codes_are_split_at_the_mapped_space() {
+fn composite_codes_are_placed_by_their_own_widths() {
+    // Two letters are 12 wide, and the mapped space (code 1) is a glyph like any other.
     assert_eq!(
-        rewrite("BT /F2 10 Tf 5 5 Td <00020003000100020003> Tj ET").unwrap(),
-        "BT\n/F2 10 Tf\n1 0 0 1 5 5 Tm\n[<00020003>] TJ\n[-250] TJ\n[<00020003>] TJ\nET\n"
+        rewrite("BT /F2 10 Tf 5 5 Td <00020003> Tj 17 0 Td <000100020003> Tj ET").unwrap(),
+        "BT\n/F2 10 Tf\n1 0 0 1 5 5 Tm\n[<00020003>] TJ\n[-500] TJ\n[<000100020003>] TJ\nET\n"
     );
 }
 
@@ -218,4 +219,45 @@ fn what_cannot_be_cut_is_refused_by_name() {
     }
     let harmless = form("/Subtype /Form", "0 0 5 5 re f BT () Tj ET");
     assert!(read_document(&document(page, &harmless)).is_ok());
+}
+
+#[test]
+fn a_glyph_that_reads_as_a_space_but_may_show_something_is_kept() {
+    // `/ToUnicode` says what to copy, not what is drawn. Only the space of a font that is
+    // not in the file is known to be blank.
+    let glyph = "<< /Type /Font /Subtype /Type3 /FontMatrix [.001 0 0 .001 0 0] /FirstChar 32 \
+                 /Widths [600 600] /ToUnicode 7 0 R >>";
+    let embedded = "<< /Type /Font /Subtype /TrueType /FirstChar 32 /Widths [600 600] \
+                    /Encoding /WinAnsiEncoding /FontDescriptor << /FontFile2 11 0 R >> >>";
+    let outside = "<< /Type /Font /Subtype /TrueType /FirstChar 32 /Widths [600 600] \
+                   /Encoding /WinAnsiEncoding >>";
+    for (font, expected) in [
+        (glyph, "[(! !)] TJ"),
+        (embedded, "[(! !)] TJ"),
+        (outside, "[(!)] TJ\n[-600] TJ\n[(!)] TJ"),
+    ] {
+        let bytes = pdf_with_resources(
+            "",
+            &format!("/Resources << /Font << /F1 {font} >> >>"),
+            b"BT /F1 10 Tf 5 5 Td (! !) Tj ET",
+            &[],
+        );
+        let pages = read_document(&bytes).unwrap();
+        let written = String::from_utf8(write_page(&pages[0].items)).unwrap();
+        assert!(written.contains(expected), "{font}: {written}");
+    }
+}
+
+#[test]
+fn a_long_font_name_is_refused_before_it_is_copied_per_word() {
+    let name = "F".repeat(1_000_000);
+    let content = format!("BT /{name} 9 Tf ({}) Tj ET", "a ".repeat(30_000));
+    let page = format!("/Resources << /Font << /{name} 5 0 R >> >>");
+    let document = pdf_with_resources("", &page, content.as_bytes(), &[HELVETICA.into()]);
+    let start = std::time::Instant::now();
+    assert!(matches!(
+        read_document(&document),
+        Err(Refusal::Document(SegmentError::TooMuchToCheck))
+    ));
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }
