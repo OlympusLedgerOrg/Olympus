@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Tool for ADR-0041 trust-list transition files. Only `init-genesis` and
-//! `status` open a database; every other command works on files alone.
+//! Tool for ADR-0041 trust-list transition files. `init-genesis`,
+//! `status`, `stage` and `accept` open a node's database; every other command
+//! works on files alone.
 //!
 //! ```text
 //! olympus-trust inspect --file <transition.json>
@@ -13,6 +14,8 @@
 //! olympus-trust import-pins --template <genesis.json> --out <genesis.json>
 //!     [--credential-pins <file>] [--checkpoint-pins <file>] --compatibility-import
 //! olympus-trust status [--data-dir <node data dir>] [--development-rules]
+//! olympus-trust stage  --file <signed.json> [--data-dir <node data dir>] [--development-rules]
+//! olympus-trust accept --candidate <id> [--data-dir <node data dir>] [--development-rules]
 //! ```
 //!
 //! * `inspect` prints the snapshot digest and the exact 32-byte message an
@@ -68,22 +71,39 @@
 //!   neither an unset nor a development `OLYMPUS_ENV` relaxes them; the flag
 //!   is refused where `OLYMPUS_ENV` asks for production. The freshness limits
 //!   come from the same variables as on the node: set them to its values.
+//! * `stage` validates a signed rotation file against the node's accepted
+//!   list and stores it as a candidate, printing the ID `accept` needs. It
+//!   changes no trust decision and reserves no sequence number.
+//! * `accept` commits the node to a staged candidate. It prints the current
+//!   list, the new sequence number and what changes for each role, then waits
+//!   for the snapshot digest to be typed at a terminal: use the one the
+//!   signers compared with `inspect`, not one read from this node. An
+//!   accepted sequence number can never be given to another snapshot. The
+//!   node activates the snapshot itself, never before the signed
+//!   `activation_at`: within a minute while running, otherwise at its next
+//!   start. There is no command to activate one early.
+//!
+//! `stage` and `accept` find the node and choose the rules as `status` does,
+//! require both freshness limits under production rules, and refuse genesis
+//! (`init-genesis` installs it) and recovery files (not supported yet).
 //!
 //! Exit status: 0 success, 1 the file does not verify or cannot be signed,
-//! or (`status`) the node would not serve its trust list as it stands,
-//! 2 usage or input error.
+//! or the node refuses it, or (`status`) the node would not serve its trust
+//! list as it stands, 2 usage or input error.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use olympus_crypto::trust_list::snapshot_digest_v2;
+use olympus_crypto::trust_list::{snapshot_digest_v2, TrustTransitionKind};
 use olympus_crypto::trust_wire::{TrustTransitionFileV2, TrustTransitionFileWireV2};
 use olympus_tauri_lib::db::EmbeddedAccess;
 use olympus_tauri_lib::trust::offline::{add_approval, approval_message};
-use olympus_tauri_lib::trust::report::{chain_report, TrustRules};
+use olympus_tauri_lib::trust::report::{chain_report, successor_changes, timestamp, TrustRules};
 use olympus_tauri_lib::trust::{
-    load_accepted_chain, validate_transition_offline, TrustFreshnessConfig, TrustTransitionError,
+    accept_candidate, load_accepted_chain, load_candidate, open_candidates, stage_candidate,
+    validate_transition_offline, AcceptedChain, AcceptedLink, TrustFreshnessConfig,
+    TrustTransitionError,
 };
 use rand::RngCore;
 use sqlx::PgPool;
@@ -99,7 +119,9 @@ const USAGE: &str = "usage:
       --confirm-snapshot-digest <hex> --confirm-approval-message <hex>
   olympus-trust import-pins --template <genesis.json> --out <genesis.json>
       [--credential-pins <file>] [--checkpoint-pins <file>] --compatibility-import
-  olympus-trust status [--data-dir <node data dir>] [--development-rules]";
+  olympus-trust status [--data-dir <node data dir>] [--development-rules]
+  olympus-trust stage  --file <signed.json> [--data-dir <node data dir>] [--development-rules]
+  olympus-trust accept --candidate <id> [--data-dir <node data dir>] [--development-rules]";
 
 struct Args {
     file: Option<PathBuf>,
@@ -112,6 +134,7 @@ struct Args {
     template: Option<PathBuf>,
     credential_pins: Option<PathBuf>,
     checkpoint_pins: Option<PathBuf>,
+    candidate: Option<PathBuf>,
     allow_local_only: bool,
     compatibility_import: bool,
     development_rules: bool,
@@ -129,6 +152,7 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Args, String> {
         template: None,
         credential_pins: None,
         checkpoint_pins: None,
+        candidate: None,
         allow_local_only: false,
         compatibility_import: false,
         development_rules: false,
@@ -146,6 +170,7 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Args, String> {
             Some("--template") => &mut parsed.template,
             Some("--credential-pins") => &mut parsed.credential_pins,
             Some("--checkpoint-pins") => &mut parsed.checkpoint_pins,
+            Some("--candidate") => &mut parsed.candidate,
             Some("--allow-local-only") if !parsed.allow_local_only => {
                 parsed.allow_local_only = true;
                 continue;
@@ -329,7 +354,7 @@ fn verify(args: &Args) -> Result<ExitCode, String> {
 fn hex32(value: Option<&Path>, flag: &str) -> Result<[u8; 32], String> {
     let text = value
         .and_then(Path::to_str)
-        .ok_or_else(|| format!("init-genesis needs {flag}"))?;
+        .ok_or_else(|| format!("{flag} is required"))?;
     let mut out = [0u8; 32];
     if text.len() != 64 || text.bytes().any(|b| b.is_ascii_uppercase()) {
         return Err(format!("{flag} must be 64 lowercase hex characters"));
@@ -500,8 +525,14 @@ impl NodeDb {
     }
 }
 
-fn status(args: &Args) -> Result<ExitCode, String> {
-    let rules = node_rules(args)?;
+/// Open the node's database, run `command` on it, and close it whatever the
+/// outcome. `None` means the trust store refused, and the reason is printed
+/// (exit 1); an error is a usage or database error (exit 2).
+fn with_node<T>(
+    args: &Args,
+    rules: &TrustRules,
+    command: impl AsyncFnOnce(&PgPool) -> Result<T, NodeError>,
+) -> Result<Option<T>, String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -509,24 +540,200 @@ fn status(args: &Args) -> Result<ExitCode, String> {
     runtime.block_on(async {
         let db = NodeDb::open(args.data_dir.as_deref(), rules.production).await?;
         println!("database: {}", db.describe());
-        let chain = load_accepted_chain(db.pool()).await;
+        let result = command(db.pool()).await;
         db.close().await;
-        let report = match chain {
-            Ok(chain) => chain_report(&chain, now(), &rules),
-            Err(TrustTransitionError::Db(e)) => return Err(format!("database: {e}")),
-            Err(e) => {
-                println!("PROBLEM: the accepted chain does not verify: {e}");
-                return Ok(ExitCode::from(1));
+        match result {
+            Ok(done) => Ok(Some(done)),
+            Err(NodeError::Input(e)) => Err(e),
+            Err(NodeError::Trust(TrustTransitionError::Db(e))) => Err(format!("database: {e}")),
+            Err(NodeError::Trust(e)) => {
+                println!("REFUSED: {e}");
+                Ok(None)
             }
+        }
+    })
+}
+
+const REFUSED: u8 = 1;
+
+/// Why a command on a node's database stopped.
+enum NodeError {
+    Input(String),
+    Trust(TrustTransitionError),
+}
+
+impl From<TrustTransitionError> for NodeError {
+    fn from(e: TrustTransitionError) -> Self {
+        Self::Trust(e)
+    }
+}
+
+fn print_report(chain: &AcceptedChain, rules: &TrustRules) -> bool {
+    let report = chain_report(chain, now(), rules);
+    for line in &report.lines {
+        println!("{line}");
+    }
+    for problem in &report.problems {
+        println!("PROBLEM: {problem}");
+    }
+    report.problems.is_empty()
+}
+
+fn status(args: &Args) -> Result<ExitCode, String> {
+    let rules = node_rules(args)?;
+    let healthy = with_node(args, &rules, async |pool| {
+        let chain = match load_accepted_chain(pool).await {
+            Err(e) if !matches!(e, TrustTransitionError::Db(_)) => {
+                println!("PROBLEM: the accepted chain does not verify: {e}");
+                return Ok(false);
+            }
+            chain => chain?,
         };
-        for line in &report.lines {
+        let healthy = print_report(&chain, &rules);
+        for staged in open_candidates(pool).await? {
+            println!(
+                "staged: candidate {} sequence {} snapshot_digest {}",
+                staged.candidate_id, staged.next_sequence, staged.next_snapshot_digest
+            );
+        }
+        Ok(healthy)
+    })?;
+    Ok(match healthy {
+        Some(true) => ExitCode::SUCCESS,
+        _ => ExitCode::from(REFUSED),
+    })
+}
+
+/// [`node_rules`] for a command that writes. Under production rules the node
+/// needs both freshness limits: without them here, a snapshot the node will
+/// never activate could take a sequence number for good.
+fn write_rules(args: &Args) -> Result<TrustRules, String> {
+    let rules = node_rules(args)?;
+    let missing = rules.freshness.production_errors();
+    if rules.production && !missing.is_empty() {
+        return Err(missing.join("; "));
+    }
+    Ok(rules)
+}
+
+/// Only routine rotations are staged and accepted here.
+fn require_rotation(file: &TrustTransitionFileV2) -> Result<(), String> {
+    match file.kind {
+        TrustTransitionKind::Rotation => Ok(()),
+        TrustTransitionKind::Genesis => {
+            Err("this is a genesis file; install it with init-genesis".to_owned())
+        }
+        TrustTransitionKind::Recovery => Err(
+            "this is a recovery file; recovery is not supported yet (ADR-0041 step 9)".to_owned(),
+        ),
+    }
+}
+
+fn stage(args: &Args) -> Result<ExitCode, String> {
+    let file = read_file(args.file.as_deref().ok_or("stage needs --file")?)?;
+    require_rotation(&file)?;
+    let rules = write_rules(args)?;
+    let staged = with_node(args, &rules, async |pool| {
+        Ok(stage_candidate(pool, &file, now(), &rules.freshness, rules.production).await?)
+    })?;
+    let Some(staged) = staged else {
+        return Ok(ExitCode::from(REFUSED));
+    };
+    println!("STAGED candidate {}", staged.candidate_id);
+    println!("sequence: {}", staged.next_sequence);
+    println!(
+        "snapshot_digest: {}",
+        hex::encode(staged.next_snapshot_digest)
+    );
+    println!("Nothing has changed yet. Next: olympus-trust accept --candidate <id>");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Read the snapshot digest the operator types. A terminal is required, so
+/// that a script cannot confirm on the operator's behalf.
+fn typed_digest() -> Result<[u8; 32], String> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        return Err(
+            "accept reads the confirmation from a terminal; nothing was accepted".to_owned(),
+        );
+    }
+    print!("Type the snapshot digest the signers approved, to accept: ");
+    let mut line = String::new();
+    std::io::stdout()
+        .flush()
+        .and_then(|()| stdin.lock().take(256).read_line(&mut line))
+        .map_err(|e| format!("confirmation: {e}"))?;
+    hex32(Some(Path::new(line.trim())), "the typed digest")
+        .map_err(|e| format!("{e}; nothing was accepted"))
+}
+
+fn accept(args: &Args) -> Result<ExitCode, String> {
+    let candidate_id = args
+        .candidate
+        .as_deref()
+        .and_then(Path::to_str)
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        .ok_or("accept needs --candidate, the ID stage printed")?;
+    let rules = write_rules(args)?;
+    let commit = async |pool: &PgPool| -> Result<AcceptedLink, NodeError> {
+        let (freshness, production) = (&rules.freshness, rules.production);
+        Ok(accept_candidate(pool, candidate_id, now(), freshness, production).await?)
+    };
+    // Review and accept use separate connections: holding one while the
+    // operator reads and types would keep a node from starting.
+    let digest = with_node(args, &rules, async |pool| {
+        let (file, digest) = load_candidate(pool, candidate_id).await?;
+        require_rotation(&file).map_err(NodeError::Input)?;
+        let chain = load_accepted_chain(pool).await?;
+        let tip = chain.tip().ok_or(TrustTransitionError::NoAcceptedGenesis)?;
+        if file.snapshot.sequence <= tip.sequence {
+            // The slot is taken, so this can only fail; the store records
+            // which candidate won.
+            commit(pool).await?;
+        }
+        // Checked before asking, so nobody confirms a file the node would
+        // refuse. Acceptance checks again under the lock.
+        validate_transition_offline(
+            Some(&tip.snapshot),
+            &file,
+            now(),
+            &rules.freshness,
+            rules.production,
+        )?;
+        println!("\nCURRENT LIST");
+        print_report(&chain, &rules);
+        println!(
+            "\nCHANGES by candidate {candidate_id}, over accepted sequence {}",
+            tip.sequence
+        );
+        for line in successor_changes(&tip.snapshot, &file.snapshot) {
             println!("{line}");
         }
-        for problem in &report.problems {
-            println!("PROBLEM: {problem}");
-        }
-        Ok(ExitCode::from(u8::from(!report.problems.is_empty())))
-    })
+        println!(
+            "\nAccepting cannot be undone: sequence {} can never name another snapshot.",
+            file.snapshot.sequence
+        );
+        Ok(digest)
+    })?;
+    let Some(digest) = digest else {
+        return Ok(ExitCode::from(REFUSED));
+    };
+    if typed_digest()? != digest {
+        println!("REFUSED: the typed digest is not this candidate's; nothing was accepted");
+        return Ok(ExitCode::from(REFUSED));
+    }
+    let Some(link) = with_node(args, &rules, commit)? else {
+        return Ok(ExitCode::from(REFUSED));
+    };
+    println!("ACCEPTED sequence {}", link.sequence);
+    println!("snapshot_digest: {}", hex::encode(link.digest));
+    println!("activation_at: {}", timestamp(link.activation_at));
+    println!(
+        "The node activates it once activation_at has passed. Check with olympus-trust status."
+    );
+    Ok(ExitCode::SUCCESS)
 }
 
 /// The bytes `write_new` writes for `file`.
@@ -903,6 +1110,8 @@ fn main() -> ExitCode {
         Some("init-genesis") => init_genesis(&args),
         Some("import-pins") => import_pins(&args),
         Some("status") => status(&args),
+        Some("stage") => stage(&args),
+        Some("accept") => accept(&args),
         other => Err(format!("unknown command {other:?}")),
     };
     match result {

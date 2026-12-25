@@ -34,15 +34,17 @@
 //!   genesis issuer entries.
 //! * **step 14 (offline half)** — [`offline`] and the `olympus-trust`
 //!   binary's `inspect`, `sign` and `verify`, which need no database.
-//! * **step 14 (database half, in part)** — [`report`] and `olympus-trust
-//!   status`, which also works while the node runs.
+//! * **step 14 (database half, in part)** — [`report`] and `olympus-trust`'s
+//!   `status`, `stage` and `accept`, which also work while the node runs.
+//!   There is no activate command: [`reconcile`] and [`scheduler`] activate a
+//!   due successor, and only after its signed `activation_at`.
 //!
 //! * **step 6** — [`runtime`] holds the Active snapshot for verification
 //!   sites; credential issuers, revokers and quorum rosters, and checkpoint
 //!   keys, resolve through it once a genesis is accepted.
 //!
-//! **Not implemented here** (later PRs): the database-side stage, accept
-//! and recovery commands (steps 9, 14), the startup half of bootstrap-key removal
+//! **Not implemented here** (later PRs): the database-side recovery command
+//! (steps 9, 14), the startup half of bootstrap-key removal
 //! after genesis (step 10), purpose-typed
 //! `ActiveSigners` + signer-activation records (step 13), and operational
 //! docs/exercises (steps 15–17).
@@ -80,7 +82,7 @@ pub use config::{FreshnessLimit, TrustFreshnessConfig};
 pub use reconcile::{reconcile_at_startup, TrustReconcileOutcome};
 pub use resolver::{KeyIdClass, SnapshotTrustResolver};
 pub use store::{
-    accept_candidate, activate_transition, load_accepted_chain, stage_candidate,
-    validate_transition_offline, AcceptedChain, AcceptedLink, OfflineValidation, StagedCandidate,
-    TrustTransitionError,
+    accept_candidate, activate_transition, load_accepted_chain, load_candidate, open_candidates,
+    stage_candidate, validate_transition_offline, AcceptedChain, AcceptedLink, OfflineValidation,
+    OpenCandidate, StagedCandidate, TrustTransitionError,
 };

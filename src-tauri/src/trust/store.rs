@@ -1133,6 +1133,42 @@ pub async fn stage_candidate(
     })
 }
 
+/// Read one candidate for an operator to review: its signed file, and the
+/// snapshot digest recomputed from it. Acceptance decodes the immutable row
+/// again under the lock.
+pub async fn load_candidate(
+    pool: &PgPool,
+    candidate_id: Uuid,
+) -> Result<(TrustTransitionFileV2, [u8; 32]), TrustTransitionError> {
+    let mut conn = pool.acquire().await?;
+    fetch_candidate(&mut conn, candidate_id).await?.decode()
+}
+
+/// A staged candidate that could still be accepted.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct OpenCandidate {
+    pub candidate_id: Uuid,
+    pub next_sequence: i64,
+    pub next_snapshot_digest: String,
+}
+
+/// Candidates for the next free sequence with no outcome yet, oldest first.
+/// The columns are unsigned: this is a list to choose from, and accepting one
+/// decodes and verifies its row.
+pub async fn open_candidates(pool: &PgPool) -> Result<Vec<OpenCandidate>, TrustTransitionError> {
+    Ok(sqlx::query_as(
+        "SELECT c.candidate_id, c.next_sequence, c.next_snapshot_digest
+           FROM trust_transition_candidates c
+          WHERE c.next_sequence >
+                (SELECT COALESCE(MAX(a.next_sequence), 0) FROM trust_accepted_transitions a)
+            AND NOT EXISTS (SELECT 1 FROM trust_candidate_events e
+                             WHERE e.candidate_id = c.candidate_id)
+          ORDER BY c.validated_at, c.candidate_id",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
 // ── Acceptance ────────────────────────────────────────────────────────────
 
 /// Open the serialised trust-lifecycle transaction: `READ COMMITTED` pinned

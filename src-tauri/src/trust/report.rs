@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! What an operator sees of a node's trust list (`olympus-trust status`,
-//! ADR-0041 step 14). Read-only: it describes a chain that
+//! What an operator sees of a node's trust list (`olympus-trust status` and
+//! `accept`, ADR-0041 step 14). Read-only: it describes a chain that
 //! [`super::load_accepted_chain`] has already verified, and judges it with the
 //! same checks startup reconciliation applies.
 
-use olympus_crypto::trust_list::{PqPubKey, TrustListSnapshotV2};
+use std::collections::{BTreeMap, BTreeSet};
+
+use olympus_crypto::trust_list::{project_role_v2, PqPubKey, TrustListSnapshotV2, TrustRole};
 
 use super::config::{snapshot_freshness_violation, TrustFreshnessConfig};
 use super::scheduler::POLL_SECS;
@@ -36,6 +38,14 @@ pub fn timestamp(secs: i64) -> String {
 
 fn key(key: &PqPubKey) -> String {
     format!("{} {}", key.suite, hex::encode(&key.public_key))
+}
+
+fn window(valid_from: i64, valid_until: i64) -> String {
+    format!(
+        "valid {} until {}",
+        timestamp(valid_from),
+        timestamp(valid_until)
+    )
 }
 
 /// Why `snapshot` cannot be used at `now` under `rules`, if it cannot.
@@ -89,11 +99,120 @@ fn describe_roles(snapshot: &TrustListSnapshotV2, lines: &mut Vec<String>) {
         for entry in snapshot.entries.iter().filter(|e| e.roles.contains(role)) {
             lines.push(format!("    issuer {}", key(&entry.pubkey)));
             lines.push(format!(
-                "      valid {} until {}",
-                timestamp(entry.valid_from),
-                timestamp(entry.valid_until)
+                "      {}",
+                window(entry.valid_from, entry.valid_until)
             ));
         }
+    }
+}
+
+/// What accepting `next` over `current` changes, for the operator to read
+/// before confirming: the times, then every role either snapshot mentions.
+pub fn successor_changes(current: &TrustListSnapshotV2, next: &TrustListSnapshotV2) -> Vec<String> {
+    let mut lines = vec![format!(
+        "sequence: {} -> {}",
+        current.sequence, next.sequence
+    )];
+    for (name, was, is) in [
+        ("issued_at", current.issued_at, next.issued_at),
+        ("activation_at", current.activation_at, next.activation_at),
+        ("expires_at", current.expires_at, next.expires_at),
+    ] {
+        lines.push(format!("{name}: {} -> {}", timestamp(was), timestamp(is)));
+    }
+    for role in TrustRole::ALL {
+        let mentioned = |s: &TrustListSnapshotV2| {
+            s.active_roles.contains(&role)
+                || s.rotation_policies.contains_key(&role)
+                || s.recovery_keys.contains_key(&role)
+                || s.entries.iter().any(|e| e.roles.contains(&role))
+        };
+        if !mentioned(current) && !mentioned(next) {
+            continue;
+        }
+        // The projection approvals are counted by, so a change this summary
+        // could not name still never reads as "unchanged".
+        if project_role_v2(current, role) == project_role_v2(next, role) {
+            lines.push(format!("role {}: unchanged", role.wire_tag()));
+        } else {
+            lines.push(format!("role {}: CHANGED", role.wire_tag()));
+            role_changes(current, next, role, &mut lines);
+        }
+    }
+    lines
+}
+
+fn role_changes(
+    current: &TrustListSnapshotV2,
+    next: &TrustListSnapshotV2,
+    role: TrustRole,
+    lines: &mut Vec<String>,
+) {
+    match (
+        current.active_roles.contains(&role),
+        next.active_roles.contains(&role),
+    ) {
+        (false, true) => lines.push("  role becomes active".to_owned()),
+        (true, false) => lines.push("  role is no longer active: it grants nothing".to_owned()),
+        _ => {}
+    }
+
+    let policy = |s: &TrustListSnapshotV2| {
+        s.rotation_policies.get(&role).map(|p| {
+            format!(
+                "{} {} of {}",
+                p.profile.wire_tag(),
+                p.threshold,
+                p.signers.len()
+            )
+        })
+    };
+    let or_none = |text: Option<String>| text.unwrap_or_else(|| "none".to_owned());
+    if policy(current) != policy(next) {
+        lines.push(format!(
+            "  policy: {} -> {}",
+            or_none(policy(current)),
+            or_none(policy(next))
+        ));
+    }
+    let signers = |s: &TrustListSnapshotV2| -> BTreeSet<String> {
+        s.rotation_policies
+            .get(&role)
+            .map(|p| p.signers.iter().map(key).collect())
+            .unwrap_or_default()
+    };
+    let (was, is) = (signers(current), signers(next));
+    lines.extend(was.difference(&is).map(|k| format!("  - signer {k}")));
+    lines.extend(is.difference(&was).map(|k| format!("  + signer {k}")));
+
+    let recovery = |s: &TrustListSnapshotV2| s.recovery_keys.get(&role).map(key);
+    if recovery(current) != recovery(next) {
+        lines.push(format!(
+            "  recovery key: {} -> {}",
+            or_none(recovery(current)),
+            or_none(recovery(next))
+        ));
+    }
+
+    let issuers = |s: &TrustListSnapshotV2| -> BTreeMap<String, String> {
+        s.entries
+            .iter()
+            .filter(|e| e.roles.contains(&role))
+            .map(|e| (key(&e.pubkey), window(e.valid_from, e.valid_until)))
+            .collect()
+    };
+    let (was, is) = (issuers(current), issuers(next));
+    for (issuer, old) in &was {
+        match is.get(issuer) {
+            None => lines.push(format!("  - issuer {issuer}\n      was {old}")),
+            Some(new) if new != old => {
+                lines.push(format!("  ~ issuer {issuer}\n      {old}\n      -> {new}"))
+            }
+            Some(_) => {}
+        }
+    }
+    for (issuer, new) in is.iter().filter(|(k, _)| !was.contains_key(*k)) {
+        lines.push(format!("  + issuer {issuer}\n      {new}"));
     }
 }
 
@@ -148,10 +267,9 @@ mod tests {
     use super::*;
     use crate::trust::FreshnessLimit;
     use olympus_crypto::trust_list::{
-        RotationPolicy, RotationPolicyProfile, TrustRole, TrustTransitionKind, TrustedIssuerEntry,
+        RotationPolicy, RotationPolicyProfile, TrustTransitionKind, TrustedIssuerEntry,
         TRUST_PQ_PUBLIC_KEY_LEN,
     };
-    use std::collections::{BTreeMap, BTreeSet};
     use uuid::Uuid;
 
     fn rules(production: bool) -> TrustRules {
@@ -251,5 +369,56 @@ mod tests {
         unset.freshness.max_age = FreshnessLimit::Unset;
         let missing = problem(active(), 10_110, &unset);
         assert!(missing.contains("is required in production"), "{missing}");
+    }
+    #[test]
+    fn a_successor_names_every_change_and_every_unchanged_role() {
+        let pubkey = |b: u8| PqPubKey::slh_dsa_sha2_256s([b; TRUST_PQ_PUBLIC_KEY_LEN]);
+        let hex = |b: u8| hex::encode([b; TRUST_PQ_PUBLIC_KEY_LEN]);
+        let credential = TrustRole::CredentialAuthority;
+        let checkpoint = TrustRole::CheckpointAuthority;
+        let mut current = link(1, true, PRODUCTION).snapshot;
+        // A second role that only the predecessor's window change leaves alone.
+        current.active_roles.insert(checkpoint);
+        let policy = current.rotation_policies[&credential].clone();
+        current.rotation_policies.insert(checkpoint, policy);
+        current.recovery_keys.insert(checkpoint, pubkey(4));
+
+        let same = successor_changes(&current, &current).join("\n");
+        assert!(same.contains("role credential_authority: unchanged"));
+        assert!(same.contains("role checkpoint_authority: unchanged"));
+        assert!(!same.contains("CHANGED"), "{same}");
+        assert!(!same.contains("revocation_authority"), "{same}");
+
+        let mut next = current.clone();
+        next.sequence = 2;
+        next.entries[0].valid_until -= 1;
+        next.entries.push(TrustedIssuerEntry {
+            pubkey: pubkey(0xCD),
+            ..next.entries[0].clone()
+        });
+        next.recovery_keys.insert(credential, pubkey(5));
+        let policy = next.rotation_policies.get_mut(&credential).expect("policy");
+        policy.signers = vec![pubkey(1), pubkey(6), pubkey(7)];
+        next.active_roles.remove(&checkpoint);
+        let text = successor_changes(&current, &next).join("\n");
+        for expected in [
+            "sequence: 1 -> 2".to_owned(),
+            "role credential_authority: CHANGED".to_owned(),
+            "policy: production 2 of 2 -> production 2 of 3".to_owned(),
+            format!("- signer slh-dsa-sha2-256s {}", hex(2)),
+            format!("+ signer slh-dsa-sha2-256s {}", hex(6)),
+            format!("recovery key: slh-dsa-sha2-256s {}", hex(3)),
+            format!("~ issuer slh-dsa-sha2-256s {}", hex(0xAB)),
+            format!("+ issuer slh-dsa-sha2-256s {}", hex(0xCD)),
+            "role checkpoint_authority: CHANGED".to_owned(),
+            "role is no longer active".to_owned(),
+        ] {
+            assert!(text.contains(&expected), "missing {expected:?} in {text}");
+        }
+        assert!(!text.contains(&format!("signer slh-dsa-sha2-256s {}", hex(1))));
+
+        next.entries.remove(0);
+        let text = successor_changes(&current, &next).join("\n");
+        assert!(text.contains(&format!("- issuer slh-dsa-sha2-256s {}", hex(0xAB))));
     }
 }
