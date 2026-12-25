@@ -19,7 +19,10 @@ name: Nightly Fuzz (3h)
 
 on:
   schedule:
-    - cron: "0 2 * * *" # 02:00 UTC daily
+    # 02:00 in New York: twelve runners for three hours leave little for pull
+    # requests, so this waits until the working evening is over.
+    - cron: "0 2 * * *"
+      timezone: "America/New_York"
   workflow_dispatch:
 
 concurrency:
