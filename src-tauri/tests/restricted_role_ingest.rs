@@ -24,8 +24,9 @@ mod checkpoint_pq_key;
 use std::ffi::OsString;
 
 use olympus_tauri_lib::anchoring::own_checkpoint::build_and_persist_for_shard;
-use olympus_tauri_lib::db::connect_external;
+use olympus_tauri_lib::db::{attach_external, connect_external};
 use olympus_tauri_lib::state::{self, AppState};
+use olympus_tauri_lib::trust::load_accepted_chain;
 use olympus_tauri_lib::{bootstrap, server};
 use reqwest::multipart::{Form, Part};
 use serde_json::Value;
@@ -252,6 +253,27 @@ async fn ingest_and_checkpoint_run_under_restricted_runtime_role() {
         ("olympus_ingest_runtime".to_owned(), false, false),
         "the pool under test must be the restricted runtime role"
     );
+
+    // `olympus-trust` attaches beside the node with DATABASE_URL alone, reads
+    // the trust list, and refuses a role or transport the node would refuse.
+    let operator_pool = attach_external(&runtime_url, false)
+        .await
+        .expect("operator commands attach beside the running node");
+    let chain = load_accepted_chain(&operator_pool)
+        .await
+        .expect("the runtime role reads the trust list");
+    assert!(chain.links.is_empty());
+    operator_pool.close().await;
+    for (url, production, reason) in [
+        (&migration_url, false, "must not be grantable"),
+        (&runtime_url, true, "sslmode=verify-full"),
+    ] {
+        let refused = attach_external(url, production)
+            .await
+            .expect_err("operator attach must be refused")
+            .to_string();
+        assert!(refused.contains(reason), "{refused}");
+    }
 
     // Bootstrap and state assembly mirror `common::init`, except every
     // write lands through the runtime pool: a forgotten grant fails here

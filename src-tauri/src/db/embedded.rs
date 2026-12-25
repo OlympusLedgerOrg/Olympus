@@ -11,6 +11,7 @@ use pg_embed::pg_access::{
 use pg_embed::pg_enums::PgAuthMethod;
 use pg_embed::pg_fetch::{PgFetchSettings, PG_V15};
 use pg_embed::postgres::{PgEmbed, PgSettings};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::PgPool;
 use std::fs::{File, OpenOptions};
 use std::path::Path;
@@ -62,6 +63,9 @@ const PG_DB: &str = "olympus";
 const EMBEDDED_PASSWORD_FILE: &str = "olympus-pg.password";
 
 const INSTANCE_LOCK_FILE: &str = "embedded-postgres.lock";
+
+/// How long an operator command waits for a running node's database.
+const ATTACH_TIMEOUT: Duration = Duration::from_secs(10);
 
 static EMBEDDED_POSTGRES_REAPER: OnceLock<Mutex<Vec<ArmedPostgres>>> = OnceLock::new();
 
@@ -163,8 +167,6 @@ fn cluster_is_initialised(data_dir: &Path) -> bool {
 }
 
 async fn open_embedded(app_data_dir: &Path, policy: ClusterPolicy) -> Result<EmbeddedDb, DbError> {
-    let data_dir = app_data_dir.join("olympus-pg");
-
     dbg_log(app_data_dir, "=== init_embedded start ===");
     let instance_lock = match acquire_instance_lock(app_data_dir) {
         Ok(lock) => lock,
@@ -176,6 +178,16 @@ async fn open_embedded(app_data_dir: &Path, policy: ClusterPolicy) -> Result<Emb
             return Err(error);
         }
     };
+    open_locked(app_data_dir, policy, instance_lock).await
+}
+
+/// The rest of [`open_embedded`], once the instance lock is held.
+async fn open_locked(
+    app_data_dir: &Path,
+    policy: ClusterPolicy,
+    instance_lock: EmbeddedInstanceLock,
+) -> Result<EmbeddedDb, DbError> {
+    let data_dir = app_data_dir.join("olympus-pg");
     // Under the lock, before any other access: nothing has been armed, so
     // refusing here needs no reaping and leaves the directory untouched.
     if policy == ClusterPolicy::RequireExisting && !cluster_is_initialised(&data_dir) {
@@ -191,6 +203,88 @@ async fn open_embedded(app_data_dir: &Path, policy: ClusterPolicy) -> Result<Emb
             Err(err)
         }
     }
+}
+
+/// A node's embedded database, opened by an operator command.
+pub enum EmbeddedAccess {
+    /// No node was running: this process holds the instance lock and started
+    /// the cluster, as [`open_existing_embedded`] does.
+    Stopped(Box<EmbeddedDb>),
+    /// A node is running: this is a second connection to its cluster.
+    Running(PgPool),
+}
+
+/// Open a node's existing embedded database whether or not the node is
+/// running. For operator commands whose writes are safe beside a live node
+/// because they serialise in the database (the ADR-0041 trust store does).
+/// Genesis needs exclusive access and keeps using [`open_existing_embedded`].
+///
+/// The instance lock decides which case applies. A stopped node's cluster is
+/// started here, which applies pending migrations. A running node's cluster is
+/// never migrated: see [`attach_running`].
+pub async fn open_or_attach_embedded(app_data_dir: &Path) -> Result<EmbeddedAccess, DbError> {
+    let data_dir = app_data_dir.join("olympus-pg");
+    if !cluster_is_initialised(&data_dir) {
+        return Err(DbError::NoExistingCluster(data_dir.display().to_string()));
+    }
+    match acquire_instance_lock(app_data_dir) {
+        Ok(lock) => open_locked(app_data_dir, ClusterPolicy::RequireExisting, lock)
+            .await
+            .map(|db| EmbeddedAccess::Stopped(Box::new(db))),
+        Err(DbError::InstanceLocked(_)) => attach_running(app_data_dir, &data_dir)
+            .await
+            .map(EmbeddedAccess::Running),
+        Err(error) => Err(error),
+    }
+}
+
+/// Connect to the cluster a running node owns, with the credential file in the
+/// node's private data directory. Nothing is started, repaired or migrated.
+///
+/// The password is sent only once `postmaster.pid`, inside that directory,
+/// names a live process on this port: a client answers whatever authentication
+/// request the listener makes, so an unrelated one must never be asked. The
+/// server must then report this data directory and exactly this binary's
+/// migrations.
+async fn attach_running(app_data_dir: &Path, data_dir: &Path) -> Result<PgPool, DbError> {
+    let refused = |reason: String| DbError::AttachRefused(reason);
+    super::external::refuse_ambient_pg_env()?;
+    match probe_postmaster_presence(&data_dir.join("postmaster.pid"), data_dir, pg_port()) {
+        PidPresence::Live(_) => {}
+        other => {
+            return Err(refused(format!(
+                "another process holds the data directory, but its database is not running on \
+                 port {} ({}); if the node is starting or stopping, try again, and set \
+                 OLYMPUS_PG_PORT to the node's value",
+                pg_port(),
+                other.safe_message()
+            )))
+        }
+    }
+    let password = read_embedded_password(app_data_dir)?
+        .ok_or_else(|| refused(format!("{EMBEDDED_PASSWORD_FILE} is missing")))?;
+    let options = PgConnectOptions::new_without_pgpass()
+        .host("127.0.0.1")
+        .port(pg_port())
+        .username(PG_USER)
+        .password(&password)
+        .database(PG_DB)
+        .ssl_mode(PgSslMode::Disable);
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(ATTACH_TIMEOUT)
+        .connect_with(options)
+        .await?;
+    let served: String = sqlx::query_scalar("SELECT current_setting('data_directory')")
+        .fetch_one(&pool)
+        .await?;
+    if std::fs::canonicalize(served)? != std::fs::canonicalize(data_dir)? {
+        return Err(refused(
+            "the server on this port serves another data directory".to_owned(),
+        ));
+    }
+    super::require_current_schema(&pool).await?;
+    Ok(pool)
 }
 
 /// Report an embedded-database startup failure without mutating the cluster.

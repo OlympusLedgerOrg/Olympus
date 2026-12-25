@@ -21,6 +21,9 @@
 //!    branch, which every launch after the very first one takes, and which
 //!    additionally covers stored-credential reuse and migration idempotence.
 //!
+//! Between and after them, `open_or_attach_embedded` (operator commands) is
+//! checked beside the running owner and with no owner left.
+//!
 //! Database: always an embedded cluster, on whatever port `db::pg_port()`
 //! resolves — `OLYMPUS_PG_PORT` when it is set and valid (audit G-P2-2),
 //! otherwise the 5433 default. The test reads that function rather than a
@@ -28,7 +31,7 @@
 //! serial job in `scripts/embedded-postgres-tests.sh` exists because whichever
 //! port that is, this test owns it exclusively.
 
-use olympus_tauri_lib::db::{self, EmbeddedDb};
+use olympus_tauri_lib::db::{self, EmbeddedAccess, EmbeddedDb};
 use sqlx::Row;
 use std::net::TcpListener;
 use std::path::Path;
@@ -200,6 +203,44 @@ fn applied_migration_count_is_stable(applied: i64, phase: &str) {
     }
 }
 
+/// `open_or_attach_embedded` finds the instance lock held, so it must connect
+/// to the owner's cluster without disturbing it, and must refuse a cluster
+/// whose migrations are not this build's instead of migrating it.
+async fn attach_beside_the_running_owner(owner: &EmbeddedDb, app_data_dir: &Path) {
+    let attach = || db::open_or_attach_embedded(app_data_dir);
+    match attach().await {
+        Ok(EmbeddedAccess::Running(pool)) => {
+            let shared: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations")
+                .fetch_one(&pool)
+                .await
+                .expect("query over the attached connection");
+            assert!(shared > 0, "attached to an unmigrated database");
+            pool.close().await;
+        }
+        Ok(EmbeddedAccess::Stopped(_)) => panic!("two owners of one cluster"),
+        Err(error) => panic_with_debug_log(app_data_dir, "attach beside the owner", &error),
+    }
+
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+         VALUES (99999999, 'a later release', TRUE, '\\x00', 0)",
+    )
+    .execute(&owner.pool)
+    .await
+    .expect("pretend a newer schema");
+    let refused = attach().await.err().expect("another release is refused");
+    assert!(
+        refused
+            .to_string()
+            .contains("its schema is not this tool's"),
+        "{refused}"
+    );
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 99999999")
+        .execute(&owner.pool)
+        .await
+        .expect("the owner still works; restore its schema record");
+}
+
 #[tokio::test]
 async fn init_embedded_boots_migrates_and_survives_a_restart() {
     require_free_pg_port();
@@ -218,6 +259,9 @@ async fn init_embedded_boots_migrates_and_survives_a_restart() {
     );
     assert_pool_is_live_and_migrated(&cold, app_data_dir, "cold start").await;
 
+    // ── Phase 1b: an operator command attaches beside the running owner ──
+    attach_beside_the_running_owner(&cold, app_data_dir).await;
+
     cold.pool.close().await;
     drop(cold);
     wait_for_pg_port_release();
@@ -234,5 +278,16 @@ async fn init_embedded_boots_migrates_and_survives_a_restart() {
 
     warm.pool.close().await;
     drop(warm);
+    wait_for_pg_port_release();
+
+    // ── Phase 3: with no owner left, the same call starts the cluster itself ──
+    match db::open_or_attach_embedded(app_data_dir).await {
+        Ok(EmbeddedAccess::Stopped(owner)) => {
+            assert_pool_is_live_and_migrated(&owner, app_data_dir, "operator open").await;
+            owner.pool.close().await;
+        }
+        Ok(EmbeddedAccess::Running(_)) => panic!("attached to a cluster nobody is running"),
+        Err(error) => panic_with_debug_log(app_data_dir, "operator open", &error),
+    }
     wait_for_pg_port_release();
 }
