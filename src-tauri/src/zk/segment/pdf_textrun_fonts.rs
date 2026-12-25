@@ -20,10 +20,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use super::{decode_content_stream, is_ws};
-use crate::zk::pdf_placement::{dict_value, MAX_PARENT_DEPTH};
+use crate::zk::pdf_placement::FontDicts;
 use crate::zk::pdf_syntax::{
     balanced_dict, dict_region, find, is_delim, name_after, refs_after, skip_ws, value_after,
 };
+use crate::zk::segment::text_copies::{TooMuchWork, Work};
 
 /// One character read from a show string: the text (`None` when the code has no
 /// known text) and the source offset of the code's first byte.
@@ -45,6 +46,10 @@ pub(super) type SubsetCode = (usize, u8, u32);
 /// has 65,536 codes, so a real CMap stays below this; one past it is treated as
 /// unreadable.
 const MAX_CMAP_ENTRIES: usize = 1 << 17;
+
+/// Most UTF-16 units one code may stand for (ISO 32000-1 §9.10.3: 512 bytes). A code
+/// with more has no text.
+const MAX_TEXT_UNITS: usize = 256;
 
 /// A `ToUnicode` CMap: its code lengths and its code-to-text map.
 #[derive(Debug, Default)]
@@ -214,14 +219,15 @@ impl CMap {
     }
 
     fn text(&self, code: u32) -> Option<String> {
+        let short = |units: &Vec<u16>| (units.len() <= MAX_TEXT_UNITS).then(|| units.clone());
         let units = match self.chars.get(&code) {
-            Some(units) => units.clone(),
+            Some(units) => short(units)?,
             None => {
                 let (low, (high, base)) = self.ranges.range(..=code).next_back()?;
                 if *high < code {
                     return None;
                 }
-                let mut units = base.clone();
+                let mut units = short(base)?;
                 let last = units.last_mut()?;
                 *last = last.wrapping_add((code - low) as u16);
                 units
@@ -255,7 +261,7 @@ fn code_length(bytes: &[u8], spaces: &[(Vec<u8>, Vec<u8>)], default: usize) -> u
 
 /// How a composite font cuts a show string into codes, and whether the codes
 /// are themselves Unicode.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 enum Codes {
     /// One byte each: every simple font.
     Single,
@@ -266,7 +272,7 @@ enum Codes {
     Utf8,
     Utf32,
     /// Cut by an embedded CMap's code space ranges.
-    Spaces(Vec<(Vec<u8>, Vec<u8>)>),
+    Spaces(Rc<CMap>),
     /// Cut by the `ToUnicode` map's own code space ranges.
     FromToUnicode,
 }
@@ -285,23 +291,38 @@ struct Font {
 }
 
 impl Font {
-    fn read(&self, bytes: &[(u8, usize)]) -> Vec<Read> {
-        let raw: Vec<u8> = bytes.iter().map(|&(b, _)| b).collect();
-        let mut out = Vec::with_capacity(raw.len());
-        for (i, code) in self.codes(&raw) {
-            match self.text(code) {
-                Some(text) => out.extend(text.chars().map(|c| (Some(c), bytes[i].1))),
-                None => out.push((None, bytes[i].1)),
-            }
-        }
-        out
+    fn read(&self, bytes: &[(u8, usize)], work: &mut Work) -> Result<Vec<Read>, TooMuchWork> {
+        let mut out = Vec::with_capacity(bytes.len());
+        self.for_each_code(bytes, work, |code, at, work| {
+            let Some(text) = self.text(code) else {
+                out.push((None, at));
+                return Ok(());
+            };
+            let before = out.len();
+            out.extend(text.chars().map(|c| (Some(c), at)));
+            work.charge((out.len() - before).saturating_sub(1))
+        })?;
+        Ok(out)
     }
 
-    /// The character codes of a show string, each with its index in `raw`.
-    fn codes<'b>(&self, raw: &'b [u8]) -> Vec<(usize, &'b [u8])> {
-        let mut out = Vec::with_capacity(raw.len());
+    /// Call `visit` with each character code of a show string and the source offset of
+    /// its first byte.
+    fn for_each_code(
+        &self,
+        bytes: &[(u8, usize)],
+        work: &mut Work,
+        mut visit: impl FnMut(&[u8], usize, &mut Work) -> Result<(), TooMuchWork>,
+    ) -> Result<(), TooMuchWork> {
+        let raw: Vec<u8> = bytes.iter().map(|&(b, _)| b).collect();
+        let spaces: &[_] = match &self.codes {
+            Codes::Spaces(map) => &map.spaces,
+            Codes::FromToUnicode => self.to_unicode.as_ref().map_or(&[], |map| &map.spaces),
+            _ => &[],
+        };
         let mut i = 0usize;
         while i < raw.len() {
+            // Every code is compared with every range.
+            work.charge(1 + spaces.len() / RANGES_PER_STEP)?;
             let rest = &raw[i..];
             let n = match &self.codes {
                 Codes::Single => 1,
@@ -317,16 +338,13 @@ impl Font {
                     _ => 1,
                 },
                 Codes::Utf32 => 4.min(rest.len()),
-                Codes::Spaces(spaces) => code_length(rest, spaces, 2),
-                Codes::FromToUnicode => {
-                    code_length(rest, self.to_unicode.as_ref().map_or(&[], |m| &m.spaces), 2)
-                }
+                Codes::Spaces(_) | Codes::FromToUnicode => code_length(rest, spaces, 2),
             }
             .max(1);
-            out.push((i, &rest[..n]));
+            visit(&rest[..n], bytes[i].1, work)?;
             i += n;
         }
-        out
+        Ok(())
     }
 
     fn text(&self, code: &[u8]) -> Option<String> {
@@ -500,17 +518,37 @@ fn refs_in(array: &[u8]) -> Vec<u32> {
         .collect()
 }
 
+/// The fonts one name can mean.
+type Fonts = Rc<[Rc<Font>]>;
+
+/// Code space ranges compared, or dictionary bytes scanned, in about the time one step
+/// of [`Work`] takes.
+const RANGES_PER_STEP: usize = 8;
+const BYTES_PER_STEP: usize = 8;
+
 /// The document's fonts, found by resource name from each content object.
+///
+/// Everything is read once and kept: a small document can name one font, encoding or
+/// dictionary from thousands of places.
 pub(super) struct FontTable<'a> {
     bodies: &'a BTreeMap<u32, (u16, Vec<u8>)>,
     dicts: BTreeMap<u32, &'a [u8]>,
-    /// Content object → the `/Font` dictionaries its font names can mean. A
-    /// content stream shared by several pages has one per page.
+    /// Content object, or an array object that lists several → the `/Font`
+    /// dictionaries its font names can mean. Text shared by several pages has one per
+    /// page.
     scopes: HashMap<u32, Vec<&'a [u8]>>,
-    fonts: HashMap<(u32, Vec<u8>), Vec<Rc<Font>>>,
+    /// Content object → the array objects that list it.
+    lists: HashMap<u32, Vec<u32>>,
+    /// By content object and name.
+    named: HashMap<(u32, Vec<u8>), Fonts>,
+    /// By `/Font` dictionary (its place in the document) and name.
+    entries: HashMap<(*const u8, Vec<u8>), Option<Rc<Font>>>,
+    /// By font dictionary.
+    fonts: HashMap<*const u8, Rc<Font>>,
     cmaps: HashMap<u32, Option<Rc<CMap>>>,
     /// Every `ToUnicode` map in the document, for text whose font is not known.
     all: Option<Vec<Rc<CMap>>>,
+    pub(super) work: Work,
 }
 
 impl<'a> FontTable<'a> {
@@ -519,10 +557,11 @@ impl<'a> FontTable<'a> {
             .iter()
             .map(|(&id, (_, body))| (id, dict_region(body)))
             .collect();
+        let mut font_dicts = FontDicts::default();
         let mut scopes: HashMap<u32, Vec<&[u8]>> = HashMap::new();
         for (&id, dict) in &dicts {
             // A form XObject, pattern or appearance stream has its own.
-            if let Some(fonts) = own_fonts(dict, &dicts) {
+            if let Some(fonts) = font_dicts.own(dict, &dicts).flatten() {
                 if find(&bodies[&id].1, b"stream").is_some() {
                     scopes.entry(id).or_default().push(fonts);
                 }
@@ -530,27 +569,43 @@ impl<'a> FontTable<'a> {
             if name_after(dict, b"/Type").as_deref() != Some("Page") {
                 continue;
             }
-            let Some(fonts) = page_fonts(id, &dicts) else {
+            let Some(fonts) = font_dicts.of_page(id, &dicts) else {
                 continue;
             };
             for content in refs_after(dict, b"/Contents") {
-                // `/Contents` may point at an array object that lists the streams.
-                let listed = dicts
-                    .get(&content)
-                    .filter(|d| d.get(skip_ws(d, 0)) == Some(&b'['))
-                    .map(|d| refs_in(d));
-                for stream in listed.unwrap_or_else(|| vec![content]) {
-                    scopes.entry(stream).or_default().push(fonts);
+                scopes.entry(content).or_default().push(fonts);
+            }
+        }
+        let mut lists: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut contents: Vec<u32> = scopes.keys().copied().collect();
+        contents.sort_unstable();
+        for content in contents {
+            // `/Contents` may point at an array object that lists the streams.
+            let array = dicts
+                .get(&content)
+                .filter(|d| d.get(skip_ws(d, 0)) == Some(&b'['));
+            for stream in array.map(|d| refs_in(d)).unwrap_or_default() {
+                let lists = lists.entry(stream).or_default();
+                if lists.last() != Some(&content) {
+                    lists.push(content);
                 }
             }
+        }
+        for fonts in scopes.values_mut() {
+            let mut seen = HashSet::new();
+            fonts.retain(|dict| seen.insert(dict.as_ptr()));
         }
         Self {
             bodies,
             dicts,
             scopes,
+            lists,
+            named: HashMap::new(),
+            entries: HashMap::new(),
             fonts: HashMap::new(),
             cmaps: HashMap::new(),
             all: None,
+            work: Work::default(),
         }
     }
 
@@ -567,105 +622,137 @@ impl<'a> FontTable<'a> {
         name: Option<&[u8]>,
         bytes: &[(u8, usize)],
         remaining: &mut usize,
-    ) -> ShownText {
+    ) -> Result<ShownText, TooMuchWork> {
         if let Some(name) = name {
-            let fonts = self.resolve(obj, name, remaining);
+            let fonts = self.resolve(obj, name, remaining)?;
             if !fonts.is_empty() {
-                return ShownText {
-                    readings: fonts.iter().map(|f| f.read(bytes)).collect(),
-                    one_byte_codes: fonts.iter().any(|f| f.codes == Codes::Single),
-                };
+                let mut readings = Vec::new();
+                for font in fonts.iter() {
+                    self.work.charge(1)?;
+                    readings.push(font.read(bytes, &mut self.work)?);
+                }
+                return Ok(ShownText {
+                    readings,
+                    one_byte_codes: fonts.iter().any(|f| matches!(f.codes, Codes::Single)),
+                });
             }
         }
         let mut out: Vec<Vec<Read>> = Vec::new();
+        let mut seen = HashSet::new();
         for map in self.all_maps(remaining) {
+            self.work.charge(1)?;
             let font = Font {
                 codes: Codes::FromToUnicode,
                 to_unicode: Some(map),
                 differences: HashMap::new(),
                 subset: None,
             };
-            let read = font.read(bytes);
-            if read.iter().all(|(c, _)| c.is_some()) && !out.contains(&read) {
+            let read = font.read(bytes, &mut self.work)?;
+            if read.iter().all(|(c, _)| c.is_some()) && seen.insert(read.clone()) {
                 out.push(read);
             }
         }
         if out.is_empty() {
             out.push(bytes.iter().map(|&(b, at)| (raw_char(b), at)).collect());
         }
-        ShownText {
+        Ok(ShownText {
             readings: out,
             one_byte_codes: true,
-        }
+        })
     }
 
     /// The character codes of `bytes` in every subset font it may be shown with, each
     /// with the source offset of its first byte. White space is left out.
-    ///
-    /// `work` is charged for every font and code. `None` once it is spent: a content
-    /// stream shared by many pages has a font per page for each of its strings.
     pub(super) fn subset_codes(
         &mut self,
         obj: u32,
         name: &[u8],
         bytes: &[(u8, usize)],
         remaining: &mut usize,
-        work: &mut usize,
-    ) -> Option<Vec<(SubsetCode, usize)>> {
-        let raw: Vec<u8> = bytes.iter().map(|&(b, _)| b).collect();
+    ) -> Result<Vec<(SubsetCode, usize)>, TooMuchWork> {
         let mut out = Vec::new();
-        for font in self.resolve(obj, name, remaining) {
-            *work = work.checked_sub(1)?;
+        for font in self.resolve(obj, name, remaining)?.iter() {
+            self.work.charge(1)?;
             let Some(font_id) = font.subset else {
                 continue;
             };
-            let codes = font.codes(&raw);
-            *work = work.checked_sub(codes.len())?;
-            for (i, code) in codes {
+            font.for_each_code(bytes, &mut self.work, |code, at, _| {
                 let is_space = font
                     .text(code)
                     .is_some_and(|text| text.chars().all(char::is_whitespace));
                 // A code is at most four bytes.
                 if let Some(value) = code_value(code).filter(|_| !is_space) {
-                    out.push(((font_id, code.len() as u8, value), bytes[i].1));
+                    out.push(((font_id, code.len() as u8, value), at));
                 }
-            }
+                Ok(())
+            })?;
         }
-        Some(out)
+        Ok(out)
     }
 
-    fn resolve(&mut self, obj: u32, name: &[u8], remaining: &mut usize) -> Vec<Rc<Font>> {
+    fn resolve(
+        &mut self,
+        obj: u32,
+        name: &[u8],
+        remaining: &mut usize,
+    ) -> Result<Fonts, TooMuchWork> {
         let key = (obj, name.to_vec());
-        if let Some(fonts) = self.fonts.get(&key) {
-            return fonts.clone();
+        if let Some(fonts) = self.named.get(&key) {
+            return Ok(Rc::clone(fonts));
         }
-        let mut entry = b"/".to_vec();
-        entry.extend_from_slice(name);
-        let dicts: Vec<&[u8]> = self
-            .scopes
-            .get(&obj)
-            .into_iter()
+        let lists = self.lists.get(&obj).into_iter().flatten().copied();
+        let scopes: Vec<&[u8]> = std::iter::once(obj)
+            .chain(lists)
+            .filter_map(|id| self.scopes.get(&id))
             .flatten()
-            .filter_map(|fonts| {
-                let after = value_after(fonts, &entry)?;
-                match leading_ref(after) {
-                    Some(id) => self.dicts.get(&id).copied(),
-                    None => balanced_dict(after, skip_ws(after, 0)),
-                }
-            })
+            .copied()
             .collect();
         let mut seen = HashSet::new();
         let mut fonts = Vec::new();
-        for dict in dicts {
-            if seen.insert(dict.as_ptr()) {
-                fonts.push(Rc::new(self.font(dict, remaining)));
-            }
+        for scope in scopes {
+            self.work.charge(1)?;
+            let font = self.entry(scope, name, remaining)?;
+            fonts.extend(font.filter(|font| seen.insert(Rc::as_ptr(font))));
         }
-        self.fonts.insert(key, fonts.clone());
-        fonts
+        let fonts: Fonts = fonts.into();
+        self.named.insert(key, Rc::clone(&fonts));
+        Ok(fonts)
     }
 
-    fn font(&mut self, dict: &[u8], remaining: &mut usize) -> Font {
+    /// The font `name` means in one `/Font` dictionary.
+    fn entry(
+        &mut self,
+        scope: &'a [u8],
+        name: &[u8],
+        remaining: &mut usize,
+    ) -> Result<Option<Rc<Font>>, TooMuchWork> {
+        let key = (scope.as_ptr(), name.to_vec());
+        if let Some(font) = self.entries.get(&key) {
+            return Ok(font.clone());
+        }
+        self.work.charge(scope.len() / BYTES_PER_STEP)?;
+        let after = value_after(scope, &[b"/", name].concat());
+        let dict = after.and_then(|after| match leading_ref(after) {
+            Some(id) => self.dicts.get(&id).copied(),
+            None => balanced_dict(after, skip_ws(after, 0)),
+        });
+        let font = match dict {
+            None => None,
+            Some(dict) => Some(match self.fonts.get(&dict.as_ptr()) {
+                Some(font) => Rc::clone(font),
+                None => {
+                    let font = Rc::new(self.font(dict, remaining)?);
+                    self.fonts.insert(dict.as_ptr(), Rc::clone(&font));
+                    font
+                }
+            }),
+        };
+        self.entries.insert(key, font.clone());
+        Ok(font)
+    }
+
+    fn font(&mut self, dict: &[u8], remaining: &mut usize) -> Result<Font, TooMuchWork> {
+        self.work.charge(dict.len() / BYTES_PER_STEP)?;
         // A subset's name starts with six capitals and a plus (ISO 32000-1 §9.6.4). A
         // Type 3 font lists its letters one by one.
         let is_subset = name_after(dict, b"/Subtype").as_deref() == Some("Type3")
@@ -686,12 +773,14 @@ impl<'a> FontTable<'a> {
                 Some(id) => self.dicts.get(&id).copied(),
                 None => balanced_dict(after, skip_ws(after, 0)),
             });
-            return Font {
+            self.work
+                .charge(table.map_or(0, |table| table.len() / BYTES_PER_STEP))?;
+            return Ok(Font {
                 codes: Codes::Single,
                 to_unicode,
                 differences: table.map(differences).unwrap_or_default(),
                 subset,
-            };
+            });
         }
         // `/ToUnicode /Identity-H`: the codes are already UTF-16.
         let identity_text =
@@ -704,16 +793,16 @@ impl<'a> FontTable<'a> {
             Some(n) if n.contains("UTF32") => Codes::Utf32,
             Some(_) => Codes::FromToUnicode,
             None => match encoding_ref.and_then(|id| self.cmap(id, remaining)) {
-                Some(map) if !map.spaces.is_empty() => Codes::Spaces(map.spaces.clone()),
+                Some(map) if !map.spaces.is_empty() => Codes::Spaces(map),
                 _ => Codes::FromToUnicode,
             },
         };
-        Font {
+        Ok(Font {
             codes,
             to_unicode,
             differences: HashMap::new(),
             subset,
-        }
+        })
     }
 
     fn cmap(&mut self, id: u32, remaining: &mut usize) -> Option<Rc<CMap>> {
@@ -753,32 +842,17 @@ impl<'a> FontTable<'a> {
     }
 }
 
-/// The `/Font` dictionary of `dict`'s own `/Resources`.
-fn own_fonts<'a>(dict: &'a [u8], dicts: &BTreeMap<u32, &'a [u8]>) -> Option<&'a [u8]> {
-    dict_value(dict_value(dict, b"/Resources", dicts)?, b"/Font", dicts)
-}
-
-/// The `/Font` dictionary a page uses. The nearest `/Resources` up the `/Parent`
-/// chain wins, because resource dictionaries do not merge.
-fn page_fonts<'a>(page: u32, dicts: &BTreeMap<u32, &'a [u8]>) -> Option<&'a [u8]> {
-    let mut id = page;
-    for _ in 0..MAX_PARENT_DEPTH {
-        let dict = *dicts.get(&id)?;
-        if dict_value(dict, b"/Resources", dicts).is_some() {
-            return own_fonts(dict, dicts);
-        }
-        id = *refs_after(dict, b"/Parent").first()?;
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn read(font: &Font, bytes: &[u8]) -> Vec<Option<char>> {
         let at: Vec<(u8, usize)> = bytes.iter().copied().zip(0..).collect();
-        font.read(&at).into_iter().map(|(c, _)| c).collect()
+        font.read(&at, &mut Work::default())
+            .unwrap()
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect()
     }
 
     fn text(s: &str) -> Vec<Option<char>> {

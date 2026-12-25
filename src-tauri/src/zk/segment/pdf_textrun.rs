@@ -98,6 +98,9 @@ mod fonts;
 mod leaks;
 #[path = "pdf_textrun_letters.rs"]
 mod letters;
+#[cfg(test)]
+#[path = "pdf_textrun_limits.rs"]
+mod limits;
 #[path = "pdf_textrun_width.rs"]
 mod width;
 pub(crate) use width::measurable_words;
@@ -957,10 +960,9 @@ impl Segmenter for PdfTextRunSegmenter {
         manifest: &SegmentManifest,
         redacted_ids: &[u32],
     ) -> Result<(Vec<u8>, Vec<SegmentSpan>), SegmentError> {
-        for &id in redacted_ids {
-            if !manifest.segments.iter().any(|s| s.segment_id == id) {
-                return Err(SegmentError::UnknownSegment(id));
-            }
+        let known: HashSet<u32> = manifest.segments.iter().map(|s| s.segment_id).collect();
+        if let Some(&id) = redacted_ids.iter().find(|id| !known.contains(id)) {
+            return Err(SegmentError::UnknownSegment(id));
         }
         let bodies = logical_objects(bytes)?;
         let root_ref = extract_root_ref(bytes);
@@ -1016,7 +1018,7 @@ impl Segmenter for PdfTextRunSegmenter {
         // covers, such as a marked-content `/ActualText` (V8 audit). The
         // artifact copies those bytes verbatim, so hiding only the shown glyphs
         // would hand back the text the redactor meant to remove.
-        let found = leaks::redacted_text_leaks(&objs, &bodies, &redacted, &mut remaining);
+        let found = leaks::redacted_text_leaks(&objs, &bodies, &redacted, &mut remaining)?;
         if let Some(first) = found.copies.first() {
             return Err(SegmentError::RedactedTextElsewhere {
                 id: first.segment_id,
@@ -1033,12 +1035,7 @@ impl Segmenter for PdfTextRunSegmenter {
             });
         }
         let letters =
-            letters::words_with_unshared_letters(&objs, &bodies, &redacted, &mut remaining)
-                .ok_or_else(|| {
-                    malformed(
-                        "its text is shown in too many fonts to check for letters left in them",
-                    )
-                })?;
+            letters::words_with_unshared_letters(&objs, &bodies, &redacted, &mut remaining)?;
         if let Some(&id) = letters.first() {
             return Err(SegmentError::RedactedLetterInFont {
                 id,

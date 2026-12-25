@@ -287,6 +287,16 @@ All notable changes to the Olympus protocol are documented in this file.
     pre-existing no-window behavior — stripping or editing a V2 row's
     timestamp breaks its signature rather than downgrading it.
 
+### Fixed
+
+- **Crafted PDFs could stall a word redaction.** Before hiding words in a PDF, Olympus
+  looks for places that would still show them. Small files could make that take most of
+  a minute, or hundreds of megabytes of memory: thousands of pages that share one text,
+  font list or encoding, or a letter defined as a very long text. Shared parts are now
+  read once, and a document that still needs too much work is refused with that reason.
+  Results for other documents are unchanged. XML and Office files share the limit on
+  the search itself.
+
 ### Removed
 
 - **Verifiers stop accepting the Ed25519-signed V4 redaction bundle.** The

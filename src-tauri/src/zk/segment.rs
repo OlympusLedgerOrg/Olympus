@@ -272,6 +272,15 @@ pub enum SegmentError {
          or commit it at object granularity and redact the text and its font instead"
     )]
     RedactedLetterInFont { id: u32, count: usize },
+    /// Checking what the redaction would leave readable takes too many steps
+    /// (`text_copies::MAX_WORK`).
+    #[error(
+        "this document is too complex to check for what it would still show of the \
+         hidden text, for example because many pages share one text in different fonts, \
+         so it was not redacted; commit it at object granularity and redact whole objects \
+         instead"
+    )]
+    TooMuchToCheck,
     /// A redacted XML word is also readable in markup, which the skeleton leaf
     /// binds and no word leaf can hide.
     #[error(
