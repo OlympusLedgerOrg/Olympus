@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Tool for ADR-0041 trust-list transition files. Every command but
-//! `init-genesis` is offline: no database, no running server.
+//! Tool for ADR-0041 trust-list transition files. Only `init-genesis` and
+//! `status` open a database; every other command works on files alone.
 //!
 //! ```text
 //! olympus-trust inspect --file <transition.json>
@@ -12,6 +12,7 @@
 //!     --confirm-snapshot-digest <hex> --confirm-approval-message <hex>
 //! olympus-trust import-pins --template <genesis.json> --out <genesis.json>
 //!     [--credential-pins <file>] [--checkpoint-pins <file>] --compatibility-import
+//! olympus-trust status [--data-dir <node data dir>] [--development-rules]
 //! ```
 //!
 //! * `inspect` prints the snapshot digest and the exact 32-byte message an
@@ -56,7 +57,21 @@
 //!   warning also says that accepting the genesis does not yet narrow the
 //!   pin variables (ADR-0041 step 6).
 //!
+//! * `status` shows a node's accepted trust list: the Active snapshot with
+//!   every role's policy and issuers, any accepted successor still pending,
+//!   and which snapshot a node started now would serve, predicted with
+//!   startup's own checks. It writes no trust state and works whether or not the node is
+//!   running. `--data-dir` names a node with the embedded database: a running
+//!   node's is read over a second local connection, and a stopped node's is
+//!   started and stopped again, which applies pending migrations as a node
+//!   start would. Without it, `DATABASE_URL` names the external database.
+//!   Production rules always apply unless `--development-rules` is given, so
+//!   neither an unset nor a development `OLYMPUS_ENV` relaxes them; the flag
+//!   is refused where `OLYMPUS_ENV` asks for production. The freshness limits
+//!   come from the same variables as on the node: set them to its values.
+//!
 //! Exit status: 0 success, 1 the file does not verify or cannot be signed,
+//! or (`status`) the node would not serve its trust list as it stands,
 //! 2 usage or input error.
 
 use std::io::Read;
@@ -65,9 +80,14 @@ use std::process::ExitCode;
 
 use olympus_crypto::trust_list::snapshot_digest_v2;
 use olympus_crypto::trust_wire::{TrustTransitionFileV2, TrustTransitionFileWireV2};
+use olympus_tauri_lib::db::EmbeddedAccess;
 use olympus_tauri_lib::trust::offline::{add_approval, approval_message};
-use olympus_tauri_lib::trust::{validate_transition_offline, TrustFreshnessConfig};
+use olympus_tauri_lib::trust::report::{chain_report, TrustRules};
+use olympus_tauri_lib::trust::{
+    load_accepted_chain, validate_transition_offline, TrustFreshnessConfig, TrustTransitionError,
+};
 use rand::RngCore;
+use sqlx::PgPool;
 
 /// Approvals are ~60 KB of hex each; 4 MiB holds a full 16-signer file.
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -79,7 +99,8 @@ const USAGE: &str = "usage:
   olympus-trust init-genesis --file <genesis.json> --data-dir <node data dir>
       --confirm-snapshot-digest <hex> --confirm-approval-message <hex>
   olympus-trust import-pins --template <genesis.json> --out <genesis.json>
-      [--credential-pins <file>] [--checkpoint-pins <file>] --compatibility-import";
+      [--credential-pins <file>] [--checkpoint-pins <file>] --compatibility-import
+  olympus-trust status [--data-dir <node data dir>] [--development-rules]";
 
 struct Args {
     file: Option<PathBuf>,
@@ -94,6 +115,7 @@ struct Args {
     checkpoint_pins: Option<PathBuf>,
     allow_local_only: bool,
     compatibility_import: bool,
+    development_rules: bool,
 }
 
 fn parse(args: &[std::ffi::OsString]) -> Result<Args, String> {
@@ -110,6 +132,7 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Args, String> {
         checkpoint_pins: None,
         allow_local_only: false,
         compatibility_import: false,
+        development_rules: false,
     };
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -130,6 +153,10 @@ fn parse(args: &[std::ffi::OsString]) -> Result<Args, String> {
             }
             Some("--compatibility-import") if !parsed.compatibility_import => {
                 parsed.compatibility_import = true;
+                continue;
+            }
+            Some("--development-rules") if !parsed.development_rules => {
+                parsed.development_rules = true;
                 continue;
             }
             other => return Err(format!("unknown or repeated argument {other:?}")),
@@ -390,6 +417,116 @@ fn init_genesis(args: &Args) -> Result<ExitCode, String> {
                 Ok(ExitCode::from(1))
             }
         }
+    })
+}
+
+/// The rules a node command applies: production, unless the operator asks for
+/// development rules by flag. `OLYMPUS_ENV` alone never relaxes them.
+fn node_rules(args: &Args) -> Result<TrustRules, String> {
+    if args.development_rules
+        && std::env::var_os("OLYMPUS_ENV").is_some()
+        && olympus_tauri_lib::state::enforces_production_gates()
+    {
+        return Err(
+            "--development-rules is refused: OLYMPUS_ENV asks for production rules".to_owned(),
+        );
+    }
+    let rules = TrustRules {
+        production: !args.development_rules,
+        freshness: TrustFreshnessConfig::from_env(),
+    };
+    let name = if rules.production {
+        "production"
+    } else {
+        "development (--development-rules)"
+    };
+    println!("rules: {name}");
+    Ok(rules)
+}
+
+/// A node's database, opened whether or not the node is running.
+enum NodeDb {
+    Embedded(EmbeddedAccess),
+    External(PgPool),
+}
+
+impl NodeDb {
+    async fn open(data_dir: Option<&Path>, production: bool) -> Result<Self, String> {
+        let url = match std::env::var("DATABASE_URL") {
+            Ok(url) => Some(url),
+            Err(std::env::VarError::NotPresent) => None,
+            Err(e) => return Err(format!("DATABASE_URL: {e}")),
+        };
+        match (data_dir, url) {
+            (Some(_), Some(_)) => Err("--data-dir names an embedded database but DATABASE_URL is \
+                 set; unset it, or omit --data-dir to use the external database"
+                .to_owned()),
+            (None, None) => Err("name the node: --data-dir (its OLYMPUS_DATA_DIR), or \
+                 DATABASE_URL for an external database"
+                .to_owned()),
+            (Some(dir), None) => olympus_tauri_lib::db::open_or_attach_embedded(dir)
+                .await
+                .map(Self::Embedded)
+                .map_err(|e| e.to_string()),
+            (None, Some(url)) => olympus_tauri_lib::db::attach_external(&url, production)
+                .await
+                .map(Self::External)
+                .map_err(|e| e.to_string()),
+        }
+    }
+
+    fn describe(&self) -> &'static str {
+        match self {
+            Self::Embedded(EmbeddedAccess::Stopped(_)) => "embedded, node stopped",
+            Self::Embedded(EmbeddedAccess::Running(_)) => "embedded, node running",
+            Self::External(_) => "external (DATABASE_URL)",
+        }
+    }
+
+    fn pool(&self) -> &PgPool {
+        match self {
+            Self::Embedded(EmbeddedAccess::Stopped(db)) => &db.pool,
+            Self::Embedded(EmbeddedAccess::Running(pool)) | Self::External(pool) => pool,
+        }
+    }
+
+    /// Disconnect, and stop the cluster only if this process started it.
+    async fn close(self) {
+        self.pool().close().await;
+        if let Self::Embedded(EmbeddedAccess::Stopped(mut db)) = self {
+            if let Err(e) = db.pg.stop_db().await {
+                eprintln!("warning: embedded postgres did not stop cleanly: {e}");
+            }
+        }
+    }
+}
+
+fn status(args: &Args) -> Result<ExitCode, String> {
+    let rules = node_rules(args)?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("tokio runtime: {e}"))?;
+    runtime.block_on(async {
+        let db = NodeDb::open(args.data_dir.as_deref(), rules.production).await?;
+        println!("database: {}", db.describe());
+        let chain = load_accepted_chain(db.pool()).await;
+        db.close().await;
+        let report = match chain {
+            Ok(chain) => chain_report(&chain, now(), &rules),
+            Err(TrustTransitionError::Db(e)) => return Err(format!("database: {e}")),
+            Err(e) => {
+                println!("PROBLEM: the accepted chain does not verify: {e}");
+                return Ok(ExitCode::from(1));
+            }
+        };
+        for line in &report.lines {
+            println!("{line}");
+        }
+        for problem in &report.problems {
+            println!("PROBLEM: {problem}");
+        }
+        Ok(ExitCode::from(u8::from(!report.problems.is_empty())))
     })
 }
 
@@ -766,6 +903,7 @@ fn main() -> ExitCode {
         Some("verify") => verify(&args),
         Some("init-genesis") => init_genesis(&args),
         Some("import-pins") => import_pins(&args),
+        Some("status") => status(&args),
         other => Err(format!("unknown command {other:?}")),
     };
     match result {

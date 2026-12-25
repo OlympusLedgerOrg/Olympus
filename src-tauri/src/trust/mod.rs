@@ -34,6 +34,8 @@
 //!   genesis issuer entries.
 //! * **step 14 (offline half)** — [`offline`] and the `olympus-trust`
 //!   binary's `inspect`, `sign` and `verify`, which need no database.
+//! * **step 14 (database half, in part)** — [`report`] and `olympus-trust
+//!   status`, which also works while the node runs.
 //!
 //! * **step 6** — [`runtime`] holds the Active snapshot for verification
 //!   sites; credential issuers, revokers and quorum rosters, and checkpoint
@@ -68,6 +70,7 @@ pub mod genesis;
 pub mod import;
 pub mod offline;
 pub mod reconcile;
+pub mod report;
 pub mod resolver;
 pub mod runtime;
 pub mod scheduler;
