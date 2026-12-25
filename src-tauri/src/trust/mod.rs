@@ -83,8 +83,8 @@ pub use config::{FreshnessLimit, TrustFreshnessConfig};
 pub use reconcile::{reconcile_at_startup, TrustReconcileOutcome};
 pub use resolver::{KeyIdClass, SnapshotTrustResolver};
 pub use store::{
-    accept_candidate, activate_transition, check_pending_can_activate, load_accepted_chain,
-    load_accepted_files, load_candidate, open_candidates, stage_candidate,
+    accept_candidate, activate_transition, check_pending_can_activate, check_successor,
+    load_accepted_chain, load_accepted_files, load_candidate, open_candidates, stage_candidate,
     validate_transition_offline, AcceptedChain, AcceptedLink, OfflineValidation, OpenCandidate,
     StagedCandidate, TrustTransitionError,
 };

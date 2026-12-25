@@ -503,14 +503,47 @@ pub fn check_pending_can_activate(
     is_prod: bool,
 ) -> Result<(), TrustTransitionError> {
     for link in &chain.links[chain.active_len()..] {
-        check_activation_due(link, now.max(link.activation_at), config, is_prod).map_err(
-            |reason| TrustTransitionError::PendingPredecessorBlocked {
+        // A due link waits up to one scheduler poll for a running node, so it
+        // must still activate then, as `validate_transition` requires of a
+        // candidate.
+        let deadline = now.max(link.activation_at).saturating_add(POLL_SECS as i64);
+        check_activation_due(link, deadline, config, is_prod).map_err(|reason| {
+            TrustTransitionError::PendingPredecessorBlocked {
                 sequence: link.sequence,
                 reason: Box::new(reason),
-            },
-        )?;
+            }
+        })?;
     }
     Ok(())
+}
+
+/// The checks [`stage_candidate`] and [`accept_candidate`] apply to `file` as
+/// a successor to `chain`: the transition itself against the accepted tip,
+/// then every pending link. Historical links are judged as the store loads
+/// them, so a lifetime bound lowered since they were accepted applies only to
+/// `file` and to links that have still to activate. `olympus-trust accept`
+/// runs this before its prompt so that it refuses exactly what acceptance
+/// would.
+pub fn check_successor(
+    chain: &AcceptedChain,
+    file: &TrustTransitionFileV2,
+    now: i64,
+    config: &TrustFreshnessConfig,
+    is_prod: bool,
+) -> Result<(), TrustTransitionError> {
+    validate_successor(chain, file, now, config, is_prod).map(|_| ())
+}
+
+fn validate_successor(
+    chain: &AcceptedChain,
+    file: &TrustTransitionFileV2,
+    now: i64,
+    config: &TrustFreshnessConfig,
+    is_prod: bool,
+) -> Result<ValidatedTransition, TrustTransitionError> {
+    let validated = validate_transition(chain.tip(), file, now, config, is_prod)?;
+    check_pending_can_activate(chain, now, config, is_prod)?;
+    Ok(validated)
 }
 
 /// What a successful validation pins for the immutable candidate row:
@@ -1107,6 +1140,10 @@ pub struct OfflineValidation {
 /// (`olympus-trust verify`): it proves the file is a valid successor **of
 /// the snapshot the caller supplied**, not that that snapshot is this node's
 /// accepted tip. Acceptance re-validates against the real chain.
+///
+/// `previous` is held to the checks the store applies to an accepted link,
+/// not to the current lifetime bound: a renewal is how a list longer-lived
+/// than a newly lowered bound is replaced, and staging takes it.
 pub fn validate_transition_offline(
     previous: Option<&TrustListSnapshotV2>,
     file: &TrustTransitionFileV2,
@@ -1117,7 +1154,7 @@ pub fn validate_transition_offline(
     let tip = match previous {
         None => None,
         Some(snapshot) => {
-            snapshot.validate(config.max_lifetime.seconds())?;
+            snapshot.validate(None)?;
             Some(AcceptedLink {
                 candidate_id: Uuid::nil(),
                 kind: if snapshot.sequence == 1 {
@@ -1155,8 +1192,7 @@ pub async fn stage_candidate(
     is_prod: bool,
 ) -> Result<StagedCandidate, TrustTransitionError> {
     let chain = load_accepted_chain(pool).await?;
-    let validated = validate_transition(chain.tip(), file, now, config, is_prod)?;
-    check_pending_can_activate(&chain, now, config, is_prod)?;
+    let validated = validate_successor(&chain, file, now, config, is_prod)?;
 
     let candidate_id = Uuid::new_v4();
     let snapshot = &file.snapshot;
@@ -1345,8 +1381,7 @@ pub async fn accept_candidate(
     }
 
     let chain = load_accepted_chain_conn(&mut tx).await?;
-    let validated = validate_transition(chain.tip(), &file, now, config, is_prod)
-        .and_then(|ok| check_pending_can_activate(&chain, now, config, is_prod).map(|()| ok));
+    let validated = validate_successor(&chain, &file, now, config, is_prod);
     match validated {
         Err(error) => {
             // Record the rejection against the immutable candidate, keep the
