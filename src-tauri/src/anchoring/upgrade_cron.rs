@@ -11,8 +11,10 @@
 //! Bitcoin block).
 //!
 //! Tunable via `OLYMPUS_ANCHOR_OTS_UPGRADE_INTERVAL_SECS`
-//! (default 21600 = 6h, floored at 300s to avoid hammering the
-//! calendar).
+//! (default 1800 = 30 min, floored at 300s). The interval only bounds how
+//! soon a due receipt is noticed: each receipt carries its own next attempt
+//! time, so a shorter interval sends no extra calendar requests. Each tick
+//! drains every due receipt, in batches, up to [`MAX_BATCHES_PER_TICK`].
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,11 +25,13 @@ use tokio::task::JoinHandle;
 
 use super::{ots, store};
 
-/// Default cron tick: 6h. OTS commits to Bitcoin every hour or so and
-/// the upgraded proof requires ~6 confirmations on top, so a 6h cadence
-/// catches most receipts on the first or second tick without burning
-/// calendar bandwidth.
-pub const DEFAULT_UPGRADE_INTERVAL_SECS: u64 = 21600;
+/// Default cron tick: 30 min. Calendar traffic is paced per receipt by its
+/// stored backoff (5 min doubling to 6 h), not by this interval, so the tick
+/// only has to come round often enough that a due receipt waits little.
+/// It used to be 6 h, which with one 50-row batch per tick capped each stage
+/// at 200 receipts a day, below what three calendars and a few shards
+/// produce (audit A5-P2-3).
+pub const DEFAULT_UPGRADE_INTERVAL_SECS: u64 = 1800;
 
 /// Floor on the cron interval. OTS calendars publish rate limits in the
 /// ~1/hour range per submitter; 300s = 5min is below typical limits but
@@ -38,15 +42,40 @@ const MIN_UPGRADE_INTERVAL_SECS: u64 = 300;
 /// Delay before the first tick, long enough for startup to settle.
 ///
 /// It must not be the full interval: that wait restarts with the process, so
-/// an app closed within six hours of every launch would never upgrade a
+/// an app closed within one interval of every launch would never upgrade a
 /// receipt. Restarting often cannot hammer a calendar, because a receipt that
 /// was already tried carries its next attempt time in the database.
 const STARTUP_DELAY_SECS: u64 = 60;
 
-/// Number of pending receipts to attempt per tick. Bound so a backlog
-/// of thousands of receipts doesn't get fan-out into thousands of
-/// concurrent HTTP calls.
-const PER_TICK_LIMIT: i64 = 50;
+/// Receipts claimed per batch. A batch is leased and then worked one receipt
+/// at a time, so the bound keeps a batch well inside its 10-minute lease and
+/// a backlog never fans out into concurrent HTTP calls.
+const BATCH_LIMIT: i64 = 50;
+
+/// Batches one stage may work in one tick, so a tick drains up to 1,000
+/// due receipts and still ends. A batch shorter than [`BATCH_LIMIT`] means
+/// nothing more is due, and the stage stops early.
+const MAX_BATCHES_PER_TICK: usize = 20;
+
+/// Run `batch` until it claims fewer than [`BATCH_LIMIT`] rows or
+/// [`MAX_BATCHES_PER_TICK`] batches have run, and return the rows claimed.
+/// Every claimed row leaves the ready set (a new phase, or a next attempt
+/// time at least `RETRY_BASE_SECS` away), so later batches see new rows.
+async fn drain<F, Fut>(mut batch: F) -> Result<usize, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<usize, String>>,
+{
+    let mut claimed = 0;
+    for _ in 0..MAX_BATCHES_PER_TICK {
+        let this_batch = batch().await?;
+        claimed += this_batch;
+        if this_batch < BATCH_LIMIT as usize {
+            break;
+        }
+    }
+    Ok(claimed)
+}
 
 const RETRY_BASE_SECS: i64 = 5 * 60;
 const RETRY_MAX_SECS: i64 = 6 * 60 * 60;
@@ -122,7 +151,8 @@ pub fn spawn(
         .unwrap_or(DEFAULT_UPGRADE_INTERVAL_SECS)
         .max(MIN_UPGRADE_INTERVAL_SECS);
     tracing::info!(
-        "ots upgrade cron: starting (interval={interval_secs}s, per_tick_limit={PER_TICK_LIMIT})"
+        "ots upgrade cron: starting (interval={interval_secs}s, batch_limit={BATCH_LIMIT}, \
+         max_batches_per_tick={MAX_BATCHES_PER_TICK})"
     );
     Some(tokio::spawn(run_on_schedule(
         Duration::from_secs(STARTUP_DELAY_SECS),
@@ -132,12 +162,12 @@ pub fn spawn(
                 (pool.clone(), http.clone(), trusted_headers_path.clone());
             async move {
                 if ots_calendars_configured {
-                    if let Err(e) = upgrade_pending_receipts(&pool, &http).await {
+                    if let Err(e) = drain(|| upgrade_pending_receipts(&pool, &http)).await {
                         tracing::warn!("ots evidence cron: upgrade stage failed: {}", e);
                     }
                 }
                 if let Some(path) = trusted_headers_path.as_deref() {
-                    if let Err(e) = verify_upgraded_receipts(&pool, path).await {
+                    if let Err(e) = verify_all_upgraded_receipts(&pool, path).await {
                         tracing::warn!("ots evidence cron: verification stage failed: {}", e);
                     }
                 }
@@ -160,16 +190,17 @@ where
     }
 }
 
-/// One tick: list pending receipts, try to upgrade each, persist
-/// successes. Failures are logged but don't abort the tick — a single
-/// flaky calendar shouldn't lock the upgrade pipeline.
-async fn upgrade_pending_receipts(pool: &PgPool, http: &reqwest::Client) -> Result<(), String> {
-    let pending = store::claim_pending_ots(pool, PER_TICK_LIMIT)
+/// One batch: claim due pending receipts, try to upgrade each, persist
+/// successes, and return how many were claimed. Failures are logged but
+/// don't abort the batch — a single flaky calendar shouldn't lock the
+/// upgrade pipeline.
+async fn upgrade_pending_receipts(pool: &PgPool, http: &reqwest::Client) -> Result<usize, String> {
+    let pending = store::claim_pending_ots(pool, BATCH_LIMIT)
         .await
         .map_err(|e| format!("list pending: {}", e))?;
     if pending.is_empty() {
         tracing::debug!("ots upgrade cron: no pending receipts");
-        return Ok(());
+        return Ok(0);
     }
     let total = pending.len();
     let mut upgraded = 0usize;
@@ -257,10 +288,10 @@ async fn upgrade_pending_receipts(pool: &PgPool, http: &reqwest::Client) -> Resu
         }
     }
     tracing::info!(
-        "ots evidence cron: upgrade tick complete — {total} checked, {upgraded} upgraded, \
+        "ots evidence cron: upgrade batch complete — {total} checked, {upgraded} upgraded, \
          {still_pending} still pending, {errored} errored"
     );
-    Ok(())
+    Ok(total)
 }
 
 /// Stage 2: re-parse each upgraded receipt's embedded Bitcoin attestations and,
@@ -269,10 +300,10 @@ async fn upgrade_pending_receipts(pool: &PgPool, http: &reqwest::Client) -> Resu
 /// The stored blob is re-parsed rather than trusting the metadata summary
 /// written at upgrade time, so what gets attested is exactly the receipt a
 /// court would be handed.
-async fn verify_upgraded_receipts(
+async fn verify_all_upgraded_receipts(
     pool: &PgPool,
     trusted_headers_path: &Path,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     // Reload each tick so an operator can atomically replace the manifest with
     // newly confirmed headers without restarting Olympus. Invalid updates fail
     // closed before any row is leased or persisted as verified.
@@ -283,13 +314,21 @@ async fn verify_upgraded_receipts(
     .await
     .map_err(|e| format!("load trusted Bitcoin headers: task join failed: {e}"))?
     .map_err(|e| format!("load trusted Bitcoin headers: {e}"))?;
+    drain(|| verify_upgraded_receipts(pool, &trusted_headers)).await
+}
 
-    let claimed = store::claim_upgraded_unverified(pool, PER_TICK_LIMIT)
+/// One verification batch under an already-loaded manifest; returns how many
+/// receipts were claimed.
+async fn verify_upgraded_receipts(
+    pool: &PgPool,
+    trusted_headers: &super::ots_bitcoin::TrustedBitcoinHeaders,
+) -> Result<usize, String> {
+    let claimed = store::claim_upgraded_unverified(pool, BATCH_LIMIT)
         .await
         .map_err(|e| format!("list upgraded receipts: {e}"))?;
     if claimed.is_empty() {
         tracing::debug!("ots evidence cron: no upgraded receipts awaiting verification");
-        return Ok(());
+        return Ok(0);
     }
     let total = claimed.len();
     let mut verified = 0usize;
@@ -357,10 +396,10 @@ async fn verify_upgraded_receipts(
         }
     }
     tracing::info!(
-        "ots evidence cron: verification tick complete — {total} checked, {verified} verified, \
+        "ots evidence cron: verification batch complete — {total} checked, {verified} verified, \
          {awaiting} awaiting a newer header manifest, {errored} errored"
     );
-    Ok(())
+    Ok(total)
 }
 
 #[cfg(test)]
@@ -445,6 +484,79 @@ mod tests {
         // shouldn't be tighter than 60s.
         const { assert!(MIN_UPGRADE_INTERVAL_SECS >= 60) };
         const { assert!(STARTUP_DELAY_SECS < MIN_UPGRADE_INTERVAL_SECS) };
+    }
+
+    /// A tick works every due batch, not one: a stage with a backlog keeps
+    /// claiming full batches until a short one says nothing more is due
+    /// (audit A5-P2-3: one 50-row batch per tick could never catch up).
+    #[tokio::test]
+    async fn drain_keeps_claiming_until_a_short_batch() {
+        let full = BATCH_LIMIT as usize;
+        let mut backlog = vec![full, full, full, 7];
+        backlog.reverse();
+        let mut calls = 0;
+        let claimed = drain(|| {
+            calls += 1;
+            std::future::ready(Ok(backlog.pop().expect("drained past the short batch")))
+        })
+        .await
+        .unwrap();
+        assert_eq!((claimed, calls), (3 * full + 7, 4));
+
+        // An empty first batch stops at once.
+        let mut calls = 0;
+        let claimed = drain(|| {
+            calls += 1;
+            std::future::ready(Ok(0))
+        })
+        .await
+        .unwrap();
+        assert_eq!((claimed, calls), (0, 1));
+    }
+
+    /// A tick still ends when every batch is full.
+    #[tokio::test]
+    async fn drain_stops_at_the_batch_cap() {
+        let mut calls = 0;
+        let claimed = drain(|| {
+            calls += 1;
+            std::future::ready(Ok(BATCH_LIMIT as usize))
+        })
+        .await
+        .unwrap();
+        assert_eq!(calls, MAX_BATCHES_PER_TICK);
+        assert_eq!(claimed, MAX_BATCHES_PER_TICK * BATCH_LIMIT as usize);
+    }
+
+    /// A failed claim ends the stage for this tick, as before.
+    #[tokio::test]
+    async fn drain_stops_at_a_failed_batch() {
+        let mut calls = 0;
+        let error = drain(|| {
+            calls += 1;
+            std::future::ready(if calls == 1 {
+                Ok(BATCH_LIMIT as usize)
+            } else {
+                Err("list pending: connection refused".to_owned())
+            })
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(
+            (error.as_str(), calls),
+            ("list pending: connection refused", 2)
+        );
+    }
+
+    /// The default tick drains a day's receipts many times over: 20 batches
+    /// of 50 every 30 minutes, against the one batch every 6 hours before.
+    #[test]
+    fn default_cadence_outpaces_a_busy_node() {
+        let ticks_per_day = 86_400 / DEFAULT_UPGRADE_INTERVAL_SECS as usize;
+        let capacity = ticks_per_day * MAX_BATCHES_PER_TICK * BATCH_LIMIT as usize;
+        // Hourly anchoring of three shards to three calendars.
+        let submitted_per_day = 24 * 3 * 3;
+        assert!(capacity >= 100 * submitted_per_day, "{capacity}");
     }
 
     #[test]
