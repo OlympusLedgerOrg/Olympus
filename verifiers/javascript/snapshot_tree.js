@@ -146,6 +146,25 @@ function checkCanonicalPadding(siblings, index, size) {
   });
 }
 
+// No empty-slot value where the path claims an occupied slot: the leaf must
+// not be empty[0], and a sibling whose range starts below `size` must not be
+// empty[level]. Without this a signer can append empty[0] and present one
+// root at two sizes (deep audit C1-P3-2).
+function checkNoEmptyInOccupied(leaf, siblings, index, size) {
+  const empty = emptyHashes();
+  if (equal(hash32(leaf, "leaf"), empty[0])) {
+    throw new SnapshotTreeError("empty_leaf", "leaf is the empty-slot value");
+  }
+  siblings.forEach((sibling, level) => {
+    if (siblingRangeStart(index, level) < size && equal(hash32(sibling, "sibling"), empty[level])) {
+      throw new SnapshotTreeError(
+        "empty_occupied_node",
+        `sibling at height ${level} covers occupied slots but is the empty subtree`,
+      );
+    }
+  });
+}
+
 function fold(leaf, siblings, bits) {
   let acc = hash32(leaf, "leaf");
   siblings.forEach((sib, level) => {
@@ -193,6 +212,7 @@ function verifyInclusion(leaf, siblings, bits, index, size, root) {
   if (!equal(fold(leaf, siblings, bits), hash32(root, "root"))) {
     throw new SnapshotTreeError("root_mismatch", "path does not fold to the signed root");
   }
+  checkNoEmptyInOccupied(leaf, siblings, derivedIndex, sizeNumber);
 }
 
 /** Throw unless appending `leaf` turns `priorRoot` (size - 1) into `newRoot` (size). */
@@ -209,6 +229,7 @@ function verifyAppend(leaf, siblings, bits, index, size, priorRoot, newRoot) {
   if (!equal(fold(leaf, siblings, bits), hash32(newRoot, "newRoot"))) {
     throw new SnapshotTreeError("root_mismatch", "path does not fold to the new root");
   }
+  checkNoEmptyInOccupied(leaf, siblings, derivedIndex, sizeNumber);
 }
 
 // Minimal aligned-subtree partition of [start, end) as [start, height]
@@ -268,7 +289,9 @@ function consistencyDigest(shardId, priorSize, priorRoot, size, root, nodes) {
 /**
  * Throw unless the size-`size` tree extends the size-`priorSize` tree:
  * frontier cover then suffix cover, exact node count, envelope digest,
- * both folds with canonical empty padding. Roots must be authenticated.
+ * both folds with canonical empty padding, then no node equal to the empty
+ * subtree at its height (every node covers occupied slots). Roots must be
+ * authenticated.
  */
 function verifyConsistency(shardId, priorSize, priorRoot, size, root, nodes, digest) {
   const sizeNumber = checkSize(size);
@@ -324,6 +347,7 @@ function verifyConsistency(shardId, priorSize, priorRoot, size, root, nodes, dig
     }
     return;
   }
+  const suffix = coverPositions(priorNumber, sizeNumber);
   if (
     !equal(
       foldCover(nodes.slice(0, frontier.length), frontier, priorNumber),
@@ -332,10 +356,19 @@ function verifyConsistency(shardId, priorSize, priorRoot, size, root, nodes, dig
   ) {
     throw new SnapshotTreeError("prior_root_mismatch", "frontier does not fold to the prior root");
   }
-  const positions = frontier.concat(coverPositions(priorNumber, sizeNumber));
+  const positions = frontier.concat(suffix);
   if (!equal(foldCover(nodes, positions, sizeNumber), hash32(root, "root"))) {
     throw new SnapshotTreeError("root_mismatch", "frontier+suffix does not fold to the root");
   }
+  const empty = emptyHashes();
+  positions.forEach(([, height], i) => {
+    if (equal(hash32(nodes[i], "node"), empty[height])) {
+      throw new SnapshotTreeError(
+        "empty_occupied_node",
+        `node ${i} at height ${height} covers occupied slots but is the empty subtree`,
+      );
+    }
+  });
 }
 
 module.exports = {
