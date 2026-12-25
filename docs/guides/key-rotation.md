@@ -291,8 +291,11 @@ stopped.
 
 **Which rules.** Production rules apply unless you pass `--development-rules`, whatever `OLYMPUS_ENV`
 says. Set `OLYMPUS_TRUST_LIST_MAX_AGE_SECS` and `OLYMPUS_TRUST_LIST_MAX_LIFETIME_SECS` to **the node's
-values**. With looser values, `accept` can commit to a snapshot that the node then refuses to activate,
-and its sequence number cannot be used again.
+values**. `accept` refuses a snapshot that those limits would already make stale at its `activation_at`,
+but it can only judge by the values you give it. With looser ones it can commit to a snapshot that the
+node never activates. Its sequence number is then used up, and no later list can activate behind it. The
+same happens if the node is stopped from `activation_at` until the snapshot is no longer fresh, so leave
+room between the two.
 
 ### Procedure
 
@@ -304,6 +307,10 @@ and its sequence number cannot be used again.
    olympus-trust reconstruct --data-dir "$DATA_DIR" --out-dir ./accepted
    ```
 
+   Use the export only if the command exited 0 and ended with `reconstructed N accepted transition(s)`.
+   It writes to `accepted.partial` and renames that to `accepted` when every file is complete. If a
+   `.partial` directory is left over, the export failed: delete it and run the command again.
+
 2. Copy the highest-numbered file and edit the copy into the successor:
    - set `kind` to `rotation`, empty `approvals`, and remove `genesis_approval_policy`,
      `recovery_role` and `recovery_reason` if present;
@@ -311,9 +318,7 @@ and its sequence number cannot be used again.
      `reconstruct` printed for the file you copied;
    - set `issued_at`, `activation_at` and `expires_at` (Unix seconds). `activation_at` may not be
      earlier than the predecessor's;
-   - change the keys. Copy the window of every key you still trust unchanged. Close the window of a key
-     you retire. **Drop a compromised key**, because a closed window still verifies what it signed.
-     A new key's window may not start before `issued_at`.
+   - set each key's window, as described under [Key windows in a renewal](#key-windows-in-a-renewal).
 3. Each signer compares `olympus-trust inspect --file next.json` with the others over a separate
    channel, and keeps the `snapshot_digest`. They then sign in turn. Every role that changes needs its
    threshold of signatures under the policy in the **current** list; a renewal that changes no role, or
@@ -344,6 +349,35 @@ and its sequence number cannot be used again.
 6. The node activates the snapshot itself once `activation_at` has passed: within a minute while
    running, otherwise at its next start. There is no command to activate one early. Confirm that
    `status` shows it as `active`, then run `reconstruct` again and keep the files off the host.
+
+### Key windows in a renewal
+
+A new `expires_at` does **not** extend any key. Each key stops being trusted at its own `valid_until`,
+even while the list itself is fresh, and `status` does not warn about it: it prints each issuer's window
+for you to check. Decide for every key:
+
+| Key | `valid_from` | `valid_until` |
+| --- | --- | --- |
+| Still trusted | Copy unchanged | **Extend** past the next planned renewal, at most to the new `expires_at` |
+| Retired | Copy unchanged | The moment it retired. Never extend it; what it signed before then still verifies |
+| Compromised | Remove the key from the list | A closed window would still verify what it signed |
+| New | `issued_at` or later | At most the new `expires_at` |
+
+Never move a `valid_from` earlier: the node refuses a list that adds to the past. Renew before a key's
+window ends. Once it has ended, a later list cannot extend it across the gap, and you need a new key.
+
+For example, a list issued on 1 March expires on 1 June, and its checkpoint key is valid from 1 March to
+1 June. The renewal issued on 1 May expires on 1 August:
+
+| | Issued | List expires | Key `valid_from` | Key `valid_until` |
+| --- | --- | --- | --- | --- |
+| Current list | 1 March | 1 June | 1 March | 1 June |
+| Wrong renewal | 1 May | 1 August | 1 March | 1 June: the key stops counting two months early |
+| Right renewal | 1 May | 1 August | 1 March | 1 August |
+
+Extending a window changes that role, so it needs the role's threshold of signatures.
+
+### Special cases
 
 **Changing the node's own checkpoint or credential key.** The node does not sign checkpoints under a
 key the Active list does not grant at that moment. Grant the successor key from `activation_at` in the

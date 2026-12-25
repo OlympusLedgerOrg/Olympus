@@ -472,7 +472,14 @@ async fn reconstruct_beside_the_running_node(
         Some(2),
         "an existing directory is never reused: {text}"
     );
-    assert!(text.contains("File exists"), "{text}");
+    assert!(text.contains("export already exists"), "{text}");
+    // What an interrupted export leaves is refused too, and never completed.
+    let interrupted = dir.join("interrupted");
+    std::fs::create_dir(dir.join("interrupted.partial")).expect("leftover");
+    let (code, text) = reconstruct(&interrupted);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("interrupted.partial"), "{text}");
+    assert!(!interrupted.exists(), "no partial export under this name");
 
     // Superuser SQL stands in for a damaged database: drop one approval.
     let id = uuid::Uuid::parse_str(candidate).expect("id");

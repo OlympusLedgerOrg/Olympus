@@ -80,7 +80,8 @@
 //!   list, the new sequence number and what changes for each role, then waits
 //!   for the snapshot digest to be typed at a terminal: use the one the
 //!   signers compared with `inspect`, not one read from this node. An
-//!   accepted sequence number can never be given to another snapshot. The
+//!   accepted sequence number can never be given to another snapshot, so one
+//!   that would be stale by its own `activation_at` is refused. The
 //!   node activates the snapshot itself, never before the signed
 //!   `activation_at`: within a minute while running, otherwise at its next
 //!   start. There is no command to activate one early.
@@ -88,7 +89,8 @@
 //! * `reconstruct` rebuilds the accepted list from the database, checking
 //!   every digest, link and approval again, and writes each accepted
 //!   transition back out as its signed file, `<sequence>-<kind>.json`, in a
-//!   directory it creates. Keep them off the host: they are the predecessor
+//!   directory it creates. The directory appears under its name only when
+//!   every file is complete. Keep them off the host: they are the predecessor
 //!   for `verify --previous`, the starting point for the next rotation, and
 //!   the record of what a restored older database has lost.
 //!
@@ -110,9 +112,9 @@ use olympus_tauri_lib::db::EmbeddedAccess;
 use olympus_tauri_lib::trust::offline::{add_approval, approval_message};
 use olympus_tauri_lib::trust::report::{chain_report, successor_changes, timestamp, TrustRules};
 use olympus_tauri_lib::trust::{
-    accept_candidate, load_accepted_chain, load_accepted_files, load_candidate, open_candidates,
-    stage_candidate, validate_transition_offline, AcceptedChain, AcceptedLink,
-    TrustFreshnessConfig, TrustTransitionError,
+    accept_candidate, check_pending_can_activate, load_accepted_chain, load_accepted_files,
+    load_candidate, open_candidates, stage_candidate, validate_transition_offline, AcceptedChain,
+    AcceptedLink, TrustFreshnessConfig, TrustTransitionError,
 };
 use rand::RngCore;
 use sqlx::PgPool;
@@ -715,6 +717,7 @@ fn accept(args: &Args) -> Result<ExitCode, String> {
             &rules.freshness,
             rules.production,
         )?;
+        check_pending_can_activate(&chain, now(), &rules.freshness, rules.production)?;
         println!("\nCURRENT LIST");
         print_report(&chain, &rules);
         println!(
@@ -765,20 +768,31 @@ fn reconstruct(args: &Args) -> Result<ExitCode, String> {
         println!("no accepted genesis: there is nothing to reconstruct");
         return Ok(ExitCode::SUCCESS);
     }
-    // Fails if it exists, so one export never mixes with another.
-    std::fs::create_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // Never replace or mix with an earlier export, and never leave a partial
+    // one under the requested name: a file that fails to write leaves only
+    // the `.partial` directory.
+    if std::fs::symlink_metadata(dir).is_ok() {
+        return Err(format!("{} already exists", dir.display()));
+    }
+    let mut partial = dir.as_os_str().to_owned();
+    partial.push(".partial");
+    let partial = PathBuf::from(partial);
+    std::fs::create_dir(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+    let mut written = Vec::with_capacity(files.len());
     for file in &files {
         let name = format!(
             "{:04}-{}.json",
             file.snapshot.sequence,
             file.kind.wire_tag()
         );
-        let path = dir.join(name);
-        write_new(&path, file)?;
+        write_new(&partial.join(&name), file)?;
+        written.push((name, hex::encode(snapshot_digest_v2(&file.snapshot))));
+    }
+    std::fs::rename(&partial, dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for (name, digest) in written {
         println!(
-            "wrote {} snapshot_digest {}",
-            path.display(),
-            hex::encode(snapshot_digest_v2(&file.snapshot))
+            "wrote {} snapshot_digest {digest}",
+            dir.join(name).display()
         );
     }
     println!("reconstructed {} accepted transition(s)", files.len());
