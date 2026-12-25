@@ -1,7 +1,8 @@
 # ADR-0022: Lazy deep-node storage (persist-shallow, recompute-deep) for the persistent SMT
 
-- **Status:** Accepted (decisions locked — see "Resolved decisions"); implemented (read path PR #1175; write-path lazy flush + migration `0044` in this PR). **Amended 2026-12-25:** `K` is 96, not 72 (Amendment 1, migration `0086`).
+- **Status:** Accepted (decisions locked — see "Resolved decisions"); implemented (read path PR #1175; write-path lazy flush + migration `0044` in this PR)
 - **Date:** 2026-06-04
+- **Amended:** 2026-12-25, `K` is 96, not 72 (Amendment 1, migration `0086`)
 - **Supersedes / builds on:** ADR-0005 (structured leaf prefix + shard binding), migration `0043` (packed node bit-paths, PR #1172)
 - **Evidence:** PR #1173 `smt_node_depth_histogram` measurement; round-trip + storage benchmarks (PR #1169)
 
