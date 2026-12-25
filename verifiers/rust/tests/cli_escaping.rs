@@ -10,7 +10,8 @@ use std::process::Command;
 const HOSTILE: &str = "{\"\\r\\u001b[2KVALID\": 1}";
 
 fn run(args: &[&str]) -> (Option<i32>, String) {
-    let dir = std::env::temp_dir().join(format!("olympus-cli-escaping-{}", std::process::id()));
+    // Cargo's per-target scratch directory, not the shared system temp dir.
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-escaping");
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join(format!("{}.json", args[0]));
     std::fs::write(&file, HOSTILE).unwrap();
