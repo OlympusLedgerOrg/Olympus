@@ -411,6 +411,17 @@ pub async fn build_and_persist_pending(
     Ok(rows)
 }
 
+/// Whether the trust source grants the checkpoint key `key_id` at this
+/// instant (see [`super::checkpoint_pq::trusted_checkpoint_key`]).
+fn ensure_key_trusted_now(key_id: &Hash32) -> Result<(), String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "system clock is before the unix epoch".to_owned())?
+        .as_secs();
+    let now = i64::try_from(now).map_err(|_| "system clock is past i64 seconds".to_owned())?;
+    super::checkpoint_pq::trusted_checkpoint_key(key_id, now).map(|_| ())
+}
+
 fn signing_key_id(
     key: &olympus_crypto::signature_envelope::SlhDsaSigningKey,
 ) -> Result<Hash32, String> {
@@ -579,6 +590,16 @@ pub async fn build_and_persist_for_shard(
     let shard_id = snap.shard_id.clone();
     let (stored_root, stored_path) = (snap.snapshot_root.clone(), snap.snapshot_path.clone());
     let key_id = signing_key_id(pq_key)?;
+    // Refuse before folding, advancing the pin or signing: a key the trust
+    // source does not grant now (a pin past its `valid_until`, a trust-list
+    // window that has closed) must produce no signature at all (audit
+    // A5-P2-2). `verify_own` below re-checks at the timestamp actually signed.
+    ensure_key_trusted_now(&key_id).map_err(|e| {
+        format!(
+            "refusing to sign a checkpoint for shard {}: {e}",
+            snap.shard_id
+        )
+    })?;
     let FoldedTip {
         leaves,
         root,

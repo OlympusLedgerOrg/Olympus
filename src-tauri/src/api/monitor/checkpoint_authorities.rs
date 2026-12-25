@@ -32,8 +32,9 @@
 //! # Windows
 //!
 //! A pin may carry an inclusive `valid_from`/`valid_until` window. Before
-//! genesis, record evidence resolves the key by key ID alone, as this node
-//! does; only the persistence challenge reads the window (ADR-0031 §4).
+//! genesis, this node signs, verifies and serves a checkpoint under a pin
+//! only when the window covers the checkpoint's timestamp (audit A5-P2-2),
+//! and the persistence challenge reads the same window (ADR-0031 §4).
 //! After genesis every verification applies the trust-list window, which
 //! ends before its `valid_until`; it is served as the inclusive
 //! `valid_until - 1`, so `windowBounds` stays one convention on the wire.
