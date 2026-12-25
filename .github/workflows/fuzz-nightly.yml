@@ -75,6 +75,10 @@ jobs:
             cache_workspace: "fuzz -> fuzz/target"
             cache_key: nightly-root-fuzz
             fuzz_args: -dict=canonical_json.dict
+            # Its deep recursion gives ASan a new allocation stack per input
+            # shape; recording 4 frames, not 30, keeps RSS under the 2 GB limit
+            # (a nightly run reached it after 1.5 h with a 30 MB live heap).
+            asan_options: malloc_context_size=4
           # Document parsers (src-tauri/src/zk/, compiled by path into the
           # root fuzz crate; see fuzz/src/lib.rs).
           - target: fuzz_pdf_segment
@@ -190,6 +194,7 @@ jobs:
         env:
           FUZZ_TARGET: ${{ matrix.target }}
           FUZZ_ARGS: ${{ matrix.fuzz_args }}
+          ASAN_OPTIONS: ${{ matrix.asan_options }}
         # FUZZ_ARGS is unquoted on purpose: it holds several libFuzzer flags.
         run: cargo +nightly-2026-07-20 fuzz run "$FUZZ_TARGET" -- -max_total_time=10800 $FUZZ_ARGS
 
