@@ -29,7 +29,7 @@ use olympus_crypto::trust_list::{
     TRUST_PQ_PUBLIC_KEY_LEN, TRUST_SNAPSHOT_FORMAT_VERSION_V2,
 };
 use olympus_crypto::trust_wire::{TrustApprovalWireV2, TrustTransitionFileV2};
-use olympus_tauri_lib::trust::scheduler::{tick, TickOutcome};
+use olympus_tauri_lib::trust::scheduler::{tick, TickOutcome, POLL_SECS};
 use olympus_tauri_lib::trust::{
     accept_candidate, activate_transition, load_accepted_chain, reconcile_at_startup,
     stage_candidate, validate_transition_offline, FreshnessLimit, SnapshotTrustResolver,
@@ -733,8 +733,11 @@ async fn a_snapshot_that_could_never_activate_does_not_take_the_sequence() {
         .await
         .expect("activate genesis");
 
-    // Fresh now, unexpired at activation_at, but 5_001 s old by then.
-    let impossible = rotation_file(1, link.digest, |s| s.activation_at = s.issued_at + 5_001);
+    // Fresh now and even at activation_at, but too old one second before the
+    // node's next look is certain to have come.
+    let impossible = rotation_file(1, link.digest, |s| {
+        s.activation_at = s.issued_at + 5_001 - POLL_SECS as i64;
+    });
     let is_unusable = |e: &TrustTransitionError| {
         matches!(
             e,
@@ -762,18 +765,20 @@ async fn a_snapshot_that_could_never_activate_does_not_take_the_sequence() {
     let chain = load_accepted_chain(&pool).await.expect("chain");
     assert_eq!(chain.links.len(), 1, "sequence 2 is still free");
 
-    // One second earlier is exactly the limit: it fits, and it activates.
-    let valid = rotation_file(1, link.digest, |s| s.activation_at = s.issued_at + 5_000);
+    // One second earlier it fits, and the last look in time activates it.
+    let valid = rotation_file(1, link.digest, |s| {
+        s.activation_at = s.issued_at + 5_000 - POLL_SECS as i64;
+    });
     let staged = stage_candidate(&pool, &valid, now(), &config, false)
         .await
         .expect("stage the valid successor");
     accept_candidate(&pool, staged.candidate_id, now(), &config, false)
         .await
         .expect("the sequence was not taken");
-    let at = valid.snapshot.activation_at;
+    let at = valid.snapshot.activation_at + POLL_SECS as i64;
     activate_transition(&pool, staged.candidate_id, at, &config, false)
         .await
-        .expect("and it activates at its signed time");
+        .expect("and it activates");
 }
 
 /// A pending link that missed its window blocks everything behind it, so no

@@ -78,6 +78,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::config::{snapshot_freshness_violation, FreshnessViolation, TrustFreshnessConfig};
+use super::scheduler::POLL_SECS;
 
 /// Advisory-lock key serialising trust-transition acceptance + activation.
 /// Same distinctive range as `smt::backend::SMT_WRITE_LOCK_KEY`
@@ -153,11 +154,12 @@ pub enum TrustTransitionError {
     #[error("snapshot fails the freshness window: {0}")]
     SnapshotNotFresh(#[from] FreshnessViolation),
     #[error(
-        "the snapshot could never activate: at its signed activation_at {activation_at} it \
-         would already fail the freshness window: {violation}"
+        "the snapshot could not be relied on to activate: a node may need until {deadline}, \
+         {POLL_SECS} s after it falls due, and by then it would fail the freshness window: \
+         {violation}"
     )]
     UnusableAtActivation {
-        activation_at: i64,
+        deadline: i64,
         violation: FreshnessViolation,
     },
     #[error(
@@ -536,18 +538,18 @@ fn validate_transition(
     if let Some(violation) = snapshot_freshness_violation(snapshot, now, config) {
         return Err(violation.into());
     }
-    // An accepted sequence can never be given to another snapshot, so one that
-    // is certain to be stale when its time comes would block the chain for
-    // good. It passes the check above because it is still fresh today.
-    if snapshot.activation_at > now {
-        if let Some(violation) =
-            snapshot_freshness_violation(snapshot, snapshot.activation_at, config)
-        {
-            return Err(TrustTransitionError::UnusableAtActivation {
-                activation_at: snapshot.activation_at,
-                violation,
-            });
-        }
+    // An accepted snapshot that never activates blocks every later one for
+    // good, so it must still be fresh when its time comes, not only today. A
+    // running node looks every `POLL_SECS`, so it must last that long too.
+    let deadline = snapshot
+        .activation_at
+        .max(now)
+        .saturating_add(POLL_SECS as i64);
+    if let Some(violation) = snapshot_freshness_violation(snapshot, deadline, config) {
+        return Err(TrustTransitionError::UnusableAtActivation {
+            deadline,
+            violation,
+        });
     }
     if is_prod {
         // ADR-0041 §2: production rejects any *active* role governed by a
@@ -1201,14 +1203,38 @@ pub async fn stage_candidate(
     })
 }
 
+/// Refuse a candidate whose outcome, `rejected` or `superseded`, is final.
+async fn refuse_terminal(
+    conn: &mut PgConnection,
+    candidate_id: Uuid,
+) -> Result<(), TrustTransitionError> {
+    let terminal: Option<(String,)> = sqlx::query_as(
+        "SELECT event_kind FROM trust_candidate_events
+          WHERE candidate_id = $1 AND event_kind IN ('rejected', 'superseded')
+          LIMIT 1",
+    )
+    .bind(candidate_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match terminal {
+        Some((event_kind,)) => Err(TrustTransitionError::CandidateTerminal {
+            candidate_id,
+            event_kind,
+        }),
+        None => Ok(()),
+    }
+}
+
 /// Read one candidate for an operator to review: its signed file, and the
-/// snapshot digest recomputed from it. Acceptance decodes the immutable row
-/// again under the lock.
+/// snapshot digest recomputed from it. Refuses a candidate that already has a
+/// terminal outcome, as acceptance does. Acceptance checks that and decodes
+/// the immutable row again under the lock.
 pub async fn load_candidate(
     pool: &PgPool,
     candidate_id: Uuid,
 ) -> Result<(TrustTransitionFileV2, [u8; 32]), TrustTransitionError> {
     let mut conn = pool.acquire().await?;
+    refuse_terminal(&mut conn, candidate_id).await?;
     fetch_candidate(&mut conn, candidate_id).await?.decode()
 }
 
@@ -1287,20 +1313,9 @@ pub async fn accept_candidate(
     // A rejected/superseded event is terminal for the candidate (ADR-0041
     // §6). Whatever failed is recorded immutably; a retry means staging a
     // fresh candidate, so the event history reads as one attempt per row.
-    let terminal: Option<(String,)> = sqlx::query_as(
-        "SELECT event_kind FROM trust_candidate_events
-          WHERE candidate_id = $1 AND event_kind IN ('rejected', 'superseded')
-          LIMIT 1",
-    )
-    .bind(candidate_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if let Some((event_kind,)) = terminal {
+    if let Err(terminal) = refuse_terminal(&mut tx, candidate_id).await {
         tx.rollback().await?;
-        return Err(TrustTransitionError::CandidateTerminal {
-            candidate_id,
-            event_kind,
-        });
+        return Err(terminal);
     }
 
     // Slot ownership next: a candidate whose successor slot is already
