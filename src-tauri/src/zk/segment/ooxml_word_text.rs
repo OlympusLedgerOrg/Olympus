@@ -301,6 +301,13 @@ fn off_page(stack: &[Frame<'_>]) -> Option<&'static str> {
     })
 }
 
+/// Elements that hold one block of reading text: a paragraph (Word, PowerPoint),
+/// a shared string or inline string, or a spreadsheet cell. The innermost one
+/// around a word numbers it for the page view.
+fn is_block(name: &str) -> bool {
+    matches!(name, "p" | "si" | "is" | "c")
+}
+
 /// Elements that end a visible word when they sit inside a paragraph or cell.
 fn ends_word(name: &str) -> bool {
     matches!(
@@ -523,7 +530,11 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
     let mut out: Vec<SegmentDescription> = Vec::with_capacity(info.len() + package.parts.len());
     // The whole visible word, by the id of its first piece.
     let mut whole: HashMap<u32, (String, usize)> = HashMap::new();
-    for ((name, payload), words) in package.parts.iter().zip(&package.words) {
+    // Reading-order number of each block element, keyed by part and the element's
+    // offset in that part, so every element gets one number however many words it
+    // holds.
+    let mut blocks: HashMap<(usize, usize), u32> = HashMap::new();
+    for (part, ((name, payload), words)) in package.parts.iter().zip(&package.words).enumerate() {
         if words.is_empty() {
             continue;
         }
@@ -549,6 +560,15 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
                     .rev()
                     .find(|frame| frame.name == "c")
                     .and_then(|cell| attribute(cell.tag, "r"));
+                let block = stack
+                    .iter()
+                    .rev()
+                    .find(|frame| is_block(frame.name))
+                    .map(|frame| {
+                        let at = frame.tag.as_ptr() as usize - payload.as_ptr() as usize;
+                        let next = blocks.len() as u32;
+                        *blocks.entry((part, at)).or_insert(next)
+                    });
                 let place = match (string.and_then(|at| cells.get(&at)), cell) {
                     (Some(place), _) => place.clone(),
                     (None, Some(cell)) => format!("{title} {cell}"),
@@ -571,6 +591,8 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
                         Some(note) => format!("{place} ({note})"),
                         None => place,
                     }),
+                    block,
+                    section: Some(title.clone()),
                 });
             }
             _ => {}
@@ -594,6 +616,8 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
             group: None,
             shown: None,
             location: None,
+            block: None,
+            section: None,
         });
     }
     Ok(out)

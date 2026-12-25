@@ -462,6 +462,8 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
             group: None,
             shown: None,
             location: None,
+            block: None,
+            section: None,
         });
     }
     out.push(SegmentDescription {
@@ -477,6 +479,8 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
         group: None,
         shown: None,
         location: None,
+        block: None,
+        section: None,
     });
     Ok(out)
 }

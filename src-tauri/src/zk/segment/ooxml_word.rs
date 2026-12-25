@@ -813,4 +813,42 @@ mod tests {
                 if detail.contains("does not match the committed manifest")
         ));
     }
+
+    /// The page view lays words out by these numbers, so a word must share a block
+    /// with the words of its own paragraph or cell and no other.
+    #[test]
+    fn describe_numbers_blocks_by_paragraph_and_cell_in_reading_order() {
+        let body = format!(
+            "<w:document><w:body><w:p>{}</w:p><w:p>{}</w:p></w:body></w:document>",
+            run("Pay Smith"),
+            run("now")
+        );
+        let doc = package("word/document.xml", &[("word/document.xml", body.as_str())]);
+        let doc_rows = rows(&doc);
+        let word = |text: &str| {
+            doc_rows
+                .iter()
+                .find(|r| r.kind == "word" && r.text.as_deref() == Some(text))
+                .unwrap()
+        };
+        assert!(word("Pay").block.is_some());
+        assert_eq!(word("Pay").block, word("Smith").block);
+        assert_ne!(word("Smith").block, word("now").block);
+        assert!(word("Smith").block < word("now").block);
+        assert_eq!(word("now").section.as_deref(), Some("Document"));
+        assert!(doc_rows
+            .iter()
+            .filter(|r| r.kind == "part")
+            .all(|r| r.block.is_none() && r.section.is_none()));
+
+        let sheet = xlsx("<c r=\"A1\"><v>41</v></c><c r=\"B1\"><v>50000</v></c>", &[]);
+        let rows = rows(&sheet);
+        let cell = |text: &str| {
+            rows.iter()
+                .find(|r| r.text.as_deref() == Some(text))
+                .unwrap()
+        };
+        assert_ne!(cell("41").block, cell("50000").block);
+        assert_eq!(cell("50000").section.as_deref(), Some("Pay"));
+    }
 }

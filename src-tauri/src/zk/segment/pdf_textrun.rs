@@ -1300,6 +1300,8 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
                 group: None,
                 shown: None,
                 location: None,
+                block: None,
+                section: None,
             });
             gidx += 1;
         }
@@ -1331,6 +1333,8 @@ pub fn describe_segments(bytes: &[u8]) -> Result<Vec<SegmentDescription>, Segmen
             group: None,
             shown: None,
             location: None,
+            block: None,
+            section: None,
         });
         gidx += 1;
     }

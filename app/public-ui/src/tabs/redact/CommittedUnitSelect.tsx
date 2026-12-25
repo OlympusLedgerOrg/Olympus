@@ -3,6 +3,7 @@
 import { useMemo, useRef, useState } from "react";
 import type { ManifestObject, RedactionSegmentDescription } from "../../lib/api";
 import { rectFromDrag, rectsIntersect, type CanvasRect } from "../../lib/redactionHitTest";
+import { OfficePageView, type PageWord } from "./OfficePageView";
 
 const PAGE_SIZE = 100;
 const PREVIEW_CHARS = 256;
@@ -17,6 +18,11 @@ type Unit = {
   text?: string;
   protected?: boolean;
   isWord?: boolean;
+  /** `ooxml-word` words: false for a stored copy that is not on the page. */
+  shown?: boolean;
+  /** `ooxml-word` words: page-view layout, from the server. */
+  block?: number;
+  section?: string;
 };
 type Props = {
   format: "xml-word" | "ooxml-word" | "text-line" | "ooxml-part";
@@ -58,6 +64,9 @@ function officeUnits(segments: readonly RedactionSegmentDescription[]): Unit[] {
       label: s.text ?? `Segment #${s.segmentId}`,
       text: s.location,
       isWord,
+      shown: s.shown,
+      block: s.block,
+      section: s.section,
     };
     if (s.group !== undefined) groups.set(s.group, unit);
     (isWord ? (s.shown === false ? copies : shown) : parts).push(unit);
@@ -193,6 +202,23 @@ export function CommittedUnitSelect(props: Props) {
     () => unitsOf({ format, objects, segments, bytes }),
     [format, objects, segments, bytes],
   );
+  // The page view: hideable words that are on the page, in segment order.
+  const pageWords = useMemo<PageWord[]>(
+    () =>
+      format === "ooxml-word"
+        ? units
+            .filter((u) => u.isWord && u.shown !== false)
+            .map((u) => ({
+              id: u.id,
+              label: u.label,
+              location: u.text,
+              block: u.block,
+              section: u.section,
+            }))
+        : [],
+    [format, units],
+  );
+  const unitById = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
   const term = query.trim().toLowerCase();
   const matches = useMemo(
     () =>
@@ -234,10 +260,10 @@ export function CommittedUnitSelect(props: Props) {
     format === "xml-word"
       ? "Select committed XML words. XML markup is not selectable."
       : format === "ooxml-word"
-        ? "Select words, cell values and pictures. Stored copies, such as document properties and comments, are listed last. Results that a visible formula calculates from a hidden number can give it away."
+        ? "Click words on the page or draw a box over them. The page shows the committed words in reading order, not the file's exact layout, and leaves out words that cannot be hidden. Pictures and stored copies, such as document properties and comments, are in the list below the page. Results that a visible formula calculates from a hidden number can give it away."
         : format === "text-line"
           ? "Select whole committed lines or line blocks. Text and Markdown are shown as plain text."
-          : "Select committed package parts, not words on a page. XML and relationship parts are protected.";
+          : "This file was committed as whole package parts, not words, so there is no page to select from. Only pictures and other non-XML parts can be hidden: the text lives in XML parts, which are protected, so none of it can be hidden from this commitment.";
   return (
     <section className="mt-3" aria-label="Committed redaction units">
       <p className="mb-2 text-xs">{description}</p>
@@ -275,6 +301,31 @@ export function CommittedUnitSelect(props: Props) {
           </button>
         )}
       </div>
+      <OfficePageView
+        words={pageWords}
+        isSelected={(id) => {
+          const u = unitById.get(id);
+          return u !== undefined && isSelected(u);
+        }}
+        onToggle={(id) => {
+          const u = unitById.get(id);
+          if (u) toggle([u]);
+        }}
+        busy={busy}
+        boxMode={mode === "box"}
+        overlay={
+          <DragUnits
+            onSelect={(ids) =>
+              toggle(
+                ids.flatMap((id) => {
+                  const u = unitById.get(id);
+                  return u && !isSelected(u) ? [u] : [];
+                }),
+              )
+            }
+          />
+        }
+      />
       <div className="mb-2 flex items-center gap-2 text-xs">
         <button type="button" disabled={busy || page <= 0} onClick={() => setPage(page - 1)}>
           Previous group
@@ -328,7 +379,7 @@ export function CommittedUnitSelect(props: Props) {
         </div>
         {mode === "box" && !busy && matches.length > 0 && (
           <DragUnits
-            key={`${term}:${page}`}
+            key={`drag:${term}:${page}`}
             onSelect={(ids) => {
               const hit = new Set(ids);
               toggle(matches.filter((u) => hit.has(u.id) && !isSelected(u)));

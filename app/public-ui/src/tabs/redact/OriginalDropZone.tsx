@@ -1,10 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import type { RedactionFormat } from "../../lib/api";
+import { redactionHelp, SUPPORTED_SHORT } from "./redactionHelp";
 import { accent, purple } from "./theme";
 
 interface OriginalDropZoneProps {
   fileName: string | null;
+  /** Commitment format of the loaded file, once its manifest is in. */
+  format?: RedactionFormat | null;
   fileSize: number;
   busy: boolean;
   dragging: boolean;
@@ -13,9 +17,10 @@ interface OriginalDropZoneProps {
   onPick: () => void;
 }
 
-/** Original file drop zone: the click-or-drop target for the committed PDF. */
+/** Original file drop zone: the click-or-drop target for the committed document. */
 export function OriginalDropZone({
   fileName,
+  format,
   fileSize,
   busy,
   dragging,
@@ -63,7 +68,7 @@ export function OriginalDropZone({
           📄
         </span>
         <span style={{ display: "block", color: `${purple}0.75)`, margin: "0.25rem 0" }}>
-          ORIGINAL_PDF
+          ORIGINAL_DOCUMENT
         </span>
         {fileName ? (
           <span style={{ color: accent, wordBreak: "break-all" }}>
@@ -71,7 +76,9 @@ export function OriginalDropZone({
             {fileSize > 0 ? ` · ${fileSize} bytes` : ""}
           </span>
         ) : (
-          <span style={{ color: `${purple}0.45)` }}>click or drop the committed PDF</span>
+          <span style={{ color: `${purple}0.45)` }}>
+            click or drop the committed {SUPPORTED_SHORT}
+          </span>
         )}
       </button>
       <p
@@ -82,9 +89,7 @@ export function OriginalDropZone({
           textAlign: "center",
         }}
       >
-        The original PDF must already be committed on the ledger. Selected indirect objects are
-        zero-filled in place (length + offsets preserved) so the non-redacted objects stay
-        byte-identical and the artifact still binds.
+        {redactionHelp(format)}
       </p>
     </div>
   );

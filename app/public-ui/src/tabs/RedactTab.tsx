@@ -2,7 +2,8 @@
  * RedactTab — producer side of object-level redaction (issuer view, ADR-0026).
  *
  * Workflow:
- *   1. Load the ORIGINAL (already-committed) PDF.
+ *   1. Load the ORIGINAL (already-committed) document: a PDF, an Office file
+ *      (Word, Excel, PowerPoint), an XML file or UTF-8 text.
  *   2. Its committed object manifest is fetched automatically
  *      (GET /redaction/manifest/{content_hash}); check the indirect objects to
  *      hide from the listing.
@@ -114,6 +115,7 @@ export default function RedactTab({ hook }: RedactTabProps) {
       {/* Original file drop zone */}
       <OriginalDropZone
         fileName={hook.fileName}
+        format={hook.manifest?.format ?? null}
         fileSize={hook.fileSize}
         busy={busy}
         dragging={dragging}
