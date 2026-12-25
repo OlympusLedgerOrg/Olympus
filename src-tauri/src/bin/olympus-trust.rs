@@ -79,8 +79,9 @@
 //!   list, the new sequence number and what changes for each role, then waits
 //!   for the snapshot digest to be typed at a terminal: use the one the
 //!   signers compared with `inspect`, not one read from this node. An
-//!   accepted sequence number can never be given to another snapshot, so one
-//!   that would be stale by its own `activation_at` is refused. The
+//!   accepted sequence number can never be given to another snapshot, and one
+//!   that never activates blocks every later rotation, so a snapshot that
+//!   would be stale by the time the node activates it is refused. The
 //!   node activates the snapshot itself, never before the signed
 //!   `activation_at`: within a minute while running, otherwise at its next
 //!   start. There is no command to activate one early.
@@ -618,6 +619,21 @@ fn write_rules(args: &Args) -> Result<TrustRules, String> {
     Ok(rules)
 }
 
+/// The freshness limits in force. They come from this shell, so the operator
+/// has to compare them with the node's.
+fn print_limits(rules: &TrustRules) {
+    use olympus_tauri_lib::trust::config::{TRUST_LIST_MAX_AGE_ENV, TRUST_LIST_MAX_LIFETIME_ENV};
+    for (name, limit) in [
+        (TRUST_LIST_MAX_AGE_ENV, &rules.freshness.max_age),
+        (TRUST_LIST_MAX_LIFETIME_ENV, &rules.freshness.max_lifetime),
+    ] {
+        match limit.seconds() {
+            Some(seconds) => println!("limit {name}={seconds}"),
+            None => println!("limit {name}: none"),
+        }
+    }
+}
+
 /// Only routine rotations are staged and accepted here.
 fn require_rotation(file: &TrustTransitionFileV2) -> Result<(), String> {
     match file.kind {
@@ -635,6 +651,7 @@ fn stage(args: &Args) -> Result<ExitCode, String> {
     let file = read_file(args.file.as_deref().ok_or("stage needs --file")?)?;
     require_rotation(&file)?;
     let rules = write_rules(args)?;
+    print_limits(&rules);
     let staged = with_node(args, &rules, async |pool| {
         Ok(stage_candidate(pool, &file, now(), &rules.freshness, rules.production).await?)
     })?;
@@ -714,8 +731,11 @@ fn accept(args: &Args) -> Result<ExitCode, String> {
         for line in successor_changes(&tip.snapshot, &file.snapshot) {
             println!("{line}");
         }
+        println!("\nThese limits come from this shell and must be the node's own:");
+        print_limits(&rules);
         println!(
-            "\nAccepting cannot be undone: sequence {} can never name another snapshot.",
+            "\nAccepting cannot be undone. Sequence {} can never name another snapshot, and if \
+             the node never activates this one, no later rotation can activate either.",
             file.snapshot.sequence
         );
         Ok(digest)

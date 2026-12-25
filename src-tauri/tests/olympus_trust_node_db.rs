@@ -380,6 +380,8 @@ async fn rotate_beside_the_running_node(
         "sequence: 1 -> 2",
         "role credential_authority: CHANGED",
         "recovery key: ",
+        "limit OLYMPUS_TRUST_LIST_MAX_AGE_SECS=86400",
+        "limit OLYMPUS_TRUST_LIST_MAX_LIFETIME_SECS=864000",
     ] {
         assert!(
             review.contains(expected),
@@ -405,6 +407,41 @@ async fn rotate_beside_the_running_node(
             .await
             .expect("the outcome is recorded");
     assert_eq!(recorded, "superseded");
+
+    // A rejected candidate is refused before the review and the prompt too.
+    let stale = signed_rotation(&successor.snapshot, &both, |s| {
+        s.activation_at = s.issued_at + 86_401;
+        s.entries[0].valid_until = s.expires_at;
+    });
+    let (code, text) = stage(dir, &stale, &LIMITS);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("could not be relied on to activate"),
+        "{text}"
+    );
+    let no_limits = TrustFreshnessConfig {
+        max_age: FreshnessLimit::Unset,
+        max_lifetime: FreshnessLimit::Unset,
+    };
+    let id = stage_candidate(pool, &stale, now, &no_limits, true)
+        .await
+        .expect("stage without limits")
+        .candidate_id;
+    let stale_digest = hex::encode(snapshot_digest_v2(&stale.snapshot));
+    let (code, text) = accept(dir, &id.to_string(), &stale_digest);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(
+        text.contains("could not be relied on to activate"),
+        "{text}"
+    );
+    accept_candidate(pool, id, now, config, true)
+        .await
+        .expect_err("records the rejection");
+    let (code, text) = accept(dir, &id.to_string(), &stale_digest);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("terminal rejected event"), "{text}");
+    assert!(!text.contains("CURRENT LIST"), "{text}");
+    assert!(!text.contains("Type the snapshot digest"), "{text}");
 
     // Accepted is not Active: the running node's own scheduler activates it,
     // and not one second early.
