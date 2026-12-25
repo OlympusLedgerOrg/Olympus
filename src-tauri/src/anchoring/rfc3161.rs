@@ -334,8 +334,8 @@ fn read_tsa_trust_root_files(paths: &[std::path::PathBuf]) -> Result<Vec<Vec<u8>
 
 /// Verify both the CMS signature over TSTInfo and the signer's X.509 chain.
 /// Embedded signer/intermediate certificates are untrusted inputs; trust comes
-/// from the system store on Unix plus optional operator-pinned roots. Windows
-/// deliberately accepts only operator-pinned roots.
+/// only from the operator-pinned roots in `OLYMPUS_ANCHOR_RFC3161_TRUST_ROOTS`,
+/// on every platform (audit A5-P2-1).
 fn verify_cms_signature_and_chain(
     response_der: &[u8],
     configured_trust_root_files: Option<&[Vec<u8>]>,
@@ -640,11 +640,115 @@ mod http_tests {
         assert_eq!(r.metadata["certificate_chain_verified"], true);
     }
 
+    /// No configured roots means no trust on any platform: the system root
+    /// store is never consulted (audit A5-P2-1).
     #[test]
-    fn cms_verifier_rejects_an_untrusted_tsa_chain() {
+    fn cms_verifier_requires_operator_pinned_roots() {
         let err = verify_cms_signature_and_chain(&fixture_tsr(), None, FIXTURE_GEN_TIME_UNIX_SECS)
-            .expect_err("test TSA must not be trusted by the operating-system root store");
-        assert!(matches!(err, AnchorError::Parse(_)));
+            .expect_err("without OLYMPUS_ANCHOR_RFC3161_TRUST_ROOTS nothing is trusted");
+        assert!(
+            matches!(&err, AnchorError::Parse(message)
+                if message.contains("OLYMPUS_ANCHOR_RFC3161_TRUST_ROOTS is required")),
+            "{err}"
+        );
+    }
+
+    /// A configured root that did not issue the TSA's chain is refused: only
+    /// the configured roots count, so a TSA under any other CA, system-trusted
+    /// or not, fails (audit A5-P2-1).
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn cms_verifier_rejects_a_tsa_outside_the_pinned_roots() {
+        let unrelated = openssl_self_signed_ca_pem();
+        let err = verify_cms_signature_and_chain(
+            &fixture_tsr(),
+            Some(&[unrelated]),
+            FIXTURE_GEN_TIME_UNIX_SECS,
+        )
+        .expect_err("a chain to another root must fail");
+        assert!(
+            err.to_string()
+                .contains("certificate-chain verification failed"),
+            "{err}"
+        );
+        // Positive control: the fixture's own root verifies the same token.
+        verify_cms_signature_and_chain(
+            &fixture_tsr(),
+            Some(&[fixture_root_ca_pem().to_vec()]),
+            FIXTURE_GEN_TIME_UNIX_SECS,
+        )
+        .unwrap();
+    }
+
+    /// A TSA whose root only the operating system trusts is not trusted. The
+    /// fixture's root is made system-trusted for this process through
+    /// `SSL_CERT_FILE`, which OpenSSL's default paths read, while the operator
+    /// pins an unrelated root (audit A5-P2-1: the old verifier called
+    /// `set_default_paths()` and accepted this token).
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn cms_verifier_ignores_the_system_root_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let system_roots = dir.path().join("system-roots.pem");
+        std::fs::write(&system_roots, fixture_root_ca_pem()).unwrap();
+        let previous = (
+            std::env::var_os("SSL_CERT_FILE"),
+            std::env::var_os("SSL_CERT_DIR"),
+        );
+        std::env::set_var("SSL_CERT_FILE", &system_roots);
+        std::env::set_var("SSL_CERT_DIR", dir.path());
+        let result = verify_cms_signature_and_chain(
+            &fixture_tsr(),
+            Some(&[openssl_self_signed_ca_pem()]),
+            FIXTURE_GEN_TIME_UNIX_SECS,
+        );
+        for (name, value) in [("SSL_CERT_FILE", previous.0), ("SSL_CERT_DIR", previous.1)] {
+            match value {
+                Some(value) => std::env::set_var(name, value),
+                None => std::env::remove_var(name),
+            }
+        }
+        let err = result.expect_err("a root only the system store holds must not be trusted");
+        assert!(
+            err.to_string()
+                .contains("certificate-chain verification failed"),
+            "{err}"
+        );
+    }
+
+    /// A throwaway self-signed CA certificate, in PEM.
+    #[cfg(not(target_os = "windows"))]
+    fn openssl_self_signed_ca_pem() -> Vec<u8> {
+        use openssl::asn1::Asn1Time;
+        use openssl::bn::BigNum;
+        use openssl::ec::{EcGroup, EcKey};
+        use openssl::hash::MessageDigest;
+        use openssl::nid::Nid;
+        use openssl::pkey::PKey;
+        use openssl::x509::extension::BasicConstraints;
+        use openssl::x509::{X509NameBuilder, X509};
+
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "Unrelated test root")
+            .unwrap();
+        let name = name.build();
+        let mut cert = X509::builder().unwrap();
+        cert.set_version(2).unwrap();
+        cert.set_serial_number(&BigNum::from_u32(1).unwrap().to_asn1_integer().unwrap())
+            .unwrap();
+        cert.set_subject_name(&name).unwrap();
+        cert.set_issuer_name(&name).unwrap();
+        cert.set_pubkey(&key).unwrap();
+        cert.set_not_before(&Asn1Time::from_unix(0).unwrap())
+            .unwrap();
+        cert.set_not_after(&Asn1Time::days_from_now(3650).unwrap())
+            .unwrap();
+        cert.append_extension(BasicConstraints::new().critical().ca().build().unwrap())
+            .unwrap();
+        cert.sign(&key, MessageDigest::sha256()).unwrap();
+        cert.build().to_pem().unwrap()
     }
 
     #[test]

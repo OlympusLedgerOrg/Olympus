@@ -7,8 +7,16 @@
 //! `openssl-sys`/Perl prerequisite while retaining the same acceptance gates:
 //! canonical signed TSTInfo content, an operator-pinned chain at `genTime`,
 //! and the dedicated critical `id-kp-timeStamping` certificate purpose.
+//!
+//! Both trust only `OLYMPUS_ANCHOR_RFC3161_TRUST_ROOTS`, never a system root
+//! store, require the ESS signing-certificate binding and refuse SHA-1
+//! (audit A5-P2-1: until then Unix also trusted every system root, checked no
+//! ESS binding and accepted SHA-1).
 
 use super::AnchorError;
+
+#[cfg(not(target_os = "windows"))]
+mod unix_ess;
 
 const MAX_TSA_TRUST_ROOT_CERTIFICATES: usize = 64;
 const MAX_TSA_TRUST_ROOT_CERTIFICATE_BYTES: usize = 256 * 1024;
@@ -35,12 +43,19 @@ pub(super) fn verify_cms_signature_and_chain(
         .map_err(|e| AnchorError::Parse(format!("encode CMS timeStampToken: {e}")))?;
     let mut cms = CmsContentInfo::from_der(&token_der)
         .map_err(|e| AnchorError::Parse(format!("decode CMS timeStampToken: {e}")))?;
+    unix_ess::verify_signer_profile(&token_der)?;
 
+    // Only the operator's roots: no `set_default_paths()`, so a timestamp
+    // authority under some system-trusted CA is not trusted (audit A5-P2-1).
+    let root_files = configured_trust_root_files.ok_or_else(|| {
+        AnchorError::Parse(
+            "OLYMPUS_ANCHOR_RFC3161_TRUST_ROOTS is required; the system root store is not \
+             accepted for RFC 3161 trust"
+                .to_owned(),
+        )
+    })?;
     let mut store = X509StoreBuilder::new()
         .map_err(|e| AnchorError::Parse(format!("create TSA trust store: {e}")))?;
-    store
-        .set_default_paths()
-        .map_err(|e| AnchorError::Parse(format!("load system TSA trust roots: {e}")))?;
     let verification_time = verification_time_unix_secs.try_into().map_err(|_| {
         AnchorError::Parse("TSTInfo.genTime is outside the platform time_t range".to_owned())
     })?;
@@ -54,60 +69,58 @@ pub(super) fn verify_cms_signature_and_chain(
         .set_purpose(X509PurposeId::TIMESTAMP_SIGN)
         .map_err(|e| AnchorError::Parse(format!("set TSA certificate purpose: {e}")))?;
     let mut configured_certificate_count = 0usize;
-    if let Some(root_files) = configured_trust_root_files {
-        if root_files.is_empty() {
+    if root_files.is_empty() {
+        return Err(AnchorError::Parse(
+            "OLYMPUS_ANCHOR_RFC3161_TRUST_ROOTS contains no files".to_owned(),
+        ));
+    }
+    for root_file in root_files {
+        let first_non_whitespace = root_file
+            .iter()
+            .position(|byte| !byte.is_ascii_whitespace())
+            .unwrap_or(root_file.len());
+        let certs = if root_file[first_non_whitespace..].starts_with(b"-----BEGIN") {
+            X509::stack_from_pem(root_file).map_err(|e| {
+                AnchorError::Parse(format!("parse configured TSA trust-root PEM: {e}"))
+            })?
+        } else {
+            vec![X509::from_der(root_file).map_err(|e| {
+                AnchorError::Parse(format!("parse configured TSA trust-root DER: {e}"))
+            })?]
+        };
+        if certs.is_empty() {
             return Err(AnchorError::Parse(
-                "OLYMPUS_ANCHOR_RFC3161_TRUST_ROOTS contains no files".to_owned(),
+                "configured TSA trust-root file contains no certificates".to_owned(),
             ));
         }
-        for root_file in root_files {
-            let first_non_whitespace = root_file
-                .iter()
-                .position(|byte| !byte.is_ascii_whitespace())
-                .unwrap_or(root_file.len());
-            let certs = if root_file[first_non_whitespace..].starts_with(b"-----BEGIN") {
-                X509::stack_from_pem(root_file).map_err(|e| {
-                    AnchorError::Parse(format!("parse configured TSA trust-root PEM: {e}"))
-                })?
-            } else {
-                vec![X509::from_der(root_file).map_err(|e| {
-                    AnchorError::Parse(format!("parse configured TSA trust-root DER: {e}"))
-                })?]
-            };
-            if certs.is_empty() {
-                return Err(AnchorError::Parse(
-                    "configured TSA trust-root file contains no certificates".to_owned(),
-                ));
-            }
-            configured_certificate_count = configured_certificate_count
-                .checked_add(certs.len())
-                .ok_or_else(|| {
-                    AnchorError::Parse(
-                        "configured TSA trust-root certificate count overflowed".to_owned(),
-                    )
-                })?;
-            if configured_certificate_count > MAX_TSA_TRUST_ROOT_CERTIFICATES {
+        configured_certificate_count = configured_certificate_count
+            .checked_add(certs.len())
+            .ok_or_else(|| {
+                AnchorError::Parse(
+                    "configured TSA trust-root certificate count overflowed".to_owned(),
+                )
+            })?;
+        if configured_certificate_count > MAX_TSA_TRUST_ROOT_CERTIFICATES {
+            return Err(AnchorError::Parse(format!(
+                "configured TSA trust roots exceed the \
+                 {MAX_TSA_TRUST_ROOT_CERTIFICATES}-certificate limit"
+            )));
+        }
+        for cert in certs {
+            let certificate_bytes = cert.to_der().map_err(|error| {
+                AnchorError::Parse(format!(
+                    "encode configured TSA trust-root certificate: {error}"
+                ))
+            })?;
+            if certificate_bytes.len() > MAX_TSA_TRUST_ROOT_CERTIFICATE_BYTES {
                 return Err(AnchorError::Parse(format!(
-                    "configured TSA trust roots exceed the \
-                     {MAX_TSA_TRUST_ROOT_CERTIFICATES}-certificate limit"
+                    "configured TSA trust-root certificate exceeds the \
+                     {MAX_TSA_TRUST_ROOT_CERTIFICATE_BYTES}-byte limit"
                 )));
             }
-            for cert in certs {
-                let certificate_bytes = cert.to_der().map_err(|error| {
-                    AnchorError::Parse(format!(
-                        "encode configured TSA trust-root certificate: {error}"
-                    ))
-                })?;
-                if certificate_bytes.len() > MAX_TSA_TRUST_ROOT_CERTIFICATE_BYTES {
-                    return Err(AnchorError::Parse(format!(
-                        "configured TSA trust-root certificate exceeds the \
-                         {MAX_TSA_TRUST_ROOT_CERTIFICATE_BYTES}-byte limit"
-                    )));
-                }
-                store.add_cert(cert).map_err(|e| {
-                    AnchorError::Parse(format!("add configured TSA trust root: {e}"))
-                })?;
-            }
+            store
+                .add_cert(cert)
+                .map_err(|e| AnchorError::Parse(format!("add configured TSA trust root: {e}")))?;
         }
     }
     let store = store.build();
