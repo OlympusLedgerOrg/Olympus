@@ -152,6 +152,22 @@ pub enum TrustTransitionError {
     DecreasingActivationTime { predecessor: i64, candidate: i64 },
     #[error("snapshot fails the freshness window: {0}")]
     SnapshotNotFresh(#[from] FreshnessViolation),
+    #[error(
+        "the snapshot could never activate: at its signed activation_at {activation_at} it \
+         would already fail the freshness window: {violation}"
+    )]
+    UnusableAtActivation {
+        activation_at: i64,
+        violation: FreshnessViolation,
+    },
+    #[error(
+        "accepted sequence {sequence} is still pending and cannot activate, so no successor \
+         can either: {reason}"
+    )]
+    PendingPredecessorBlocked {
+        sequence: u64,
+        reason: Box<TrustTransitionError>,
+    },
 
     // ── authorization rejections ──────────────────────────────────────────
     #[error("pinned recovery key is invalid: {0}")]
@@ -475,6 +491,26 @@ fn check_successor_shape(
     Ok(())
 }
 
+/// Refuse a successor to a chain whose pending links cannot all activate, now
+/// or at their own signed times: links activate strictly in order, so nothing
+/// behind a blocked one ever would.
+pub fn check_pending_can_activate(
+    chain: &AcceptedChain,
+    now: i64,
+    config: &TrustFreshnessConfig,
+    is_prod: bool,
+) -> Result<(), TrustTransitionError> {
+    for link in &chain.links[chain.active_len()..] {
+        check_activation_due(link, now.max(link.activation_at), config, is_prod).map_err(
+            |reason| TrustTransitionError::PendingPredecessorBlocked {
+                sequence: link.sequence,
+                reason: Box::new(reason),
+            },
+        )?;
+    }
+    Ok(())
+}
+
 /// What a successful validation pins for the immutable candidate row:
 /// the recomputed digest, plus the authorization context and verification
 /// result JSON (ADR-0041 §6's required record fields).
@@ -499,6 +535,19 @@ fn validate_transition(
     snapshot.validate(config.max_lifetime.seconds())?;
     if let Some(violation) = snapshot_freshness_violation(snapshot, now, config) {
         return Err(violation.into());
+    }
+    // An accepted sequence can never be given to another snapshot, so one that
+    // is certain to be stale when its time comes would block the chain for
+    // good. It passes the check above because it is still fresh today.
+    if snapshot.activation_at > now {
+        if let Some(violation) =
+            snapshot_freshness_violation(snapshot, snapshot.activation_at, config)
+        {
+            return Err(TrustTransitionError::UnusableAtActivation {
+                activation_at: snapshot.activation_at,
+                violation,
+            });
+        }
     }
     if is_prod {
         // ADR-0041 §2: production rejects any *active* role governed by a
@@ -1087,6 +1136,7 @@ pub async fn stage_candidate(
 ) -> Result<StagedCandidate, TrustTransitionError> {
     let chain = load_accepted_chain(pool).await?;
     let validated = validate_transition(chain.tip(), file, now, config, is_prod)?;
+    check_pending_can_activate(&chain, now, config, is_prod)?;
 
     let candidate_id = Uuid::new_v4();
     let snapshot = &file.snapshot;
@@ -1262,7 +1312,9 @@ pub async fn accept_candidate(
     }
 
     let chain = load_accepted_chain_conn(&mut tx).await?;
-    match validate_transition(chain.tip(), &file, now, config, is_prod) {
+    let validated = validate_transition(chain.tip(), &file, now, config, is_prod)
+        .and_then(|ok| check_pending_can_activate(&chain, now, config, is_prod).map(|()| ok));
+    match validated {
         Err(error) => {
             // Record the rejection against the immutable candidate, keep the
             // candidate itself untouched, and surface the typed error.

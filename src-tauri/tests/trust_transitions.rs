@@ -216,6 +216,14 @@ fn dev_config() -> TrustFreshnessConfig {
     }
 }
 
+/// `dev_config` with a maximum age.
+fn max_age(seconds: i64) -> TrustFreshnessConfig {
+    TrustFreshnessConfig {
+        max_age: FreshnessLimit::Limited(seconds),
+        max_lifetime: FreshnessLimit::Unset,
+    }
+}
+
 /// Serialises the trust-table tests: the chain is a database singleton, so
 /// concurrent tests would race the advisory lock and each other's TRUNCATE.
 static TRUST_DB_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -652,6 +660,98 @@ async fn acceptance_revalidates_under_the_lock_and_appends_a_rejected_event() {
     ));
 }
 
+/// Freshness at acceptance is not enough: a snapshot that will be stale by its
+/// own signed `activation_at` would hold its sequence for good. It is refused
+/// under the lock, before the slot is taken, so a valid successor still fits.
+#[tokio::test]
+async fn a_snapshot_that_could_never_activate_does_not_take_the_sequence() {
+    let _guard = TRUST_DB_LOCK.lock().await;
+    let (pool, _pg) = open_pool().await;
+    clean_slate(&pool).await;
+    let config = max_age(5_000);
+    let genesis = stage_candidate(&pool, &genesis_file(), now(), &config, false)
+        .await
+        .expect("stage genesis");
+    let link = accept_candidate(&pool, genesis.candidate_id, now(), &config, false)
+        .await
+        .expect("accept genesis");
+    activate_transition(&pool, link.candidate_id, now(), &config, false)
+        .await
+        .expect("activate genesis");
+
+    // Fresh now, unexpired at activation_at, but 5_001 s old by then.
+    let impossible = rotation_file(1, link.digest, |s| s.activation_at = s.issued_at + 5_001);
+    let is_unusable = |e: &TrustTransitionError| {
+        matches!(
+            e,
+            TrustTransitionError::UnusableAtActivation {
+                violation: olympus_tauri_lib::trust::config::FreshnessViolation::TooOld {
+                    age: 5_001,
+                    max_age: 5_000
+                },
+                ..
+            }
+        )
+    };
+    let err = stage_candidate(&pool, &impossible, now(), &config, false)
+        .await
+        .expect_err("staging refuses it");
+    assert!(is_unusable(&err), "{err}");
+    // Staged under looser limits, it still cannot be accepted.
+    let staged = stage_candidate(&pool, &impossible, now(), &dev_config(), false)
+        .await
+        .expect("stage without limits");
+    let err = accept_candidate(&pool, staged.candidate_id, now(), &config, false)
+        .await
+        .expect_err("acceptance refuses it");
+    assert!(is_unusable(&err), "{err}");
+    let chain = load_accepted_chain(&pool).await.expect("chain");
+    assert_eq!(chain.links.len(), 1, "sequence 2 is still free");
+
+    // One second earlier is exactly the limit: it fits, and it activates.
+    let valid = rotation_file(1, link.digest, |s| s.activation_at = s.issued_at + 5_000);
+    let staged = stage_candidate(&pool, &valid, now(), &config, false)
+        .await
+        .expect("stage the valid successor");
+    accept_candidate(&pool, staged.candidate_id, now(), &config, false)
+        .await
+        .expect("the sequence was not taken");
+    let at = valid.snapshot.activation_at;
+    activate_transition(&pool, staged.candidate_id, at, &config, false)
+        .await
+        .expect("and it activates at its signed time");
+}
+
+/// A pending link that missed its window blocks everything behind it, so no
+/// successor to it is accepted either.
+#[tokio::test]
+async fn no_successor_is_accepted_behind_a_pending_link_that_cannot_activate() {
+    let _guard = TRUST_DB_LOCK.lock().await;
+    let (pool, _pg) = open_pool().await;
+    clean_slate(&pool).await;
+    let config = max_age(5_000);
+    let genesis = stage_candidate(&pool, &genesis_file(), now(), &config, false)
+        .await
+        .expect("stage genesis");
+    let link = accept_candidate(&pool, genesis.candidate_id, now(), &config, false)
+        .await
+        .expect("accept genesis, never activated");
+
+    let later = t0() + 5_001;
+    let successor = rotation_file(1, link.digest, |s| s.activation_at = s.issued_at + 4_500);
+    let err = stage_candidate(&pool, &successor, later, &config, false)
+        .await
+        .expect_err("genesis missed its window");
+    assert!(
+        matches!(
+            &err,
+            TrustTransitionError::PendingPredecessorBlocked { sequence: 1, reason }
+                if matches!(**reason, TrustTransitionError::SnapshotNotFresh(_))
+        ),
+        "{err}"
+    );
+}
+
 #[tokio::test]
 async fn activation_is_ordered_and_reconciliation_resumes_across_restarts() {
     let _guard = TRUST_DB_LOCK.lock().await;
@@ -984,10 +1084,7 @@ async fn continuous_max_age_fails_an_already_active_snapshot_at_reconciliation()
     // With a max-age bound, a restart AFTER issued_at + max_age (but well
     // before expires_at) must refuse to expose the stale Active snapshot
     // (security invariant 18) — typed as TooOld, not Expired.
-    let bounded = TrustFreshnessConfig {
-        max_age: FreshnessLimit::Limited(1_000),
-        max_lifetime: FreshnessLimit::Unset,
-    };
+    let bounded = max_age(1_000);
     let stale_now = file.snapshot.issued_at + 1_001;
     assert!(stale_now < file.snapshot.expires_at);
     let err = reconcile_at_startup(&pool, &bounded, stale_now, false)

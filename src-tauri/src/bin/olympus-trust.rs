@@ -79,7 +79,8 @@
 //!   list, the new sequence number and what changes for each role, then waits
 //!   for the snapshot digest to be typed at a terminal: use the one the
 //!   signers compared with `inspect`, not one read from this node. An
-//!   accepted sequence number can never be given to another snapshot. The
+//!   accepted sequence number can never be given to another snapshot, so one
+//!   that would be stale by its own `activation_at` is refused. The
 //!   node activates the snapshot itself, never before the signed
 //!   `activation_at`: within a minute while running, otherwise at its next
 //!   start. There is no command to activate one early.
@@ -102,9 +103,9 @@ use olympus_tauri_lib::db::EmbeddedAccess;
 use olympus_tauri_lib::trust::offline::{add_approval, approval_message};
 use olympus_tauri_lib::trust::report::{chain_report, successor_changes, timestamp, TrustRules};
 use olympus_tauri_lib::trust::{
-    accept_candidate, load_accepted_chain, load_candidate, open_candidates, stage_candidate,
-    validate_transition_offline, AcceptedChain, AcceptedLink, TrustFreshnessConfig,
-    TrustTransitionError,
+    accept_candidate, check_pending_can_activate, load_accepted_chain, load_candidate,
+    open_candidates, stage_candidate, validate_transition_offline, AcceptedChain, AcceptedLink,
+    TrustFreshnessConfig, TrustTransitionError,
 };
 use rand::RngCore;
 use sqlx::PgPool;
@@ -703,6 +704,7 @@ fn accept(args: &Args) -> Result<ExitCode, String> {
             &rules.freshness,
             rules.production,
         )?;
+        check_pending_can_activate(&chain, now(), &rules.freshness, rules.production)?;
         println!("\nCURRENT LIST");
         print_report(&chain, &rules);
         println!(
