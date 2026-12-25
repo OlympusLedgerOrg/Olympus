@@ -289,8 +289,8 @@ stopped.
 - External database: set `DATABASE_URL` to the node's runtime URL and omit `--data-dir`. Do not run a
   command while a node is starting on that database: the start can fail and must then be repeated.
 
-**Which rules.** Production rules apply unless you pass `--development-rules`, whatever `OLYMPUS_ENV`
-says. Set `OLYMPUS_TRUST_LIST_MAX_AGE_SECS` and `OLYMPUS_TRUST_LIST_MAX_LIFETIME_SECS` to **the node's
+**Which rules.** Production rules apply unless you pass `--development-rules`. `OLYMPUS_ENV` alone never
+relaxes them, and the flag is refused where `OLYMPUS_ENV` asks for production. Set `OLYMPUS_TRUST_LIST_MAX_AGE_SECS` and `OLYMPUS_TRUST_LIST_MAX_LIFETIME_SECS` to **the node's
 values**. `accept` refuses a snapshot that those limits would already make stale at its `activation_at`,
 but it can only judge by the values you give it. With looser ones it can commit to a snapshot that the
 node never activates. Its sequence number is then used up, and no later list can activate behind it. The
