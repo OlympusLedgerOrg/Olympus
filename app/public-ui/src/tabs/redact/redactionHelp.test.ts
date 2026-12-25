@@ -36,7 +36,7 @@ describe("redaction drop-zone help", () => {
     expect(redactionHelp("text-line")).toContain("[REDACTED]");
     for (const format of ["text-line", "pdf-object"] as const) {
       expect(redactionHelp(format)).not.toMatch(/zero-filled|length \+ offsets preserved/);
-      expect(redactionHelp(format)).toMatch(/length and(?: the)? offsets.* change/);
+      expect(redactionHelp(format)).toMatch(/length and(?: the)? offsets.* can change/);
     }
   });
 });

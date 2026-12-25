@@ -25,7 +25,7 @@ export function redactionHelp(format: RedactionFormat | null | undefined): strin
         "Each selected object becomes an empty null object and the PDF is rebuilt with a " +
         "fresh cross-reference table, so the copy does not show how big a hidden object was. " +
         "Kept objects are copied byte for byte and still match their committed leaves; the " +
-        "file length and offsets change."
+        "file length and offsets can change."
       );
     case "pdf-xref-stream":
       return (
@@ -41,8 +41,8 @@ export function redactionHelp(format: RedactionFormat | null | undefined): strin
     case "text-line":
       return (
         "Each selected line block is replaced by the fixed line [REDACTED], so the copy does " +
-        "not show how long it was. Kept lines stay byte-identical but move, so the file " +
-        "length and the offsets after a hidden block change."
+        "not show how long it was. Kept lines stay byte-identical but can move, so the " +
+        "file length and the offsets after a hidden block can change."
       );
     case "xml-word":
       return (
