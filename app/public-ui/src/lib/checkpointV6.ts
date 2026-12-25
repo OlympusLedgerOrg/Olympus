@@ -170,7 +170,8 @@ export function rootStatement(
 /**
  * Throw unless `leaf` sits at `index` in the size-`size` tree with root
  * `root`. Check order matches the producer: path length, direction bits,
- * index, size, index range, canonical padding, root.
+ * index, size, index range, canonical padding, no empty value at an occupied
+ * position (the leaf, then siblings), root.
  */
 export function verifyInclusion(
   leaf: Uint8Array,
@@ -204,14 +205,31 @@ export function verifyInclusion(
   // A sibling subtree whose slot range starts at or after `size` holds no
   // record, so it must be the canonical empty root of its height.
   const empty = emptyHashes();
-  siblings.forEach((sibling, level) => {
+  const siblingStart = (level: number): bigint => {
     const span = 1n << BigInt(level);
     const block = derived / span;
-    const siblingStart = (block % 2n === 0n ? block + 1n : block - 1n) * span;
-    if (siblingStart >= size && !equal(hash32(sibling, "sibling"), empty[level])) {
+    return (block % 2n === 0n ? block + 1n : block - 1n) * span;
+  };
+  siblings.forEach((sibling, level) => {
+    if (siblingStart(level) >= size && !equal(hash32(sibling, "sibling"), empty[level])) {
       throw new SnapshotTreeError(
         "non_canonical_padding",
         `sibling at level ${level} covers only slots at or after size ${size}`,
+      );
+    }
+  });
+  // The reverse: an occupied position never holds the empty value. A real
+  // leaf never hashes to empty[0], and a subtree with a real leaf in it never
+  // equals empty[level]. Without this rule one root verifies at two sizes
+  // (deep audit C1-P3-2).
+  if (equal(hash32(leaf, "leaf"), empty[0])) {
+    throw new SnapshotTreeError("empty_leaf", "leaf is the empty-slot value");
+  }
+  siblings.forEach((sibling, level) => {
+    if (siblingStart(level) < size && equal(hash32(sibling, "sibling"), empty[level])) {
+      throw new SnapshotTreeError(
+        "empty_occupied_node",
+        `sibling at height ${level} covers occupied slots but is the empty subtree`,
       );
     }
   });

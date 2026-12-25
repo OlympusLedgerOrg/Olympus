@@ -96,6 +96,10 @@ pub enum SnapshotTreeError {
     ConsistencyNodeCount { expected: usize, actual: usize },
     #[error("consistency envelope digest does not bind this shard, sizes, roots and nodes")]
     ConsistencyDigestMismatch,
+    #[error("leaf is the empty-slot value empty[0], which no record can hash to")]
+    EmptyLeaf,
+    #[error("node at height {height} covers occupied slots but is the empty subtree hash")]
+    EmptyOccupiedNode { height: usize },
 }
 
 impl SnapshotTreeError {
@@ -116,6 +120,8 @@ impl SnapshotTreeError {
             Self::ConsistencySizeOrder { .. } => "consistency_size_order",
             Self::ConsistencyNodeCount { .. } => "consistency_node_count",
             Self::ConsistencyDigestMismatch => "consistency_digest_mismatch",
+            Self::EmptyLeaf => "empty_leaf",
+            Self::EmptyOccupiedNode { .. } => "empty_occupied_node",
         }
     }
 }
@@ -225,6 +231,33 @@ fn check_canonical_padding(
     Ok(())
 }
 
+/// Refuse the empty-slot value wherever a path claims an occupied slot.
+///
+/// The checkpoint signature does not cover the appended leaf, so without
+/// this rule a signer could append `empty[0]` and sign `(size + 1, root)`
+/// right after `(size, root)`: one root "consistent" at two sizes. A real
+/// leaf is a domain-separated hash and never equals `empty[0]`, and a
+/// subtree holding at least one real leaf never equals `empty[height]`, so
+/// both are refused: the leaf itself, and every sibling whose range starts
+/// below `size` (it holds at least one occupied slot). Deep audit C1-P3-2.
+fn check_no_empty_in_occupied(
+    leaf: &Hash32,
+    siblings: &[Hash32],
+    index: u64,
+    size: u64,
+) -> Result<(), SnapshotTreeError> {
+    let empty = empty_hashes();
+    if *leaf == empty[0] {
+        return Err(SnapshotTreeError::EmptyLeaf);
+    }
+    for (level, sibling) in siblings.iter().enumerate() {
+        if sibling_range_start(index, level) < size && *sibling == empty[level] {
+            return Err(SnapshotTreeError::EmptyOccupiedNode { height: level });
+        }
+    }
+    Ok(())
+}
+
 /// Fold `leaf` up a path. The caller has already checked the path's shape.
 fn fold(leaf: &Hash32, siblings: &[Hash32], bits: &[u8]) -> Hash32 {
     siblings
@@ -238,7 +271,8 @@ fn fold(leaf: &Hash32, siblings: &[Hash32], bits: &[u8]) -> Hash32 {
 
 /// Verify that `leaf` sits at `index` in the size-`size` tree whose root is
 /// `root`. Checks, in order: path length, direction bits are binary and derive
-/// `index`, `size <= 2^32`, `index < size`, and the fold equals `root`.
+/// `index`, `size <= 2^32`, `index < size`, canonical padding, no empty value
+/// at an occupied position (the leaf, then siblings), and the fold equals `root`.
 pub fn verify_inclusion(
     leaf: &Hash32,
     siblings: &[Hash32],
@@ -255,6 +289,7 @@ pub fn verify_inclusion(
         return Err(SnapshotTreeError::IndexOutOfRange { index, size });
     }
     check_canonical_padding(siblings, index, size)?;
+    check_no_empty_in_occupied(leaf, siblings, index, size)?;
     if fold(leaf, siblings, bits) != *root {
         return Err(SnapshotTreeError::RootMismatch);
     }
@@ -267,7 +302,8 @@ pub fn verify_inclusion(
 /// The path must address `index == size - 1`. Folding it with `empty[0]` must
 /// give `prior_root` and folding it with `leaf` must give `new_root`: the same
 /// siblings serve both roots because every slot right of the appended one is
-/// empty in both trees.
+/// empty in both trees. The appended leaf must not be `empty[0]`, or the two
+/// roots would be equal and one root would stand for two sizes.
 pub fn verify_append(
     leaf: &Hash32,
     siblings: &[Hash32],
@@ -289,6 +325,7 @@ pub fn verify_append(
         });
     }
     check_canonical_padding(siblings, index, size)?;
+    check_no_empty_in_occupied(leaf, siblings, index, size)?;
     let empty_leaf = empty_hashes()[0];
     if fold(&empty_leaf, siblings, bits) != *prior_root {
         return Err(SnapshotTreeError::PriorRootMismatch);
@@ -472,8 +509,10 @@ pub fn consistency_digest(
 /// the envelope `digest` binding shard, sizes, roots and nodes.
 ///
 /// Checks, in order: `size <= 2^32`, `prior_size <= size`, exact node count
-/// derived from the sizes, envelope digest, frontier folds (with canonical
-/// empty padding) to `prior_root`, frontier+suffix folds to `root`.
+/// derived from the sizes, envelope digest, no node equal to the empty subtree
+/// hash at its height (every node covers occupied slots, so one that does is
+/// an empty leaf posing as a record), frontier folds (with canonical empty
+/// padding) to `prior_root`, frontier+suffix folds to `root`.
 /// `prior_size == size` is the empty proof and requires equal roots;
 /// `prior_size == 0` requires `prior_root == empty[32]`, via the fold or,
 /// for the empty 0 -> 0 proof, by a direct comparison.
@@ -524,11 +563,18 @@ pub fn verify_consistency(
         }
         return Ok(());
     }
+    let empty = empty_hashes();
+    let suffix = cover_positions(prior_size, size);
+    for (node, &(_, height)) in nodes.iter().zip(frontier.iter().chain(&suffix)) {
+        if *node == empty[height] {
+            return Err(SnapshotTreeError::EmptyOccupiedNode { height });
+        }
+    }
     if fold_cover(&nodes[..frontier.len()], &frontier, prior_size) != *prior_root {
         return Err(SnapshotTreeError::PriorRootMismatch);
     }
     let mut positions = frontier;
-    positions.extend(cover_positions(prior_size, size));
+    positions.extend(suffix);
     if fold_cover(nodes, &positions, size) != *root {
         return Err(SnapshotTreeError::RootMismatch);
     }
@@ -825,6 +871,70 @@ mod tests {
         );
     }
 
+    /// Deep audit C1-P3-2: appending `empty[0]` leaves the root unchanged, so
+    /// without the rule one root verifies at sizes `n` and `n + 1`.
+    #[test]
+    fn an_empty_leaf_cannot_make_one_root_stand_for_two_sizes() {
+        let empty = empty_hashes();
+        let ls = leaves(4);
+        let root4 = compute_root(&ls).unwrap();
+        let mut padded = ls.clone();
+        padded.push(empty[0]);
+        let (root5, sibs, bits) = compute_path(&padded, 4).unwrap();
+        assert_eq!(
+            root5, root4,
+            "the empty leaf really leaves the root unchanged"
+        );
+
+        assert_eq!(
+            verify_append(&empty[0], &sibs, &bits, 4, 5, &root4, &root5),
+            Err(SnapshotTreeError::EmptyLeaf)
+        );
+        assert_eq!(
+            verify_inclusion(&empty[0], &sibs, &bits, 4, 5, &root5),
+            Err(SnapshotTreeError::EmptyLeaf)
+        );
+        // A real leaf of the same tree, whose path now crosses the empty slot.
+        let (_, sibs3, bits3) = compute_path(&padded, 3).unwrap();
+        assert_eq!(
+            verify_inclusion(&ls[3], &sibs3, &bits3, 3, 5, &root5),
+            Err(SnapshotTreeError::EmptyOccupiedNode { height: 2 }),
+            "the height-2 sibling covers slots 4..8; slot 4 is inside size 5 but empty"
+        );
+        // The same root is still fine at its honest size.
+        let (_, honest, honest_bits) = compute_path(&ls, 3).unwrap();
+        verify_inclusion(&ls[3], &honest, &honest_bits, 3, 4, &root4).unwrap();
+    }
+
+    #[test]
+    fn a_consistency_proof_cannot_extend_by_empty_leaves() {
+        let empty = empty_hashes();
+        let ls = leaves(6);
+        let root6 = compute_root(&ls).unwrap();
+        for extra in [1usize, 2] {
+            let mut padded = ls.clone();
+            padded.extend(std::iter::repeat_n(empty[0], extra));
+            let size = padded.len() as u64;
+            let root = compute_root(&padded).unwrap();
+            assert_eq!(root, root6, "empty leaves leave the root unchanged");
+            let nodes = consistency_nodes(&padded, 6).unwrap();
+            let digest = consistency_digest("files", 6, &root6, size, &root, &nodes);
+            assert_eq!(
+                verify_consistency("files", 6, &root6, size, &root, &nodes, &digest),
+                Err(SnapshotTreeError::EmptyOccupiedNode {
+                    height: extra.trailing_zeros() as usize
+                }),
+                "6 -> {size} over {extra} empty leaves"
+            );
+        }
+        // An honest extension still verifies.
+        let more = leaves(8);
+        let root8 = compute_root(&more).unwrap();
+        let nodes = consistency_nodes(&more, 6).unwrap();
+        let digest = consistency_digest("files", 6, &root6, 8, &root8, &nodes);
+        verify_consistency("files", 6, &root6, 8, &root8, &nodes, &digest).unwrap();
+    }
+
     #[test]
     fn every_error_has_its_pinned_code() {
         use SnapshotTreeError::*;
@@ -872,6 +982,8 @@ mod tests {
                 "consistency_node_count",
             ),
             (ConsistencyDigestMismatch, "consistency_digest_mismatch"),
+            (EmptyLeaf, "empty_leaf"),
+            (EmptyOccupiedNode { height: 0 }, "empty_occupied_node"),
         ];
         for (err, code) in cases {
             assert_eq!(err.code(), code);

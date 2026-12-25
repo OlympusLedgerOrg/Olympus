@@ -61,6 +61,10 @@ pub enum SnapshotTreeError {
     ConsistencyNodeCount { expected: usize, actual: usize },
     #[error("consistency envelope digest does not bind this shard, sizes, roots and nodes")]
     ConsistencyDigestMismatch,
+    #[error("leaf is the empty-slot value empty[0], which no record can hash to")]
+    EmptyLeaf,
+    #[error("node at height {height} covers occupied slots but is the empty subtree hash")]
+    EmptyOccupiedNode { height: usize },
 }
 
 impl SnapshotTreeError {
@@ -79,6 +83,8 @@ impl SnapshotTreeError {
             Self::ConsistencySizeOrder { .. } => "consistency_size_order",
             Self::ConsistencyNodeCount { .. } => "consistency_node_count",
             Self::ConsistencyDigestMismatch => "consistency_digest_mismatch",
+            Self::EmptyLeaf => "empty_leaf",
+            Self::EmptyOccupiedNode { .. } => "empty_occupied_node",
         }
     }
 }
@@ -173,6 +179,29 @@ fn check_canonical_padding(
     Ok(())
 }
 
+/// No empty-slot value where the path claims an occupied slot: the leaf
+/// must not be `empty[0]`, and a sibling whose range starts below `size`
+/// must not be `empty[level]`. Without this a signer can append `empty[0]`
+/// and present one root at two sizes (deep audit C1-P3-2, V2-P3-1).
+fn check_no_empty_in_occupied(
+    leaf: &Hash32,
+    siblings: &[Hash32],
+    index: u64,
+    size: u64,
+) -> Result<(), SnapshotTreeError> {
+    let empty = empty_hashes();
+    if *leaf == empty[0] {
+        return Err(SnapshotTreeError::EmptyLeaf);
+    }
+    for (level, sibling) in siblings.iter().enumerate() {
+        let sibling_start = ((index >> level) ^ 1) << level;
+        if sibling_start < size && *sibling == empty[level] {
+            return Err(SnapshotTreeError::EmptyOccupiedNode { height: level });
+        }
+    }
+    Ok(())
+}
+
 fn fold(leaf: &Hash32, siblings: &[Hash32], bits: &[u8]) -> Hash32 {
     let mut acc = *leaf;
     for (sib, &bit) in siblings.iter().zip(bits) {
@@ -202,6 +231,7 @@ pub fn verify_inclusion(
         return Err(SnapshotTreeError::IndexOutOfRange { index, size });
     }
     check_canonical_padding(siblings, index, size)?;
+    check_no_empty_in_occupied(leaf, siblings, index, size)?;
     if fold(leaf, siblings, bits) != *root {
         return Err(SnapshotTreeError::RootMismatch);
     }
@@ -227,6 +257,7 @@ pub fn verify_append(
         return Err(SnapshotTreeError::NotAppendPosition { index, size });
     }
     check_canonical_padding(siblings, index, size)?;
+    check_no_empty_in_occupied(leaf, siblings, index, size)?;
     if fold(&empty_hashes()[0], siblings, bits) != *prior_root {
         return Err(SnapshotTreeError::PriorRootMismatch);
     }
@@ -308,8 +339,10 @@ pub fn consistency_digest(
 
 /// Verify the size-`size` tree extends the size-`prior_size` tree:
 /// frontier cover of `[0, prior_size)` then suffix cover of
-/// `[prior_size, size)`, exact node count, envelope digest, both folds
-/// with canonical empty padding. Roots must already be authenticated.
+/// `[prior_size, size)`, exact node count, envelope digest, no node equal
+/// to the empty subtree at its height (every node covers occupied slots),
+/// both folds with canonical empty padding. Roots must already be
+/// authenticated.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_consistency(
     shard_id: &str,
@@ -355,11 +388,18 @@ pub fn verify_consistency(
         }
         return Ok(());
     }
+    let empty = empty_hashes();
+    let suffix = cover_positions(prior_size, size);
+    for (node, &(_, height)) in nodes.iter().zip(frontier.iter().chain(&suffix)) {
+        if *node == empty[height] {
+            return Err(SnapshotTreeError::EmptyOccupiedNode { height });
+        }
+    }
     if fold_cover(&nodes[..frontier.len()], &frontier, prior_size) != *prior_root {
         return Err(SnapshotTreeError::PriorRootMismatch);
     }
     let mut positions = frontier;
-    positions.extend(cover_positions(prior_size, size));
+    positions.extend(suffix);
     if fold_cover(nodes, &positions, size) != *root {
         return Err(SnapshotTreeError::RootMismatch);
     }
