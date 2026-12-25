@@ -56,6 +56,19 @@ const PROOF_RESP_VERIFIED = {
   snapshot_size: 1,
 };
 
+const PROOF_RESP_PENDING = {
+  content_hash: VALID_HASH,
+  status: "pending" as const,
+  detail: "awaiting checkpoint",
+  known_to_server: true,
+  snapshot_root: null,
+  snapshot_index: null,
+  snapshot_size: null,
+  checkpoint_interval_secs: 300,
+  checkpoint_production_enabled: true,
+  checkpoint_disabled_reason: null,
+};
+
 beforeEach(() => {
   mockedVerifyHash.mockReset();
   mockedVerifyProofBundle.mockReset();
@@ -65,6 +78,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("useHashVerification", () => {
@@ -240,6 +254,167 @@ describe("useHashVerification", () => {
           }),
         }),
       ),
+    );
+  });
+
+  // QA9: the checkpoint persisted ~13s after commit and the backend verdict
+  // flipped immediately, but the pending panel never re-checked, so a first
+  // user who only waited kept seeing UNANCHORED past signing.
+  it("pending verdict polls until verified, then stops", async () => {
+    vi.useFakeTimers();
+    const setVerdict = vi.fn();
+    mockedVerifyHash.mockResolvedValue(HASH_RESP);
+    mockedVerifyProofBundle
+      .mockResolvedValueOnce(PROOF_RESP_PENDING)
+      .mockResolvedValueOnce(PROOF_RESP_PENDING)
+      .mockResolvedValue(PROOF_RESP_VERIFIED);
+
+    const { result } = renderHook(() => useHashVerification(setVerdict), { wrapper });
+    act(() => result.current.submitHash(VALID_HASH));
+    await act(async () => {});
+    expect(setVerdict).toHaveBeenLastCalledWith(expect.objectContaining({ verdict: "pending" }));
+    expect(mockedVerifyProofBundle).toHaveBeenCalledTimes(1);
+
+    // No click: the panel must re-check on its own.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(mockedVerifyProofBundle).toHaveBeenCalledTimes(2);
+    expect(setVerdict).toHaveBeenLastCalledWith(expect.objectContaining({ verdict: "pending" }));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(mockedVerifyProofBundle).toHaveBeenCalledTimes(3);
+    expect(setVerdict).toHaveBeenLastCalledWith(
+      expect.objectContaining({ verdict: "verified", displayHash: VALID_HASH }),
+    );
+
+    // Polling stops once the verdict leaves pending.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(mockedVerifyProofBundle).toHaveBeenCalledTimes(3);
+  });
+
+  it("a slow poll never overlaps the next one", async () => {
+    vi.useFakeTimers();
+    const setVerdict = vi.fn();
+    mockedVerifyHash.mockResolvedValue(HASH_RESP);
+    let release: (v: typeof PROOF_RESP_VERIFIED) => void = () => {};
+    mockedVerifyProofBundle.mockResolvedValueOnce(PROOF_RESP_PENDING).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+
+    const { result } = renderHook(() => useHashVerification(setVerdict), { wrapper });
+    act(() => result.current.submitHash(VALID_HASH));
+    await act(async () => {});
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(mockedVerifyProofBundle).toHaveBeenCalledTimes(2);
+
+    // Far past several intervals, still only the one in-flight poll.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120000);
+    });
+    expect(mockedVerifyProofBundle).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      release(PROOF_RESP_VERIFIED);
+    });
+    expect(setVerdict).toHaveBeenLastCalledWith(expect.objectContaining({ verdict: "verified" }));
+  });
+
+  it("unknown hash does not poll", async () => {
+    vi.useFakeTimers();
+    const setVerdict = vi.fn();
+    mockedVerifyHash.mockRejectedValue(new Error("HTTP 404: not found"));
+
+    const { result } = renderHook(() => useHashVerification(setVerdict), { wrapper });
+    act(() => result.current.submitHash(VALID_HASH));
+    await act(async () => {});
+    expect(setVerdict).toHaveBeenLastCalledWith(expect.objectContaining({ verdict: "unknown" }));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120000);
+    });
+    expect(mockedVerifyHash).toHaveBeenCalledTimes(1);
+    expect(mockedVerifyProofBundle).not.toHaveBeenCalled();
+    expect(setVerdict).toHaveBeenLastCalledWith(expect.objectContaining({ verdict: "unknown" }));
+  });
+
+  it("pending with checkpoint production disabled does not poll", async () => {
+    vi.useFakeTimers();
+    const setVerdict = vi.fn();
+    mockedVerifyHash.mockResolvedValue(HASH_RESP);
+    mockedVerifyProofBundle.mockResolvedValue({
+      ...PROOF_RESP_PENDING,
+      checkpoint_production_enabled: false,
+      checkpoint_disabled_reason: "no checkpoint key",
+    });
+
+    const { result } = renderHook(() => useHashVerification(setVerdict), { wrapper });
+    act(() => result.current.submitHash(VALID_HASH));
+    await act(async () => {});
+    expect(setVerdict).toHaveBeenLastCalledWith(expect.objectContaining({ verdict: "pending" }));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120000);
+    });
+    expect(mockedVerifyProofBundle).toHaveBeenCalledTimes(1);
+  });
+
+  it("unmount stops pending polling", async () => {
+    vi.useFakeTimers();
+    const setVerdict = vi.fn();
+    mockedVerifyHash.mockResolvedValue(HASH_RESP);
+    mockedVerifyProofBundle.mockResolvedValue(PROOF_RESP_PENDING);
+
+    const { result, unmount } = renderHook(() => useHashVerification(setVerdict), { wrapper });
+    act(() => result.current.submitHash(VALID_HASH));
+    await act(async () => {});
+    expect(mockedVerifyProofBundle).toHaveBeenCalledTimes(1);
+
+    unmount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120000);
+    });
+    expect(mockedVerifyProofBundle).toHaveBeenCalledTimes(1);
+  });
+
+  it("a new submission supersedes pending polling for the old hash", async () => {
+    vi.useFakeTimers();
+    const setVerdict = vi.fn();
+    const otherHash = "f".repeat(64);
+    mockedVerifyHash
+      .mockResolvedValueOnce(HASH_RESP)
+      .mockResolvedValueOnce({ ...HASH_RESP, content_hash: otherHash });
+    mockedVerifyProofBundle
+      .mockResolvedValueOnce(PROOF_RESP_PENDING)
+      .mockResolvedValue({ ...PROOF_RESP_VERIFIED, content_hash: otherHash });
+
+    const { result } = renderHook(() => useHashVerification(setVerdict), { wrapper });
+    act(() => result.current.submitHash(VALID_HASH));
+    await act(async () => {});
+    expect(setVerdict).toHaveBeenLastCalledWith(expect.objectContaining({ verdict: "pending" }));
+
+    act(() => result.current.submitHash(otherHash));
+    await act(async () => {});
+    expect(setVerdict).toHaveBeenLastCalledWith(
+      expect.objectContaining({ verdict: "verified", displayHash: otherHash }),
+    );
+    const callsAfterSubmit = mockedVerifyProofBundle.mock.calls.length;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120000);
+    });
+    expect(mockedVerifyProofBundle).toHaveBeenCalledTimes(callsAfterSubmit);
+    expect(setVerdict).toHaveBeenLastCalledWith(
+      expect.objectContaining({ verdict: "verified", displayHash: otherHash }),
     );
   });
 });
