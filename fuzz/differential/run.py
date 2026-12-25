@@ -20,6 +20,7 @@ import threading
 import unicodedata
 from decimal import Decimal
 from pathlib import Path
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -168,10 +169,28 @@ def py_number(tok: str) -> str | None:
         return None
 
 
-def model(text: str, side: str) -> tuple[bytes, list[str], bool]:
-    """`text` as the other side reads it, the classes that changed it, and
-    whether that side refuses one of its numbers."""
-    found, refused = [], False
+def neg_zero_standin(text: str) -> str | None:
+    """A number absent from `text` that Rust keeps as written, or None.
+
+    Python prints a nonzero negative that underflows its context as `-0`, which
+    Rust reads as plain 0, so the model writes this instead and `explain` turns
+    it back into `-0`. With every candidate taken, the model keeps `-0` and the
+    input stays unexplained.
+    """
+    return next((f"-{d}e-999999999999999" for d in range(1, 10) if f"{d}e-999999999999999" not in text), None)
+
+
+class Model(NamedTuple):
+    text: bytes  # the input as the other side reads it
+    found: list[str]  # the classes that changed it
+    refused: bool  # whether that side refuses one of its numbers
+    standin: str | None  # what stands for Python's `-0`, if anything does
+    standins: int  # how many times the model wrote it
+
+
+def model(text: str, side: str) -> Model:
+    """`text` as the other side reads it, with what changed it on the way."""
+    found, refused, standin, standins, looked = [], False, None, 0, False
     if side == "js" and text.startswith("\ufeff"):
         text = text[1:]
         found.append("js-strips-bom")
@@ -193,6 +212,11 @@ def model(text: str, side: str) -> tuple[bytes, list[str], bool]:
             else:
                 normal = abs(Decimal(tok).adjusted()) <= decimal.getcontext().Emax - 28
                 found.append("python-decimal-precision" if normal else "python-decimal-range")
+        if seen == "-0" and side == "python":
+            if not looked:
+                standin, looked = neg_zero_standin(text), True
+            if standin:
+                seen, standins = standin, standins + 1
         out += [text[last:a], tok if seen is None else seen]
         last = b
     out.append(text[last:])
@@ -205,7 +229,7 @@ def model(text: str, side: str) -> tuple[bytes, list[str], bool]:
     if side == "python" or NODE_UNICODE != RUST_UNICODE:
         if any(unicodedata.category(ch) == "Cn" for s in [text, *strings] for ch in s if not 0xD800 <= ord(ch) <= 0xDFFF):
             found.append(f"{side}-unicode-tables")
-    return "".join(out).encode("utf-8", "surrogatepass"), found, refused
+    return Model("".join(out).encode("utf-8", "surrogatepass"), found, refused, standin, standins)
 
 
 class Token(str):
@@ -282,25 +306,33 @@ class Explainer:
         self.rust = {"rust": oracles["rust"]}
         self.cache: dict[bytes, str] = {}
 
-    def models(self, data: bytes, side: str) -> tuple[bytes, list[str], bool] | None:
+    def models(self, data: bytes, side: str) -> Model | None:
         try:
             return model(data.decode("utf-8"), side)
         except UnicodeDecodeError:
             return None
 
     def prefetch(self, items: list[tuple[bytes, str]]) -> None:
-        wanted = {m[0] for d, side in items if (m := self.models(d, side)) and m[0] not in self.cache}
+        wanted = {m.text for d, side in items if (m := self.models(d, side)) and m.text not in self.cache}
         wanted = list(wanted)
         for data, r in zip(wanted, evaluate(self.rust, wanted)):
             self.cache[data] = r["rust"]
 
     def explain(self, data: bytes, side: str, r: dict[str, str]) -> str | None:
         m = self.models(data, side)
-        if m is None or not m[1]:
+        if m is None or not m.found:
             return None
-        modelled, found, refused = m
+        found, refused = m.found, m.refused
         self.prefetch([(data, side)])
-        expected = self.cache[modelled]
+        expected = self.cache[m.text]
+        if m.standins and accepted(expected):
+            body, standin = bytes.fromhex(expected[3:]), m.standin.encode()
+            # Swap back only if the answer spells the stand-in exactly as often
+            # as the model wrote it. Any other count (a string that decodes to
+            # it, say) means the prediction cannot be trusted at all.
+            if body.count(standin) != m.standins:
+                return None
+            expected = "ok " + body.replace(standin, b"-0").hex()
         if r[side] == expected and r[side] != r["rust"]:
             return found[0]
         if refused and r[side] in NUMBER_REFUSALS[side]:
@@ -532,6 +564,23 @@ def self_test(cmds: dict[str, "Oracle"], path: Path) -> int:
     if explainer.explain(data, "python", {**r, "python": "ok " + decomposed.encode().hex()}):
         bad += 1
         print("composition: an answer that is not NFC was explained")
+    # Python's `-0` for a negative that underflowed, put on the wrong element.
+    data = b"[-1e-1000030,1e-1000030]"
+    r = evaluate(cmds, [data])[0]
+    if explainer.explain(data, "python", r) != "python-decimal-range":
+        bad += 1
+        print("negative zero: the real Python answer is not explained")
+    if explainer.explain(data, "python", {**r, "python": "ok " + b"[0,-0]".hex()}):
+        bad += 1
+        print("negative zero: -0 on the positive number was explained")
+    # A string that decodes to the stand-in, beside a number Python prints as
+    # -0: an answer echoing the stand-in back is not Python's.
+    data = b'[-1e-1000030,"-1\\u0065-999999999999999"]'
+    r = evaluate(cmds, [data])[0]
+    echoed = "ok " + b'[-1e-999999999999999,"-1e-999999999999999"]'.hex()
+    if explainer.explain(data, "python", {**r, "python": echoed}):
+        bad += 1
+        print("negative zero: an answer echoing the stand-in was explained")
     print(f"self-test on {len(rows)} rows, {bad} failures")
     return 1 if bad else 0
 
