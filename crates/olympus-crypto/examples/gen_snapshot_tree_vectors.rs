@@ -807,7 +807,7 @@ fn main() {
     }
 
     let fixture = json!({
-        "description": "ADR-0048 step 4 BLAKE3 snapshot tree. Reproduce every hash; verify each inclusion case with olympus_crypto::snapshot_tree::verify_inclusion and each append case with verify_append, checking in the order path length, direction bits, index, size, canonical padding, empty value at an occupied position (the leaf, then siblings whose range starts below size), root; and each consistency case checking, after the digest, that no node equals the empty subtree hash at its height. A negative must fail with exactly its expect_error code.",
+        "description": "ADR-0048 step 4 BLAKE3 snapshot tree. Reproduce every hash; verify each inclusion case with olympus_crypto::snapshot_tree::verify_inclusion and each append case with verify_append, checking in the order path length, direction bits, index, size, canonical padding, root, then no empty value at an occupied position (the leaf, then siblings whose range starts below size); and each consistency case checking, after both folds, that no node equals the empty subtree hash at its height. A negative must fail with exactly its expect_error code.",
         "generator": "cargo run -p olympus-crypto --example gen_snapshot_tree_vectors --features snapshot-tree",
         "depth": SNAPSHOT_DEPTH,
         "capacity": SNAPSHOT_CAPACITY,

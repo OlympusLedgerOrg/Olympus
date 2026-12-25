@@ -169,9 +169,9 @@ def verify_inclusion(
     if index >= size:
         raise SnapshotTreeError("index_out_of_range", f"index {index}, size {size}")
     _check_canonical_padding(siblings, index, size)
-    _check_no_empty_in_occupied(leaf, siblings, index, size)
     if _fold(leaf, siblings, bits) != _hash32(root, "root"):
         raise SnapshotTreeError("root_mismatch", "path does not fold to the signed root")
+    _check_no_empty_in_occupied(leaf, siblings, index, size)
 
 
 def verify_append(
@@ -189,11 +189,11 @@ def verify_append(
     if size == 0 or index != size - 1:
         raise SnapshotTreeError("not_append_position", f"index {index}, size {size}")
     _check_canonical_padding(siblings, index, size)
-    _check_no_empty_in_occupied(leaf, siblings, index, size)
     if _fold(empty_hashes()[0], siblings, bits) != _hash32(prior_root, "prior_root"):
         raise SnapshotTreeError("prior_root_mismatch", "empty-leaf fold is not the prior root")
     if _fold(leaf, siblings, bits) != _hash32(new_root, "new_root"):
         raise SnapshotTreeError("root_mismatch", "path does not fold to the new root")
+    _check_no_empty_in_occupied(leaf, siblings, index, size)
 
 
 def _cover_positions(start: int, end: int) -> list[tuple[int, int]]:
@@ -267,10 +267,10 @@ def verify_consistency(
     """Raise unless the size-``size`` tree extends the prior tree.
 
     Frontier cover of ``[0, prior_size)`` then suffix cover of
-    ``[prior_size, size)``; exact node count, envelope digest, no node
-    equal to the empty subtree at its height (every node covers occupied
-    slots), both folds with canonical empty padding. Roots must be
-    authenticated.
+    ``[prior_size, size)``; exact node count, envelope digest, both
+    folds with canonical empty padding, then no node equal to the empty
+    subtree at its height (every node covers occupied slots). Roots must
+    be authenticated.
     """
     _check_size(size)
     if type(prior_size) is int and prior_size > size:
@@ -307,13 +307,6 @@ def verify_consistency(
             raise SnapshotTreeError("root_mismatch", "equal sizes, different roots")
         return
     suffix = _cover_positions(prior_size, size)
-    empty = empty_hashes()
-    for i, (node, (_, height)) in enumerate(zip(nodes, frontier + suffix)):
-        if _hash32(node, "node") == empty[height]:
-            raise SnapshotTreeError(
-                "empty_occupied_node",
-                f"node {i} at height {height} covers occupied slots but is the empty subtree",
-            )
     if _fold_cover(nodes[: len(frontier)], frontier, prior_size) != _hash32(
         prior_root, "prior_root"
     ):
@@ -325,3 +318,10 @@ def verify_consistency(
         raise SnapshotTreeError(
             "root_mismatch", "frontier+suffix does not fold to the root"
         )
+    empty = empty_hashes()
+    for i, (node, (_, height)) in enumerate(zip(nodes, positions)):
+        if _hash32(node, "node") == empty[height]:
+            raise SnapshotTreeError(
+                "empty_occupied_node",
+                f"node {i} at height {height} covers occupied slots but is the empty subtree",
+            )

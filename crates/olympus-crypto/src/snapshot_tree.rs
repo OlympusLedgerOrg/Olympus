@@ -271,8 +271,10 @@ fn fold(leaf: &Hash32, siblings: &[Hash32], bits: &[u8]) -> Hash32 {
 
 /// Verify that `leaf` sits at `index` in the size-`size` tree whose root is
 /// `root`. Checks, in order: path length, direction bits are binary and derive
-/// `index`, `size <= 2^32`, `index < size`, canonical padding, no empty value
-/// at an occupied position (the leaf, then siblings), and the fold equals `root`.
+/// `index`, `size <= 2^32`, `index < size`, canonical padding, the fold equals
+/// `root`, and no empty value at an occupied position (the leaf, then
+/// siblings). The last rule runs after the fold, so a proof that fails for
+/// another reason keeps that reason's code.
 pub fn verify_inclusion(
     leaf: &Hash32,
     siblings: &[Hash32],
@@ -289,10 +291,10 @@ pub fn verify_inclusion(
         return Err(SnapshotTreeError::IndexOutOfRange { index, size });
     }
     check_canonical_padding(siblings, index, size)?;
-    check_no_empty_in_occupied(leaf, siblings, index, size)?;
     if fold(leaf, siblings, bits) != *root {
         return Err(SnapshotTreeError::RootMismatch);
     }
+    check_no_empty_in_occupied(leaf, siblings, index, size)?;
     Ok(())
 }
 
@@ -325,7 +327,6 @@ pub fn verify_append(
         });
     }
     check_canonical_padding(siblings, index, size)?;
-    check_no_empty_in_occupied(leaf, siblings, index, size)?;
     let empty_leaf = empty_hashes()[0];
     if fold(&empty_leaf, siblings, bits) != *prior_root {
         return Err(SnapshotTreeError::PriorRootMismatch);
@@ -333,6 +334,7 @@ pub fn verify_append(
     if fold(leaf, siblings, bits) != *new_root {
         return Err(SnapshotTreeError::RootMismatch);
     }
+    check_no_empty_in_occupied(leaf, siblings, index, size)?;
     Ok(())
 }
 
@@ -509,10 +511,10 @@ pub fn consistency_digest(
 /// the envelope `digest` binding shard, sizes, roots and nodes.
 ///
 /// Checks, in order: `size <= 2^32`, `prior_size <= size`, exact node count
-/// derived from the sizes, envelope digest, no node equal to the empty subtree
-/// hash at its height (every node covers occupied slots, so one that does is
-/// an empty leaf posing as a record), frontier folds (with canonical empty
-/// padding) to `prior_root`, frontier+suffix folds to `root`.
+/// derived from the sizes, envelope digest, frontier folds (with canonical
+/// empty padding) to `prior_root`, frontier+suffix folds to `root`, and no
+/// node equals the empty subtree hash at its height (every node covers
+/// occupied slots, so one that does is an empty leaf posing as a record).
 /// `prior_size == size` is the empty proof and requires equal roots;
 /// `prior_size == 0` requires `prior_root == empty[32]`, via the fold or,
 /// for the empty 0 -> 0 proof, by a direct comparison.
@@ -563,13 +565,7 @@ pub fn verify_consistency(
         }
         return Ok(());
     }
-    let empty = empty_hashes();
     let suffix = cover_positions(prior_size, size);
-    for (node, &(_, height)) in nodes.iter().zip(frontier.iter().chain(&suffix)) {
-        if *node == empty[height] {
-            return Err(SnapshotTreeError::EmptyOccupiedNode { height });
-        }
-    }
     if fold_cover(&nodes[..frontier.len()], &frontier, prior_size) != *prior_root {
         return Err(SnapshotTreeError::PriorRootMismatch);
     }
@@ -577,6 +573,12 @@ pub fn verify_consistency(
     positions.extend(suffix);
     if fold_cover(nodes, &positions, size) != *root {
         return Err(SnapshotTreeError::RootMismatch);
+    }
+    let empty = empty_hashes();
+    for (node, &(_, height)) in nodes.iter().zip(&positions) {
+        if *node == empty[height] {
+            return Err(SnapshotTreeError::EmptyOccupiedNode { height });
+        }
     }
     Ok(())
 }

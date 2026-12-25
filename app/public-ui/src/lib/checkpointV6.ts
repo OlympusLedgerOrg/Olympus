@@ -170,8 +170,8 @@ export function rootStatement(
 /**
  * Throw unless `leaf` sits at `index` in the size-`size` tree with root
  * `root`. Check order matches the producer: path length, direction bits,
- * index, size, index range, canonical padding, no empty value at an occupied
- * position (the leaf, then siblings), root.
+ * index, size, index range, canonical padding, root, then no empty value at
+ * an occupied position (the leaf, then siblings).
  */
 export function verifyInclusion(
   leaf: Uint8Array,
@@ -218,10 +218,18 @@ export function verifyInclusion(
       );
     }
   });
-  // The reverse: an occupied position never holds the empty value. A real
-  // leaf never hashes to empty[0], and a subtree with a real leaf in it never
-  // equals empty[level]. Without this rule one root verifies at two sizes
-  // (deep audit C1-P3-2).
+  let acc = hash32(leaf, "leaf");
+  siblings.forEach((sibling, level) => {
+    acc = bits[level] === 0 ? nodeHash(acc, sibling) : nodeHash(sibling, acc);
+  });
+  if (!equal(acc, hash32(root, "root"))) {
+    throw new SnapshotTreeError("root_mismatch", "path does not fold to the signed root");
+  }
+  // After the fold, the reverse rule: an occupied position never holds the
+  // empty value. A real leaf never hashes to empty[0], and a subtree with a
+  // real leaf in it never equals empty[level]. Without this rule one root
+  // verifies at two sizes (deep audit C1-P3-2). It runs last, so a proof that
+  // fails for another reason keeps that reason's code.
   if (equal(hash32(leaf, "leaf"), empty[0])) {
     throw new SnapshotTreeError("empty_leaf", "leaf is the empty-slot value");
   }
@@ -233,13 +241,6 @@ export function verifyInclusion(
       );
     }
   });
-  let acc = hash32(leaf, "leaf");
-  siblings.forEach((sibling, level) => {
-    acc = bits[level] === 0 ? nodeHash(acc, sibling) : nodeHash(sibling, acc);
-  });
-  if (!equal(acc, hash32(root, "root"))) {
-    throw new SnapshotTreeError("root_mismatch", "path does not fold to the signed root");
-  }
 }
 
 /** The signed fields of a format-3 checkpoint, decoded. */

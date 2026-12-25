@@ -231,10 +231,10 @@ pub fn verify_inclusion(
         return Err(SnapshotTreeError::IndexOutOfRange { index, size });
     }
     check_canonical_padding(siblings, index, size)?;
-    check_no_empty_in_occupied(leaf, siblings, index, size)?;
     if fold(leaf, siblings, bits) != *root {
         return Err(SnapshotTreeError::RootMismatch);
     }
+    check_no_empty_in_occupied(leaf, siblings, index, size)?;
     Ok(())
 }
 
@@ -257,13 +257,13 @@ pub fn verify_append(
         return Err(SnapshotTreeError::NotAppendPosition { index, size });
     }
     check_canonical_padding(siblings, index, size)?;
-    check_no_empty_in_occupied(leaf, siblings, index, size)?;
     if fold(&empty_hashes()[0], siblings, bits) != *prior_root {
         return Err(SnapshotTreeError::PriorRootMismatch);
     }
     if fold(leaf, siblings, bits) != *new_root {
         return Err(SnapshotTreeError::RootMismatch);
     }
+    check_no_empty_in_occupied(leaf, siblings, index, size)?;
     Ok(())
 }
 
@@ -339,9 +339,9 @@ pub fn consistency_digest(
 
 /// Verify the size-`size` tree extends the size-`prior_size` tree:
 /// frontier cover of `[0, prior_size)` then suffix cover of
-/// `[prior_size, size)`, exact node count, envelope digest, no node equal
-/// to the empty subtree at its height (every node covers occupied slots),
-/// both folds with canonical empty padding. Roots must already be
+/// `[prior_size, size)`, exact node count, envelope digest, both folds
+/// with canonical empty padding, then no node equal to the empty subtree
+/// at its height (every node covers occupied slots). Roots must already be
 /// authenticated.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_consistency(
@@ -388,13 +388,7 @@ pub fn verify_consistency(
         }
         return Ok(());
     }
-    let empty = empty_hashes();
     let suffix = cover_positions(prior_size, size);
-    for (node, &(_, height)) in nodes.iter().zip(frontier.iter().chain(&suffix)) {
-        if *node == empty[height] {
-            return Err(SnapshotTreeError::EmptyOccupiedNode { height });
-        }
-    }
     if fold_cover(&nodes[..frontier.len()], &frontier, prior_size) != *prior_root {
         return Err(SnapshotTreeError::PriorRootMismatch);
     }
@@ -402,6 +396,12 @@ pub fn verify_consistency(
     positions.extend(suffix);
     if fold_cover(nodes, &positions, size) != *root {
         return Err(SnapshotTreeError::RootMismatch);
+    }
+    let empty = empty_hashes();
+    for (node, &(_, height)) in nodes.iter().zip(&positions) {
+        if *node == empty[height] {
+            return Err(SnapshotTreeError::EmptyOccupiedNode { height });
+        }
     }
     Ok(())
 }
