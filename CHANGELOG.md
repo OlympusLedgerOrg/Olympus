@@ -289,6 +289,11 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Fixed
 
+- **Word boxes in PDFs that store font arrays separately.** The Redact screen drew the
+  boxes of words in the wrong place, or none, when a PDF keeps a font's widths or its
+  descendant font in an array object of its own, as Word does. What a click hides was
+  and is decided by the committed words, not by the box. A crafted width
+  list that repeats the same codes can no longer keep the page preview busy.
 - **Crafted PDFs could stall a word redaction.** Before hiding words in a PDF, Olympus
   looks for places that would still show them. Small files could make that take most of
   a minute, or hundreds of megabytes of memory: thousands of pages that share one text,
