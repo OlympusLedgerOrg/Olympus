@@ -299,6 +299,13 @@ export interface RedactionSegmentDescription {
   shown?: boolean;
   /** `ooxml-word` only: where the word is, such as `Slide 3` or `Pay B7`. */
   location?: string;
+  /** `ooxml-word` words only: the paragraph or cell the word sits in, numbered in
+   *  reading order across the package. Drives the page view's line breaks;
+   *  presentation only. */
+  block?: number;
+  /** `ooxml-word` words only: the part the word is in, such as `Document`,
+   *  `Header` or a sheet's name. Presentation only. */
+  section?: string;
 }
 
 /** Response from POST /redaction/describe (ADR-0029 Phase A1 + A.5 + B-3). */

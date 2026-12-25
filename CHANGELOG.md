@@ -6,6 +6,16 @@ All notable changes to the Olympus protocol are documented in this file.
 
 ### Added
 
+- **A page view for Word, Excel and PowerPoint redactions.** An `ooxml-word`
+  commitment now shows its words as a page on the Redact screen: click a word, or
+  switch to Draw box and drag over several, as with a PDF. The page is built from
+  the committed words themselves, laid out by paragraph and cell from two new
+  presentation-only fields on `POST /redaction/describe` (`block`, `section`), so
+  every word on it is a committed segment; it is not the file's exact layout, and
+  words that cannot be hidden are left off. The drop box on the Redact screen now
+  names every type redaction takes (PDF, Office, XML, UTF-8 text) instead of only
+  PDF, and its help text follows the loaded file's format. A file committed as
+  whole `ooxml-part`s says plainly that none of its text can be hidden.
 - **Word redaction in PDFs checks two more leaks.** An embedded font usually holds
   only the letters the document uses, so a letter that only the hidden words use would
   stay listed in it: such a redaction is now refused. Where the PDF places the text

@@ -148,6 +148,16 @@ pub struct SegmentDescription {
     /// `ooxml-word` only: where the word is, such as `Slide 3` or `Pay B7`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
+    /// `ooxml-word` words only: the paragraph, shared string or spreadsheet cell
+    /// the word sits in, numbered across the whole package in reading order. Words
+    /// with the same number read as one block in the producer's page view. `None`
+    /// for a word outside any such element. Presentation only: no leaf binds it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<u32>,
+    /// `ooxml-word` words only: the name of the part the word is in, such as
+    /// `Document`, `Header` or a sheet's name. Presentation only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
 }
 
 /// Extract a short printable preview from a content-stream **payload** (already

@@ -202,10 +202,15 @@ afterEach(() => {
 // ── Browser-path rendering + wiring ──────────────────────────────────────────
 
 describe("<RedactTab> (browser path)", () => {
-  it("renders the original-PDF drop zone when empty", () => {
+  it("renders the original-document drop zone naming every supported type", () => {
     setup();
     expect(getDropRegion()).toBeInTheDocument();
-    expect(screen.getByText(/ORIGINAL_PDF/)).toBeInTheDocument();
+    expect(screen.getByText(/ORIGINAL_DOCUMENT/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/committed PDF, Word, Excel, PowerPoint, XML or text/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/\.docx, \.xlsx, \.pptx/)).toBeInTheDocument();
+    expect(screen.queryByText(/original PDF/)).not.toBeInTheDocument();
   });
 
   it("shows a loading affordance while the manifest is fetched", () => {
