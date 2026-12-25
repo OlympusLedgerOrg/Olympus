@@ -136,6 +136,28 @@ pub fn exercise_width_check(document: &[u8], selector: u8) {
     }
 }
 
+/// Read the lines of every page and write them back, as `pdf-textflow` will at ingest.
+/// Refusals are expected.
+#[cfg(feature = "textflow-segmenter")]
+pub fn exercise_lines(document: &[u8]) {
+    use zk::segment::pdf_textrun::textflow_lines::{read_document, write_page, Item};
+    let Ok(pages) = read_document(document) else {
+        return;
+    };
+    for page in pages {
+        for item in &page.items {
+            if let Item::Line(line) = item {
+                assert_eq!(
+                    line.words.len(),
+                    line.gaps.len() + 1,
+                    "one gap between words"
+                );
+            }
+        }
+        write_page(&page.items);
+    }
+}
+
 /// Redact a selector-chosen subset through `redact`, which reports success.
 ///
 /// The PDF and OOXML segmenters refuse the whole request when it names a

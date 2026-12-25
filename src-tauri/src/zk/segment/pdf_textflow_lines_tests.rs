@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use super::super::leaks::tests::pdf_with_resources;
 use super::*;
@@ -282,10 +283,119 @@ fn a_long_font_name_is_refused_before_it_is_copied_per_word() {
     let content = format!("BT /{name} 9 Tf ({}) Tj ET", "a ".repeat(30_000));
     let page = format!("/Resources << /Font << /{name} 5 0 R >> >>");
     let document = pdf_with_resources("", &page, content.as_bytes(), &[HELVETICA.into()]);
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     assert!(matches!(
         read_document(&document),
         Err(Refusal::Document(SegmentError::TooMuchToCheck))
     ));
     assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
+// ── Work limits ───────────────────────────────────────────────────────────────
+
+/// Read `pages` pages (objects from 100,000 on) of a document made of `objects`, within
+/// far less time than an unbounded read takes. Returns whether it was read.
+fn reads(objects: Vec<(u32, String)>, pages: usize, page: &str) -> bool {
+    let mut bodies: BTreeMap<u32, (u16, Vec<u8>)> = objects
+        .into_iter()
+        .map(|(id, body)| (id, (0, body.into_bytes())))
+        .collect();
+    for id in (100_000..).take(pages) {
+        bodies.insert(id, (0, format!("<< /Type /Page {page} >>").into_bytes()));
+    }
+    let start = Instant::now();
+    let result = read_objects(&bodies);
+    assert!(
+        start.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        start.elapsed()
+    );
+    if let Err(refusal) = &result {
+        assert!(
+            matches!(
+                refusal,
+                Refusal::Document(
+                    SegmentError::TooMuchToCheck | SegmentError::TooManySegments { .. }
+                )
+            ),
+            "{refusal}"
+        );
+    }
+    result.is_ok()
+}
+
+fn stream(data: &str) -> String {
+    format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len())
+}
+
+const SHARED: &str = "/Contents 3 0 R /Resources << /Font 6 0 R >>";
+
+#[test]
+fn pages_that_share_everything_are_read_once_or_refused() {
+    let read = |content: &str, (id, object): (u32, String), pages: usize, page: &str| {
+        let fonts = (6, "<< /F1 5 0 R >>".to_owned());
+        let content = (3, stream(content));
+        let objects = vec![content, (5, HELVETICA.to_owned()), fonts, (id, object)];
+        reads(objects, pages, page)
+    };
+    let text = |words: &str| format!("BT /F1 9 Tf ({words}) Tj ET");
+    let none = || (4, "null".to_owned());
+    assert!(read(&text("a b"), none(), 10_000, SHARED));
+    assert!(!read(&text(&"a ".repeat(500)), none(), 10_000, SHARED));
+    // One word, but a long one, and a long stream without words.
+    assert!(!read(&text(&"a".repeat(100_000)), none(), 1000, SHARED));
+    assert!(!read(
+        &"0 0 5 5 re f ".repeat(50_000),
+        none(),
+        10_000,
+        SHARED
+    ));
+    // Kerning between all letters is written longer than it was read.
+    let kerned = format!("BT /F1 9 Tf [{}] TJ ET", "(a)-99".repeat(16_000));
+    assert!(read(&kerned, none(), 200, SHARED));
+    assert!(!read(&kerned, none(), 560, SHARED));
+    // One long list of streams, even empty ones, and large resources.
+    let list = (4, format!("[{}]", "3 0 R ".repeat(20_000)));
+    let page = "/Contents 4 0 R /Resources << /Font 6 0 R >>";
+    assert!(!read("", list, 10_000, page));
+    let junk = (
+        6,
+        format!("<< /Junk ({}) /F1 5 0 R >>", "x".repeat(1_000_000)),
+    );
+    assert!(read(&text("a"), junk, 10_000, SHARED));
+}
+
+#[test]
+fn fonts_that_multiply_work_are_refused() {
+    let document = |count: usize, widths: &str| {
+        let mut show = String::from("BT ");
+        let mut names = String::from("<< ");
+        let mut objects = vec![(7, widths.to_owned())];
+        for i in 0..count {
+            show += &format!("/G{i} 9 Tf <0002> Tj ");
+            names += &format!("/G{i} {} 0 R ", 1000 + i);
+            objects.push((
+                1000 + i as u32,
+                "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts \
+                 [<< /Subtype /CIDFontType2 /W 7 0 R >>] >>"
+                    .to_owned(),
+            ));
+        }
+        objects.extend([(3, stream(&(show + "ET"))), (6, names + ">>")]);
+        objects
+    };
+    // Twelve bytes that name 65,536 widths.
+    assert!(reads(document(20, "[0 65535 500]"), 1, SHARED));
+    assert!(!reads(document(1000, "[0 65535 500]"), 1, SHARED));
+}
+
+#[test]
+fn a_content_stream_of_one_kind_of_token_is_refused() {
+    let read = |content: String| reads(vec![(3, stream(&content))], 1, SHARED);
+    assert!(!read("1 ".repeat(2_000_000)));
+    assert!(!read(format!("[{}] TJ", "1 ".repeat(2_000_000))));
+    assert!(!read("[ ".repeat(2_000_000)));
+    assert!(!read("[".repeat(100_000) + &"]".repeat(100_000) + " TJ"));
+    assert!(!read("q ".repeat(2_000_000)));
+    assert!(!read(format!("({}) Tj", "a".repeat(2_000_000))));
 }

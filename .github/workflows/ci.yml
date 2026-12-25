@@ -2357,7 +2357,7 @@ jobs:
         working-directory: src-tauri
         run: >-
           cargo nextest run --locked --profile ci --no-default-features
-          --features textrun-segmenter,dev-signing-route --lib
+          --features textflow-segmenter,dev-signing-route --lib
 
       - name: cargo test doctests (workspace)
         run: cargo test --locked --doc --workspace
