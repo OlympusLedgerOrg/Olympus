@@ -190,7 +190,7 @@ class Model(NamedTuple):
 
 def model(text: str, side: str) -> Model:
     """`text` as the other side reads it, with what changed it on the way."""
-    found, refused, standin, standins = [], False, None, 0
+    found, refused, standin, standins, looked = [], False, None, 0, False
     if side == "js" and text.startswith("\ufeff"):
         text = text[1:]
         found.append("js-strips-bom")
@@ -213,7 +213,8 @@ def model(text: str, side: str) -> Model:
                 normal = abs(Decimal(tok).adjusted()) <= decimal.getcontext().Emax - 28
                 found.append("python-decimal-precision" if normal else "python-decimal-range")
         if seen == "-0" and side == "python":
-            standin = standin or neg_zero_standin(text)
+            if not looked:
+                standin, looked = neg_zero_standin(text), True
             if standin:
                 seen, standins = standin, standins + 1
         out += [text[last:a], tok if seen is None else seen]
