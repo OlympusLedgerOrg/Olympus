@@ -47,6 +47,7 @@
 //! Coordinates are ADR-0037 normalized page space via [`PageFrame`]: origin at
 //! the bottom-left of the **displayed** page, `/Rotate` applied, clipped.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 use serde::Serialize;
@@ -135,7 +136,7 @@ pub(crate) struct PageWalk<'a> {
 }
 
 /// The font resources visible to one page, keyed by resource name (`F1` …).
-type PageFonts = HashMap<Vec<u8>, Rc<FontMetrics>>;
+pub(crate) type PageFonts = HashMap<Vec<u8>, Rc<FontMetrics>>;
 
 impl<'a> PageWalk<'a> {
     /// `objs` are the word-bearing content objects of `bodies`.
@@ -246,14 +247,15 @@ impl<'a> PageWalk<'a> {
 
             let mut boxes: Vec<(u32, (f32, f32, f32, f32))> = Vec::new();
             let mut state = TextState::new(&fonts);
-            walk(
-                &co.content,
-                &mut state,
-                &word_at,
-                &frame,
-                page_num + 1,
-                &mut boxes,
-            );
+            let mut walker = Boxes {
+                content: &co.content,
+                word_at: &word_at,
+                frame: &frame,
+                page: page_num + 1,
+                out: &mut boxes,
+            };
+            // Words after a point the walk cannot pass get no box.
+            walk(&co.content, &mut state, &mut walker);
             let mut placed: HashMap<u32, Vec<(f32, f32, f32, f32)>> = HashMap::new();
             for (id, rect) in boxes {
                 placed.entry(id).or_default().push(rect);
@@ -415,10 +417,10 @@ impl CidMap {
 }
 
 /// The metrics one font needs to advance a glyph.
-struct FontMetrics {
+pub(crate) struct FontMetrics {
     /// Bytes per character code: one for simple and Type3 fonts, more for a
     /// composite font.
-    code_bytes: usize,
+    pub(crate) code_bytes: usize,
     /// Multiplier for the box height, which is the font size for a normal
     /// 1/1000 matrix and larger for a Type3 font with another `/FontMatrix`.
     height: f32,
@@ -429,7 +431,7 @@ impl FontMetrics {
     /// Width in 1/1000 text-space units, or `None` when the code is outside the
     /// font's table — the caller treats that as an unresolvable position, never
     /// as zero width.
-    fn width(&self, code: u32) -> Option<f32> {
+    pub(crate) fn width(&self, code: u32) -> Option<f32> {
         let raw = match &self.widths {
             Widths::Simple { first, widths } => indexed_width(*first, widths, code)?,
             Widths::Standard {
@@ -467,7 +469,7 @@ fn indexed_width(first: i32, widths: &[f32], code: u32) -> Option<f32> {
 
 /// Metrics for one font object, or `None` when its widths cannot be resolved.
 /// `None` means "no boxes for this font", never a guessed advance.
-fn font_metrics(dict: &[u8], dicts: &BTreeMap<u32, &[u8]>) -> Option<FontMetrics> {
+pub(crate) fn font_metrics(dict: &[u8], dicts: &BTreeMap<u32, &[u8]>) -> Option<FontMetrics> {
     match name_after(dict, b"/Subtype")?.as_str() {
         "Type1" | "TrueType" | "MMType1" => {
             let mut widths = array_after(dict, b"/Widths", dicts).map_or_else(Vec::new, reals);
@@ -521,7 +523,11 @@ fn font_metrics(dict: &[u8], dicts: &BTreeMap<u32, &[u8]>) -> Option<FontMetrics
 
 /// The object `key` points at, or `dict` itself when its value is inline or
 /// absent, so one search covers both shapes.
-fn referenced<'a>(dict: &'a [u8], dicts: &BTreeMap<u32, &'a [u8]>, key: &[u8]) -> &'a [u8] {
+pub(crate) fn referenced<'a>(
+    dict: &'a [u8],
+    dicts: &BTreeMap<u32, &'a [u8]>,
+    key: &[u8],
+) -> &'a [u8] {
     refs_after(dict, key)
         .first()
         .and_then(|id| dicts.get(id).copied())
@@ -984,7 +990,7 @@ fn name_refs(dict: &[u8]) -> Vec<(Vec<u8>, u32)> {
 // ── Text state ────────────────────────────────────────────────────────────────
 
 /// A 2-D affine transform in PDF's `[a b c d e f]` order.
-type Matrix = [f32; 6];
+pub(crate) type Matrix = [f32; 6];
 const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
 /// Apply `m`, then `n` (the order `cm` and the text matrices compose in).
@@ -1008,23 +1014,23 @@ fn translate(tx: f32, ty: f32) -> Matrix {
 }
 
 /// The text and graphics state one content stream is interpreted against.
-struct TextState<'a> {
+pub(crate) struct TextState<'a> {
     fonts: &'a PageFonts,
-    font: Option<&'a FontMetrics>,
-    size: f32,
+    pub(crate) font: Option<Rc<FontMetrics>>,
+    pub(crate) size: f32,
     /// Character spacing.
     tc: f32,
     /// Word spacing (applies to code 32 only, simple fonts).
     tw: f32,
     /// Horizontal scaling as a factor (`Tz / 100`).
-    th: f32,
+    pub(crate) th: f32,
     /// Leading.
     tl: f32,
     /// Rise.
-    ts: f32,
-    tm: Matrix,
+    pub(crate) ts: f32,
+    pub(crate) tm: Matrix,
     tlm: Matrix,
-    ctm: Matrix,
+    pub(crate) ctm: Matrix,
     ctm_stack: Vec<Matrix>,
     /// Set when a glyph width is unknown: the pen is no longer trustworthy, so
     /// no box is emitted until an absolute positioning operator resets it.
@@ -1032,7 +1038,7 @@ struct TextState<'a> {
 }
 
 impl<'a> TextState<'a> {
-    fn new(fonts: &'a PageFonts) -> Self {
+    pub(crate) fn new(fonts: &'a PageFonts) -> Self {
         Self {
             fonts,
             font: None,
@@ -1053,8 +1059,8 @@ impl<'a> TextState<'a> {
     /// Advance for one glyph code, in text-space units. Word spacing applies to
     /// the single-byte code 32 only, per the spec — a composite code `0x0020`
     /// is a glyph, not a space.
-    fn advance(&self, code: u32) -> Option<f32> {
-        let metrics = self.font?;
+    pub(crate) fn advance(&self, code: u32) -> Option<f32> {
+        let metrics = self.font.as_ref()?;
         let w = metrics.width(code)?;
         let word_space = metrics.code_bytes == 1 && code == 32;
         Some(
@@ -1081,23 +1087,59 @@ type RectSink = Vec<WordRect>;
 
 /// One text-show string operand, by content offsets inside the decoded stream.
 #[derive(Clone, Copy)]
-struct StrRef {
-    cs: usize,
-    ce: usize,
-    kind: WordKind,
+pub(crate) struct StrRef {
+    pub(crate) cs: usize,
+    pub(crate) ce: usize,
+    pub(crate) kind: WordKind,
 }
 
-/// Walk one content stream, emitting a box for every word in `word_at`.
-fn walk(
-    content: &[u8],
-    state: &mut TextState<'_>,
-    word_at: &HashMap<usize, (usize, u32)>,
-    frame: &PageFrame,
+/// Most tokens one operator may have before it. Real `TJ` arrays have a few hundred;
+/// the cap keeps a stream of nothing but operands from filling memory.
+const MAX_OPERANDS: usize = 1 << 18;
+
+/// What a [`walk`] over a content stream is for.
+pub(crate) trait Walker {
+    /// An operator, its operands and the bytes of both, before it takes effect. An
+    /// inline image is one operator, `BI`. `false` stops the walk.
+    fn op(&mut self, _: &[u8], _: &[Operand], _: Range<usize>, _: &mut TextState<'_>) -> bool {
+        true
+    }
+    /// A string shown with the pen where `state` has it. Returns how far the pen moves,
+    /// or `None` when that is not known.
+    fn show(&mut self, state: &mut TextState<'_>, s: StrRef) -> Option<f32>;
+}
+
+/// Places the committed words of one page.
+struct Boxes<'w> {
+    content: &'w [u8],
+    word_at: &'w HashMap<usize, (usize, u32)>,
+    frame: &'w PageFrame,
     page: u32,
-    out: &mut RectSink,
-) {
+    out: &'w mut RectSink,
+}
+
+impl Walker for Boxes<'_> {
+    fn show(&mut self, state: &mut TextState<'_>, s: StrRef) -> Option<f32> {
+        show(
+            state,
+            s,
+            self.content,
+            self.word_at,
+            self.frame,
+            self.page,
+            self.out,
+        )
+    }
+}
+
+/// Walk one content stream, keeping `state` and calling `walker`. Returns whether the
+/// walk reached the end.
+pub(crate) fn walk(content: &[u8], state: &mut TextState<'_>, walker: &mut impl Walker) -> bool {
     let mut ops: Vec<Operand> = Vec::new();
     let mut arrays: Vec<Vec<Operand>> = Vec::new();
+    // Where the first operand of the next operator is, and the tokens since.
+    let mut first: Option<usize> = None;
+    let mut tokens = 0usize;
     let mut i = 0usize;
 
     while i < content.len() {
@@ -1105,6 +1147,13 @@ fn walk(
         if is_ws(b) {
             i += 1;
             continue;
+        }
+        if b != b'%' {
+            first.get_or_insert(i);
+            tokens += 1;
+            if tokens > MAX_OPERANDS {
+                return false;
+            }
         }
         match b {
             b'%' => {
@@ -1176,6 +1225,9 @@ fn walk(
             }
             b'B' if content[i..].starts_with(b"BI") => {
                 i = skip_inline_image(content, i);
+                if !walker.op(b"BI", &[], first.take().unwrap_or(i)..i, state) {
+                    return false;
+                }
             }
             _ => {
                 let start = i;
@@ -1187,12 +1239,17 @@ fn walk(
                     continue;
                 }
                 let op = &content[start..i];
-                apply(op, &ops, content, state, word_at, frame, page, out);
+                if !walker.op(op, &ops, first.take().unwrap_or(start)..i, state) {
+                    return false;
+                }
+                apply(op, &ops, state, walker);
+                tokens = 0;
                 ops.clear();
                 arrays.clear();
             }
         }
     }
+    true
 }
 
 fn push_operand(ops: &mut Vec<Operand>, arrays: &mut [Vec<Operand>], op: Operand) {
@@ -1202,14 +1259,14 @@ fn push_operand(ops: &mut Vec<Operand>, arrays: &mut [Vec<Operand>], op: Operand
     }
 }
 
-enum Operand {
+pub(crate) enum Operand {
     Num(f32),
     Name(Vec<u8>),
     Str(StrRef),
     Arr(Vec<Operand>),
 }
 
-fn numbers(ops: &[Operand]) -> Vec<f32> {
+pub(crate) fn numbers(ops: &[Operand]) -> Vec<f32> {
     ops.iter()
         .filter_map(|o| match o {
             Operand::Num(n) => Some(*n),
@@ -1232,17 +1289,7 @@ fn last_array(ops: &[Operand]) -> Option<&Vec<Operand>> {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn apply(
-    op: &[u8],
-    ops: &[Operand],
-    content: &[u8],
-    state: &mut TextState<'_>,
-    word_at: &HashMap<usize, (usize, u32)>,
-    frame: &PageFrame,
-    page: u32,
-    out: &mut RectSink,
-) {
+fn apply(op: &[u8], ops: &[Operand], state: &mut TextState<'_>, walker: &mut impl Walker) {
     let nums = numbers(ops);
     match op {
         b"q" => state.ctm_stack.push(state.ctm),
@@ -1262,8 +1309,7 @@ fn apply(
                 Operand::Name(n) => Some(n.clone()),
                 _ => None,
             });
-            let fonts = state.fonts;
-            state.font = name.and_then(|n| fonts.get(&n)).map(Rc::as_ref);
+            state.font = name.and_then(|n| state.fonts.get(&n)).cloned();
             if let Some(size) = nums.last() {
                 state.size = *size;
             }
@@ -1287,13 +1333,13 @@ fn apply(
         b"Ts" => state.ts = nums.last().copied().unwrap_or(state.ts),
         b"Tj" => {
             if let Some(s) = last_str(ops) {
-                advance_after_show(state, s, content, word_at, frame, page, out);
+                advance_after_show(state, s, walker);
             }
         }
         b"'" => {
             state.set_line(0.0, -state.tl);
             if let Some(s) = last_str(ops) {
-                advance_after_show(state, s, content, word_at, frame, page, out);
+                advance_after_show(state, s, walker);
             }
         }
         b"\"" => {
@@ -1303,7 +1349,7 @@ fn apply(
             }
             state.set_line(0.0, -state.tl);
             if let Some(s) = last_str(ops) {
-                advance_after_show(state, s, content, word_at, frame, page, out);
+                advance_after_show(state, s, walker);
             }
         }
         b"TJ" => {
@@ -1316,7 +1362,7 @@ fn apply(
                 for item in arr {
                     match item {
                         Operand::Str(s) => {
-                            if let Some(adv) = show(state, *s, content, word_at, frame, page, out) {
+                            if let Some(adv) = walker.show(state, *s) {
                                 if !state.drift {
                                     state.tm = mul(translate(adv, 0.0), state.tm);
                                 }
@@ -1341,17 +1387,8 @@ fn apply(
 
 /// Show one string operand and, when its width was resolvable, advance the text
 /// matrix by the shown displacement — the same step `TJ` does per element.
-#[allow(clippy::too_many_arguments)]
-fn advance_after_show(
-    state: &mut TextState<'_>,
-    s: StrRef,
-    content: &[u8],
-    word_at: &HashMap<usize, (usize, u32)>,
-    frame: &PageFrame,
-    page: u32,
-    out: &mut RectSink,
-) {
-    if let Some(adv) = show(state, s, content, word_at, frame, page, out) {
+fn advance_after_show(state: &mut TextState<'_>, s: StrRef, walker: &mut impl Walker) {
+    if let Some(adv) = walker.show(state, s) {
         if !state.drift {
             state.tm = mul(translate(adv, 0.0), state.tm);
         }
@@ -1529,7 +1566,7 @@ fn emit(
         return;
     }
     let m = mul(state.tm, state.ctm);
-    let top = state.size * state.font.map_or(1.0, |f| f.height);
+    let top = state.size * state.font.as_ref().map_or(1.0, |f| f.height);
     let mut min_x = f32::INFINITY;
     let mut min_y = f32::INFINITY;
     let mut max_x = f32::NEG_INFINITY;
