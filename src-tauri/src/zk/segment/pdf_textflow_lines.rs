@@ -9,9 +9,9 @@
 //! number changing. Everything that is not text is kept byte for byte and in order,
 //! and it ends the line: moving it past text could cover or uncover something.
 //!
-//! **What is left out of the words is white space only**, and only where the font says
-//! that a code is white space. A code it says nothing about stays in its word, so a
-//! line of an unreadable font can be one word, but no visible glyph is lost.
+//! **No glyph is left out unless it is known to be blank**, and so far that is only the
+//! space of a font that is not in the file. In an embedded font a space stays a letter,
+//! so its words join up across it: more is hidden than asked, and nothing disappears.
 //!
 //! **Refused by name** ([`Refusal`]), so the caller can use object granularity.
 
@@ -44,6 +44,9 @@ const BASELINE_EM: f32 = 0.005;
 const MAX_SLOPE: f32 = 1e-5;
 /// Deepest `q` nesting followed.
 const MAX_SAVED: usize = 256;
+/// Longest font resource name read, as written: 127 bytes (ISO 32000-1 Annex C), each of
+/// which may be a `#xx` escape.
+const MAX_FONT_NAME: usize = 3 * 127;
 /// Longest string operand read.
 const MAX_STRING: usize = 1 << 20;
 
@@ -76,7 +79,7 @@ impl From<TooMuchWork> for Refusal {
 /// they become gaps and kerning.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Style {
-    pub font: Vec<u8>,
+    pub font: Rc<[u8]>,
     pub size: f32,
     /// Horizontal scaling as a factor (`Tz / 100`).
     pub stretch: f32,
@@ -150,6 +153,8 @@ fn read_objects(bodies: &BTreeMap<u32, (u16, Vec<u8>)>) -> Result<Vec<Page>, Ref
         faces: HashMap::new(),
     };
     let mut segments = bodies.len();
+    // What all pages together may keep. Pages can share the text they are made from.
+    let mut room = MAX_INFLATE;
     let mut pages = Vec::new();
     for (&page, dict) in &dicts {
         if name_after(dict, b"/Type").as_deref() != Some("Page") {
@@ -185,7 +190,13 @@ fn read_objects(bodies: &BTreeMap<u32, (u16, Vec<u8>)>) -> Result<Vec<Page>, Ref
             content.push(b'\n');
         }
         let scope = font_dicts.of_page(page, &dicts);
-        let items = read_page(page, &content, scope, &mut fonts, &mut segments)?;
+        let items = read_page(
+            page,
+            &content,
+            scope,
+            &mut fonts,
+            (&mut segments, &mut room),
+        )?;
         pages.push(Page {
             object: page,
             items,
@@ -225,7 +236,7 @@ fn shows_text(
 
 // ── Fonts ─────────────────────────────────────────────────────────────────────
 
-/// A font a page names: how wide its codes are, and which are spaces.
+/// A font a page names: how wide its codes are, and which are blank.
 struct Face {
     metrics: Rc<FontMetrics>,
     font: Rc<super::fonts::Font>,
@@ -279,6 +290,8 @@ struct Reader<'r, 't, 'a> {
     scope: Option<&'a [u8]>,
     fonts: &'r mut Fonts<'t, 'a>,
     segments: &'r mut usize,
+    /// Bytes that may still be kept.
+    room: &'r mut usize,
     items: Vec<Item>,
     /// The pen of the line being read, which is the last item.
     open: Option<Pen>,
@@ -286,11 +299,11 @@ struct Reader<'r, 't, 'a> {
     pending: Vec<u8>,
     /// The end of the last operator, when it was kept as it was.
     kept_to: Option<usize>,
-    font: Vec<u8>,
+    font: Rc<[u8]>,
     face: Option<Rc<Face>>,
     mode: u8,
     /// What `q` saved: the text settings, the font and the rendering mode.
-    saved: Vec<([f32; 6], Vec<u8>, u8)>,
+    saved: Vec<([f32; 6], Rc<[u8]>, u8)>,
     refusal: Option<Refusal>,
 }
 
@@ -310,7 +323,7 @@ fn read_page<'a>(
     content: &[u8],
     scope: Option<&'a [u8]>,
     fonts: &mut Fonts<'_, 'a>,
-    segments: &mut usize,
+    (segments, room): (&mut usize, &mut usize),
 ) -> Result<Vec<Item>, Refusal> {
     let no_fonts = PageFonts::new();
     let mut reader = Reader {
@@ -319,11 +332,12 @@ fn read_page<'a>(
         scope,
         fonts,
         segments,
+        room,
         items: Vec::new(),
         open: None,
         pending: Vec::new(),
         kept_to: None,
-        font: Vec::new(),
+        font: Rc::default(),
         face: None,
         mode: 0,
         saved: Vec::new(),
@@ -354,12 +368,17 @@ impl Walker for Reader<'_, '_, '_> {
             | b"Ts" | b"Tj" | b"TJ" | b"'" | b"\"" => {}
             b"Tf" => {
                 self.face = None;
-                self.font.clear();
-                if let Some(Operand::Name(name)) =
-                    ops.iter().rfind(|o| matches!(o, Operand::Name(_)))
-                {
-                    self.font.extend_from_slice(name);
+                let name = ops.iter().rev().find_map(|o| match o {
+                    Operand::Name(name) => Some(name.as_slice()),
+                    _ => None,
+                });
+                let name = name.unwrap_or_default();
+                if name.len() > MAX_FONT_NAME {
+                    self.refusal = Some(TooMuchWork.into());
+                    return false;
                 }
+                // Words share it.
+                self.font = name.into();
             }
             // Text that joins the clipping path has modes 4 to 7.
             b"Tr" => self.mode = numbers(ops).last().map_or(self.mode, |&mode| mode as u8),
@@ -368,11 +387,18 @@ impl Walker for Reader<'_, '_, '_> {
             | b"SCN" | b"gs" | b"ri" | b"i" | b"w" | b"J" | b"j" | b"M" | b"d"
                 if self.open.is_some() =>
             {
+                if !self.keep_bytes(at.len()) {
+                    return false;
+                }
                 self.pending.extend_from_slice(&self.content[at]);
                 self.pending.push(b'\n');
             }
             _ => {
                 self.end_line();
+                let from = self.kept_to.unwrap_or(at.start);
+                if !self.keep_bytes(size_of::<Item>() + at.end - from) {
+                    return false;
+                }
                 self.keep(at.clone());
                 self.kept_to = Some(at.end);
                 match op {
@@ -443,7 +469,7 @@ impl Reader<'_, '_, '_> {
             else {
                 return Err(no_widths(self));
             };
-            if !face.font.is_space(code) {
+            if !face.font.is_blank(code) {
                 self.glyph(state, code, width)?;
             } else if let Some(pen) = &mut self.open {
                 pen.in_word = false;
@@ -471,7 +497,7 @@ impl Reader<'_, '_, '_> {
             return Err(Refusal::TextClip(self.page));
         }
         let style = Style {
-            font: self.font.clone(),
+            font: Rc::clone(&self.font),
             size: state.size,
             stretch: state.th,
             rise: state.ts,
@@ -485,10 +511,13 @@ impl Reader<'_, '_, '_> {
             let number = ((pen.written - x) / pen.em * 1000.0).round();
             if on_line && (-LINE_BACK_EM..=LINE_GAP_EM).contains(&gap) && number.abs() < 1e6 {
                 pen.written -= number / 1000.0 * pen.em;
+                let mut added = 0;
                 let kerned = pen.in_word && (x - pen.source) / em <= WORD_GAP_EM;
                 match line.words.last_mut() {
                     Some(word) if kerned && self.pending.is_empty() && word.style == style => {
+                        let before = word.text.len();
                         word.push(number as i32, code);
+                        added = word.text.len() - before;
                     }
                     _ => {
                         *self.segments += 1;
@@ -499,6 +528,9 @@ impl Reader<'_, '_, '_> {
                 }
                 pen.written += width / 1000.0 * em;
                 (pen.em, pen.in_word) = (em, true);
+                if !self.keep_bytes(added) {
+                    return Err(TooMuchWork.into());
+                }
                 return self.check_segments();
             }
         }
@@ -525,6 +557,15 @@ impl Reader<'_, '_, '_> {
             return Err(SegmentError::TooManySegments { found, max }.into());
         }
         Ok(())
+    }
+
+    /// Make room for `bytes` more, or refuse. Words are few enough not to count.
+    fn keep_bytes(&mut self, bytes: usize) -> bool {
+        match self.room.checked_sub(bytes) {
+            Some(room) => *self.room = room,
+            None => self.refusal = Some(TooMuchWork.into()),
+        }
+        self.refusal.is_none()
     }
 
     fn end_line(&mut self) {
@@ -594,18 +635,20 @@ impl Word {
 }
 
 /// The settings a line starts from and leaves behind.
-const PLAIN: Style = Style {
-    font: Vec::new(),
-    size: 0.0,
-    stretch: 1.0,
-    rise: 0.0,
-    mode: 0,
-};
+fn plain() -> Style {
+    Style {
+        font: Rc::default(),
+        size: 0.0,
+        stretch: 1.0,
+        rise: 0.0,
+        mode: 0,
+    }
+}
 
 impl Style {
     /// Write what changes from `self` to `next`.
     fn write_change(&self, next: &Self, out: &mut Vec<u8>) {
-        if (&self.font, self.size) != (&next.font, next.size) && *next != PLAIN {
+        if (&self.font, self.size) != (&next.font, next.size) && !next.font.is_empty() {
             out.push(b'/');
             out.extend_from_slice(&next.font);
             out.extend_from_slice(format!(" {} Tf\n", next.size).as_bytes());
@@ -625,7 +668,8 @@ impl Style {
 impl Line {
     fn write(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(b"BT\n");
-        let mut style = &PLAIN;
+        let plain = plain();
+        let mut style = &plain;
         for (index, word) in self.words.iter().enumerate() {
             if let Some(gap) = index.checked_sub(1).map(|before| self.gaps[before]) {
                 out.extend_from_slice(format!("[{gap}] TJ\n").as_bytes());
@@ -644,7 +688,7 @@ impl Line {
             out.extend_from_slice(&word.text);
             out.extend_from_slice(b"] TJ\n");
         }
-        style.write_change(&PLAIN, out);
+        style.write_change(&plain, out);
         out.extend_from_slice(b"ET\n");
     }
 }
