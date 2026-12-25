@@ -320,7 +320,9 @@ mod tests {
     fn parse_error(result: Result<(), AnchorError>) -> String {
         match result {
             Err(AnchorError::Parse(message)) => message,
-            other => panic!("expected a parse error, got {other:?}"),
+            // No `{:?}` of the result: the panic text names the case only.
+            Ok(()) => panic!("expected a parse error, got Ok"),
+            Err(_) => panic!("expected a parse error, got another error kind"),
         }
     }
 
