@@ -824,9 +824,10 @@ mod tests {
             run("now")
         );
         let doc = package("word/document.xml", &[("word/document.xml", body.as_str())]);
-        let rows = rows(&doc);
+        let doc_rows = rows(&doc);
         let word = |text: &str| {
-            rows.iter()
+            doc_rows
+                .iter()
                 .find(|r| r.kind == "word" && r.text.as_deref() == Some(text))
                 .unwrap()
         };
@@ -835,7 +836,7 @@ mod tests {
         assert_ne!(word("Smith").block, word("now").block);
         assert!(word("Smith").block < word("now").block);
         assert_eq!(word("now").section.as_deref(), Some("Document"));
-        assert!(rows
+        assert!(doc_rows
             .iter()
             .filter(|r| r.kind == "part")
             .all(|r| r.block.is_none() && r.section.is_none()));
