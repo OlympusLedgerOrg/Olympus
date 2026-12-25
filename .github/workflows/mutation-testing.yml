@@ -11,8 +11,10 @@ name: Mutation Testing
 on:
   workflow_dispatch:
   schedule:
-    # Run nightly at 03:00 UTC — mutation testing is expensive
-    - cron: "0 3 * * *"
+    # Run nightly at 02:00 in New York — mutation testing is expensive, and
+    # an evening run holds runners that pull requests are waiting for.
+    - cron: "0 2 * * *"
+      timezone: "America/New_York"
   pull_request:
     paths:
       # Restrict PR-triggered mutation runs to the surviving mutation scope
