@@ -56,10 +56,10 @@ are separate lines. Each line is written in exactly one way:
 BT
 /F1 12 Tf                      style
 1 0 0 1 72 720 Tm              start: x, y
-[(Paid)] TJ                    word 0
-[-278] TJ                      gap 0
-[(S) 12 (mith)] TJ             word 1
-[-278] TJ                      gap 1
+[(Paid )] TJ                   word 0
+[0] TJ                         gap 0
+[(S) 12 (mith )] TJ            word 1
+[0] TJ                         gap 1
 [(today)] TJ                   word 2
 ET
 ```
@@ -67,9 +67,16 @@ ET
 - A **word** holds its own letters and the kerning inside it. Letters that the source
   places one by one are joined into words by their distances, so a hidden word leaves
   one box however the source wrote it.
+- A **space glyph** stays with the word before it, and ends that word. No glyph is
+  dropped: a font can say that a glyph reads as a space, but not that it shows nothing.
+  At the start of a line or of a new style the space begins the next word instead.
+- A space that the source sets **apart** from its word is a word of its own. Some writers
+  put part of a justified line's stretch in front of the space, and that number belongs to
+  the layout, not to a word that stays revealed.
 - A **gap** is the distance from the end of one word to the start of the next. It is
   measured from the end, which PDF text operators track by themselves, so a word can
-  change width without any other number changing.
+  change width without any other number changing. It is `0` where the space glyph alone
+  separates two words, and about `-278` where the source has no space glyph.
 - Word and letter spacing (`Tw`, `Tc`) and `'`, `"`, `T*`, `Td` become gaps, kerning
   and starts. Style changes (font, size, color) stand between words.
 
@@ -221,3 +228,7 @@ Where even a range matters, hide the whole line, or commit at object granularity
 3. Should link and highlight annotations be hideable objects, so the operator can remove
    them rather than be refused?
 4. Is the "nearest start" for `x` good enough on pages where every cell is right-aligned?
+5. What should the gap in a hidden layout be (§3)? With `-278`, words that keep their own
+   space stand about twice as far apart. With `0`, words from a source without space
+   glyphs run together, and so does the text after a box. Allowing both needs a rule for
+   which one applies that a verifier can check without reading the font.
