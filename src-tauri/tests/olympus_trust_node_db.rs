@@ -137,8 +137,12 @@ async fn status_reads_the_trust_list_beside_a_running_node_and_after_it_stops() 
         .await
         .expect("accept");
     let (code, text) = status(dir, &[], &LIMITS);
-    assert_eq!(code, Some(1), "{text}");
-    assert!(text.contains("PROBLEM: no snapshot is Active"), "{text}");
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains("active: none"), "{text}");
+    assert!(
+        text.contains("a node started now would serve sequence 1"),
+        "{text}"
+    );
     reconcile_at_startup(&node.pool, &config, now, true)
         .await
         .expect("activate");

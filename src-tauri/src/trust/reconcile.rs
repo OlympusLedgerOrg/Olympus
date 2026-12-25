@@ -36,7 +36,8 @@ use sqlx::PgPool;
 use super::config::{snapshot_freshness_violation, TrustFreshnessConfig};
 use super::resolver::SnapshotTrustResolver;
 use super::store::{
-    activate_transition, load_accepted_chain, local_only_active_role, TrustTransitionError,
+    activate_transition, check_activation_due, load_accepted_chain, local_only_active_role,
+    AcceptedChain, AcceptedLink, TrustTransitionError,
 };
 
 /// Outcome of a successful startup reconciliation.
@@ -144,38 +145,84 @@ pub async fn reconcile_at_startup(
 
     let chain = load_accepted_chain(pool).await?;
     let pending_successors = chain.links.len() - chain.active_len();
-    match chain.active() {
-        None => Err(TrustTransitionError::NoFreshActiveSnapshot {
+    let active = judge_active(&chain, now, config, is_prod)?;
+    Ok(TrustReconcileOutcome::ChainActive {
+        resolver: SnapshotTrustResolver::new(
+            active.snapshot.clone(),
+            active.digest,
+            config.clone(),
+        ),
+        activated_now,
+        pending_successors,
+    })
+}
+
+/// The chain's Active link, if a node may serve it at `now`.
+fn judge_active<'chain>(
+    chain: &'chain AcceptedChain,
+    now: i64,
+    config: &TrustFreshnessConfig,
+    is_prod: bool,
+) -> Result<&'chain AcceptedLink, TrustTransitionError> {
+    let active = chain
+        .active()
+        .ok_or_else(|| TrustTransitionError::NoFreshActiveSnapshot {
             earliest_pending_activation: chain.links.first().map(|l| l.activation_at),
-        }),
-        Some(active) => {
-            if let Some(violation) = snapshot_freshness_violation(&active.snapshot, now, config) {
-                return Err(violation.into());
-            }
-            // ADR-0041 §2/§11: production refuses to serve an Active snapshot
-            // governed by a local_only policy, independent of how it became
-            // Active. `validate_transition`/`activate_transition` enforce
-            // this at the moment of acceptance/activation, but neither runs
-            // again for a link that was already Active before this boot (the
-            // walk above only ever calls `activate_transition` on the first
-            // non-activated link) — so a chain built under a laxer
-            // environment (e.g. dev) and later booted as production must be
-            // re-judged here, on the snapshot this boot is about to serve.
-            if is_prod {
-                if let Some(role) = local_only_active_role(&active.snapshot) {
-                    return Err(TrustTransitionError::LocalOnlyPolicyInProduction { role });
-                }
-            }
-            Ok(TrustReconcileOutcome::ChainActive {
-                resolver: SnapshotTrustResolver::new(
-                    active.snapshot.clone(),
-                    active.digest,
-                    config.clone(),
-                ),
-                activated_now,
-                pending_successors,
-            })
+        })?;
+    if let Some(violation) = snapshot_freshness_violation(&active.snapshot, now, config) {
+        return Err(violation.into());
+    }
+    // ADR-0041 §2/§11: production refuses to serve an Active snapshot
+    // governed by a local_only policy, independent of how it became
+    // Active. `validate_transition`/`activate_transition` enforce
+    // this at the moment of acceptance/activation, but neither runs
+    // again for a link that was already Active before this boot (the
+    // walk above only ever calls `activate_transition` on the first
+    // non-activated link) — so a chain built under a laxer
+    // environment (e.g. dev) and later booted as production must be
+    // re-judged here, on the snapshot this boot is about to serve.
+    if is_prod {
+        if let Some(role) = local_only_active_role(&active.snapshot) {
+            return Err(TrustTransitionError::LocalOnlyPolicyInProduction { role });
         }
+    }
+    Ok(active)
+}
+
+/// What [`reconcile_at_startup`] would do with a chain at one moment.
+#[derive(Debug)]
+pub(crate) struct StartupForecast {
+    /// How many pending links it would activate: the contiguous due prefix.
+    pub(crate) due: usize,
+    /// Why the walk would stop at the next pending link, if one is left.
+    pub(crate) stopped_by: Option<TrustTransitionError>,
+    /// The sequence it would then serve, or why it would serve none.
+    pub(crate) serves: Result<u64, TrustTransitionError>,
+}
+
+/// Predict startup reconciliation of a verified, non-empty `chain` without
+/// writing anything. It walks the same links with the same two checks as the
+/// real one, [`check_activation_due`] and [`judge_active`]. The production
+/// requirement that both freshness limits are set is the caller's to report.
+pub(crate) fn forecast_startup(
+    chain: &AcceptedChain,
+    now: i64,
+    config: &TrustFreshnessConfig,
+    is_prod: bool,
+) -> StartupForecast {
+    let mut after = chain.clone();
+    let mut stopped_by = None;
+    for link in after.links.iter_mut().skip(chain.active_len()) {
+        if let Err(reason) = check_activation_due(link, now, config, is_prod) {
+            stopped_by = Some(reason);
+            break;
+        }
+        link.activated = true;
+    }
+    StartupForecast {
+        due: after.active_len() - chain.active_len(),
+        stopped_by,
+        serves: judge_active(&after, now, config, is_prod).map(|l| l.sequence),
     }
 }
 

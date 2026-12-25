@@ -3,14 +3,16 @@
 
 //! What an operator sees of a node's trust list (`olympus-trust status`,
 //! ADR-0041 step 14). Read-only: it describes a chain that
-//! [`super::load_accepted_chain`] has already verified, and judges it with the
-//! same checks startup reconciliation applies.
+//! [`super::load_accepted_chain`] has already verified. What the database holds
+//! (`active`, `pending`) is kept apart from what a node start would make of it,
+//! which comes from [`super::reconcile::forecast_startup`].
 
 use olympus_crypto::trust_list::{PqPubKey, TrustListSnapshotV2};
 
-use super::config::{snapshot_freshness_violation, TrustFreshnessConfig};
+use super::config::TrustFreshnessConfig;
+use super::reconcile::forecast_startup;
 use super::scheduler::POLL_SECS;
-use super::store::{local_only_active_role, AcceptedChain, AcceptedLink};
+use super::store::{check_activation_due, AcceptedChain, AcceptedLink, TrustTransitionError};
 
 /// The rules a command judges a trust list under.
 #[derive(Debug, Clone)]
@@ -36,17 +38,6 @@ pub fn timestamp(secs: i64) -> String {
 
 fn key(key: &PqPubKey) -> String {
     format!("{} {}", key.suite, hex::encode(&key.public_key))
-}
-
-/// Why `snapshot` cannot be used at `now` under `rules`, if it cannot.
-fn unusable(snapshot: &TrustListSnapshotV2, now: i64, rules: &TrustRules) -> Option<String> {
-    if let Some(violation) = snapshot_freshness_violation(snapshot, now, &rules.freshness) {
-        return Some(violation.to_string());
-    }
-    let role = local_only_active_role(snapshot).filter(|_| rules.production)?;
-    Some(format!(
-        "role {role} is governed by a local_only policy, which production refuses"
-    ))
 }
 
 fn describe_link(state: &str, link: &AcceptedLink, lines: &mut Vec<String>) {
@@ -113,32 +104,56 @@ pub fn chain_report(chain: &AcceptedChain, now: i64, rules: &TrustRules) -> Chai
     report
         .lines
         .push(format!("accepted transitions: {}", chain.links.len()));
-    match chain.active() {
-        Some(active) => {
-            describe_link("active", active, &mut report.lines);
-            describe_roles(&active.snapshot, &mut report.lines);
-            if let Some(reason) = unusable(&active.snapshot, now, rules) {
-                report
-                    .problems
-                    .push(format!("the Active snapshot is unusable: {reason}"));
+    if let Some(active) = chain.active() {
+        describe_link("active", active, &mut report.lines);
+        describe_roles(&active.snapshot, &mut report.lines);
+    } else {
+        report.lines.push("active: none".to_owned());
+    }
+
+    let mut forecast = forecast_startup(chain, now, &rules.freshness, rules.production);
+    let pending = &chain.links[chain.active_len()..];
+    for (index, link) in pending.iter().enumerate() {
+        describe_link("pending", link, &mut report.lines);
+        if index < forecast.due {
+            report.lines.push(format!(
+                "  due: activates at the next start, or within {POLL_SECS} s on a node that is \
+                 already serving this list"
+            ));
+        } else if index > forecast.due {
+            report.lines.push(format!(
+                "  waits for sequence {} to activate first",
+                pending[forecast.due].sequence
+            ));
+        } else {
+            // Not due yet: judge it as of its own activation time, so a link
+            // that will be refused then is reported now.
+            let not_yet = matches!(
+                forecast.stopped_by,
+                Some(TrustTransitionError::ActivationTimeNotReached { .. })
+            );
+            let reason = if not_yet {
+                report.lines.push("  waits for activation_at".to_owned());
+                check_activation_due(link, link.activation_at, &rules.freshness, rules.production)
+                    .err()
+            } else {
+                forecast.stopped_by.take()
+            };
+            if let Some(reason) = reason {
+                report.problems.push(format!(
+                    "pending sequence {} cannot activate: {reason}",
+                    link.sequence
+                ));
             }
         }
-        None => report
-            .problems
-            .push("no snapshot is Active yet, so a production node will not start".to_owned()),
     }
-    for link in &chain.links[chain.active_len()..] {
-        describe_link("pending", link, &mut report.lines);
-        if let Some(reason) = unusable(&link.snapshot, now, rules) {
-            report.problems.push(format!(
-                "pending sequence {} cannot activate: {reason}",
-                link.sequence
-            ));
-        } else if now >= link.activation_at {
-            report.lines.push(format!(
-                "  due: a running node activates it within {POLL_SECS} s, a stopped one when it starts"
-            ));
-        }
+    match forecast.serves {
+        Ok(sequence) => report.lines.push(format!(
+            "a node started now would serve sequence {sequence}"
+        )),
+        Err(reason) => report
+            .problems
+            .push(format!("a node started now would serve no list: {reason}")),
     }
     report
 }
@@ -181,7 +196,7 @@ mod tests {
                 issued_at,
                 expires_at: issued_at + 5_000,
                 activation_at: issued_at + 50,
-                previous_snapshot_digest: None,
+                previous_snapshot_digest: (sequence > 1).then_some([sequence as u8 - 1; 32]),
                 active_roles: BTreeSet::from([role]),
                 entries: vec![TrustedIssuerEntry {
                     pubkey: pubkey(0xAB),
@@ -222,6 +237,56 @@ mod tests {
         assert!(due.lines.iter().any(|l| l.contains("due:")));
     }
 
+    /// The report's problems and its text, under production rules.
+    fn judged(links: Vec<AcceptedLink>, now: i64) -> (Vec<String>, String) {
+        let report = chain_report(&AcceptedChain { links }, now, &rules(true));
+        (report.problems, report.lines.join("\n"))
+    }
+
+    #[test]
+    fn a_due_genesis_is_not_active_yet_but_a_start_would_serve_it() {
+        let genesis = || vec![link(1, false, PRODUCTION)];
+        let (problems, text) = judged(genesis(), 10_150);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(text.contains("active: none"), "{text}");
+        assert!(text.contains("  due: "), "{text}");
+        assert!(text.contains("would serve sequence 1"), "{text}");
+
+        // One second earlier nothing is due, so a start would serve nothing.
+        let (problems, text) = judged(genesis(), 10_149);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("would serve no list"), "{problems:?}");
+        assert!(text.contains("waits for activation_at"), "{text}");
+    }
+
+    #[test]
+    fn a_due_successor_replaces_a_stale_active_snapshot() {
+        // Sequence 1 passed the maximum age at 11_101; sequence 2 has not.
+        let links = vec![link(1, true, PRODUCTION), link(2, false, PRODUCTION)];
+        let (problems, text) = judged(links, 11_101);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(text.contains("active: sequence 1"), "{text}");
+        assert!(text.contains("would serve sequence 2"), "{text}");
+    }
+
+    #[test]
+    fn a_blocked_successor_holds_back_the_healthy_ones_behind_it() {
+        // Sequence 2 is too old to activate at 11_201; sequence 3 is not, but
+        // it can only follow 2, so nothing is due and stale 1 stays Active.
+        let links = vec![
+            link(1, true, PRODUCTION),
+            link(2, false, PRODUCTION),
+            link(3, false, PRODUCTION),
+        ];
+        let (problems, text) = judged(links, 11_201);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("pending sequence 2 cannot activate"));
+        assert!(problems[0].contains("OLYMPUS_TRUST_LIST_MAX_AGE_SECS"));
+        assert!(problems[1].contains("would serve no list"), "{problems:?}");
+        assert!(text.contains("waits for sequence 2 to activate first"));
+        assert!(!text.contains("due:"), "{text}");
+    }
+
     #[test]
     fn each_reason_a_node_would_refuse_the_list_is_named() {
         let problem = |chain: Vec<AcceptedLink>, now, rules: &TrustRules| {
@@ -232,9 +297,6 @@ mod tests {
         let active = || vec![link(1, true, PRODUCTION)];
         let stale = problem(active(), 11_101, &rules(true));
         assert!(stale.contains("OLYMPUS_TRUST_LIST_MAX_AGE_SECS"), "{stale}");
-
-        let pending = problem(vec![link(1, false, PRODUCTION)], 10_110, &rules(true));
-        assert!(pending.contains("no snapshot is Active"), "{pending}");
 
         let local = || {
             let mut links = active();
