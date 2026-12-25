@@ -1097,6 +1097,10 @@ pub(crate) struct StrRef {
 /// the cap keeps a stream of nothing but operands from filling memory.
 const MAX_OPERANDS: usize = 1 << 18;
 
+/// Deepest arrays inside arrays. No operator takes nested ones, and dropping a deep tree
+/// of operands would overflow the stack.
+const MAX_ARRAY_DEPTH: usize = 8;
+
 /// What a [`walk`] over a content stream is for.
 pub(crate) trait Walker {
     /// An operator, its operands and the bytes of both, before it takes effect. An
@@ -1198,6 +1202,9 @@ pub(crate) fn walk(content: &[u8], state: &mut TextState<'_>, walker: &mut impl 
                 }
             }
             b'[' => {
+                if arrays.len() == MAX_ARRAY_DEPTH {
+                    return false;
+                }
                 arrays.push(Vec::new());
                 i += 1;
             }
@@ -2152,6 +2159,28 @@ mod tests {
         let font = format!("/DescendantFonts [<< /W [{widths}] >>]");
         assert_eq!(width_of_code_3(&font, &[]), None);
         assert!(start.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn arrays_nested_too_deep_stop_the_walk() {
+        // Balanced, within the token cap, and once deep enough to overflow the stack.
+        let nested = |depth| {
+            format!(
+                "BT /F1 10 Tf 1 0 0 1 20 50 Tm (AB) Tj {}{} TJ (CD) Tj ET",
+                "[".repeat(depth),
+                "]".repeat(depth)
+            )
+        };
+        for (depth, placed) in [(MAX_ARRAY_DEPTH, 2), (MAX_ARRAY_DEPTH + 1, 1), (100_000, 1)] {
+            let font = helvetica_widths_font();
+            let pdf = build_pdf_with_font(nested(depth).as_bytes(), "0 0 200 100", "0", &font);
+            let page = page_word_boxes(&pdf, 0).expect("parse").expect("page");
+            assert_eq!(
+                (page.words.len(), page.omitted),
+                (placed, 2 - placed),
+                "{depth}"
+            );
+        }
     }
 
     #[test]
