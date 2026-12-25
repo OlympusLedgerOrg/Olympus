@@ -278,16 +278,27 @@ checkpoint signing pins outside the database (see
 [backup-restore.md](../guides/backup-restore.md)), and against an empty history
 they correctly refuse: signing stops on every pinned shard and revocation reads
 stay unanchored. An existing embedded cluster also does not recreate a dropped
-application database. So the reset is: stop Olympus, move the whole app-data or
-data directory aside (embedded PostgreSQL, `keys/` with the checkpoint key and
-pins, and any `OLYMPUS_CHECKPOINT_PQ_KEY_FILE`, `OLYMPUS_CHECKPOINT_PIN_DIR` or
-`OLYMPUS_REVOCATION_PIN_FILE` target), then run first-operator setup again. For
-external PostgreSQL, recreate the database as
-[external-postgresql-roles.md](../reference/external-postgresql-roles.md)
-describes and move the same key and pin files aside. The result is a new node
-with a new checkpoint key: pin that key in `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS`
-before first start, and treat checkpoints signed under the old key as the old
-node's. Keep the moved-aside directory intact: it holds the old node's
+application database. So the reset is:
+
+1. Stop every Olympus process using the store.
+2. Move the whole app-data or data directory aside: embedded PostgreSQL, and
+   `keys/` with the checkpoint key and pins. Move any
+   `OLYMPUS_CHECKPOINT_PIN_DIR` or `OLYMPUS_REVOCATION_PIN_FILE` target aside
+   too. For external PostgreSQL, recreate the database as
+   [external-postgresql-roles.md](../reference/external-postgresql-roles.md)
+   describes and move the same key and pin files aside.
+3. Give the new node a new checkpoint key. If `OLYMPUS_CHECKPOINT_PQ_KEY_FILE`
+   is set, setup loads that exact path and never generates one, so either unset
+   it to let desktop setup generate the key, or make a new key at a new path
+   (`olympus-pq-keygen --purpose checkpoint --out <new path>`) and point the
+   variable there. Never copy the old private key into the new store.
+4. Run first-operator setup.
+5. Read the new key's `keyIdHex` and `publicKeyHex` from the local
+   `/monitor/checkpoint-authorities` response, add that key to
+   `OLYMPUS_CHECKPOINT_PQ_TRUSTED_KEYS`, and restart so the pin loads.
+
+The result is a new node with a new checkpoint key. Treat checkpoints signed
+under the old key as the old node's. Keep the moved-aside directory intact: it holds the old node's
 database, checkpoint key, pins and signed history, which proof bundles already
 issued still depend on. This is acceptable only because pre-v1 data is disposable. It is not a
 recovery procedure: a node whose history must survive needs the band
