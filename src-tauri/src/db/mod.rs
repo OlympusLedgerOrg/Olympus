@@ -8,8 +8,11 @@ mod process_identity;
 // this module tree — unused on the lib target by construction.
 #[allow(unused_imports)]
 pub(crate) use embedded::confirm_and_disarm_embedded_postgres_reaper;
-pub use embedded::{init_embedded, open_existing_embedded, pg_port, reap_embedded_pg, EmbeddedDb};
-pub use external::connect_external;
+pub use embedded::{
+    init_embedded, open_existing_embedded, open_or_attach_embedded, pg_port, reap_embedded_pg,
+    EmbeddedAccess, EmbeddedDb,
+};
+pub use external::{attach_external, connect_external};
 
 pub(crate) const MIGRATION_DATABASE_URL_ENV: &str = "OLYMPUS_DATABASE_MIGRATION_URL";
 
@@ -42,6 +45,28 @@ pub enum DbError {
     UnsafeProcessCleanup(String),
     #[error("{0} holds no initialised PostgreSQL cluster")]
     NoExistingCluster(String),
+    #[error("refused to attach to the node's database: {0}")]
+    AttachRefused(String),
+}
+
+/// Refuse a database whose applied migrations are not exactly this binary's.
+/// An operator command attached to a running node never migrates it, so a
+/// mismatch means the tool and the node come from different releases.
+async fn require_current_schema(pool: &sqlx::PgPool) -> Result<(), DbError> {
+    let applied: Vec<(i64, bool, Vec<u8>)> =
+        sqlx::query_as("SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(pool)
+            .await?;
+    let expected: Vec<(i64, bool, Vec<u8>)> = sqlx::migrate!("../migrations")
+        .iter()
+        .map(|m| (m.version, true, m.checksum.to_vec()))
+        .collect();
+    if applied != expected {
+        return Err(DbError::AttachRefused(
+            "its schema is not this tool's; use the olympus-trust built with the node".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Return an operator-facing database failure description that cannot contain a
@@ -102,6 +127,9 @@ pub(crate) fn operator_safe_error(error: &DbError) -> String {
         }
         DbError::NoExistingCluster(_) => {
             "no initialised embedded PostgreSQL cluster exists".to_owned()
+        }
+        DbError::AttachRefused(_) => {
+            "attaching to the running node's database was refused".to_owned()
         }
     }
 }

@@ -9,10 +9,10 @@ mod session;
 #[cfg(test)]
 mod tests;
 
-use super::{DEV_ALLOW_SINGLE_DATABASE_URL_ENV, MIGRATION_DATABASE_URL_ENV};
+use super::{DbError, DEV_ALLOW_SINGLE_DATABASE_URL_ENV, MIGRATION_DATABASE_URL_ENV};
 use connection::{
-    external_pg_connection_plan, validate_external_pg_ambient_options, ExternalPgConnectionPlan,
-    EXTERNAL_PG_AMBIENT_ENV_VARS,
+    external_pg_connect_options, external_pg_connection_plan, validate_external_pg_ambient_options,
+    ExternalPgConnectionPlan, EXTERNAL_PG_AMBIENT_ENV_VARS,
 };
 use grants::{
     probe_external_pg_runtime_privileges, provision_external_pg_runtime_privileges,
@@ -262,6 +262,90 @@ impl ExternalPgRuntimeAttestationContext {
     }
 }
 
+/// Refuse ambient `PG*` variables, which SQLx would import into a connection.
+pub(super) fn refuse_ambient_pg_env() -> Result<(), DbError> {
+    validate_external_pg_ambient_options(
+        EXTERNAL_PG_AMBIENT_ENV_VARS
+            .iter()
+            .copied()
+            .find(|name| std::env::var_os(name).is_some()),
+    )
+}
+
+/// Connect an operator command to a node's external database as the runtime
+/// role, whether or not the node is running.
+///
+/// It needs `DATABASE_URL` only, never the migration credential, and changes
+/// no schema or grant. The session must hold the shared lifecycle lock, so no
+/// migration can run beneath it, pass the node's own runtime-session policy,
+/// and see exactly this release's catalog. A node starting at that moment
+/// cannot take the exclusive lock and must be started again.
+pub async fn attach_external(database_url: &str, production: bool) -> Result<PgPool, DbError> {
+    refuse_ambient_pg_env()?;
+    let shared_identity = env_flag_enabled(DEV_ALLOW_SINGLE_DATABASE_URL_ENV);
+    if production && shared_identity {
+        return Err(DbError::ExternalConfiguration {
+            variable: DEV_ALLOW_SINGLE_DATABASE_URL_ENV,
+            reason: "is development-only and forbidden in production",
+        });
+    }
+    let options = external_pg_connect_options(database_url, "DATABASE_URL", production)?;
+    let expected = ExternalPgExpectedSession::from_options(&options);
+    let kind = if shared_identity {
+        ExternalPgSessionKind::SharedDevelopment
+    } else {
+        ExternalPgSessionKind::Runtime
+    };
+    // Driver errors can carry credential-bearing context, so only the static
+    // policy reasons are reported.
+    let refused = |reason: &str| DbError::AttachRefused(reason.to_owned());
+    // One connection first, because the pool reports a failed hook only as a
+    // timeout.
+    let mut connection = PgConnection::connect_with(&options)
+        .await
+        .map_err(|_| refused("could not connect to the database DATABASE_URL names"))?;
+    attest_operator_session(&mut connection, &expected, kind)
+        .await
+        .map_err(|error| refused(error.reason))?;
+    drop(connection.close().await);
+    PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(10))
+        .max_lifetime(None::<Duration>)
+        .idle_timeout(None::<Duration>)
+        .after_connect(move |connection, _metadata| {
+            let expected = expected.clone();
+            Box::pin(async move {
+                attest_operator_session(connection, &expected, kind)
+                    .await
+                    .map_err(session_policy_sqlx_error)
+            })
+        })
+        .connect_with(options)
+        .await
+        .map_err(|_| refused("the database connection was lost while opening it"))
+}
+
+async fn attest_operator_session(
+    connection: &mut PgConnection,
+    expected: &ExternalPgExpectedSession,
+    kind: ExternalPgSessionKind,
+) -> Result<(), ExternalPgSessionPolicyError> {
+    if !acquire_external_pg_runtime_lock(connection).await {
+        return Err(session_policy_error(
+            "the shared database lifecycle lock is unavailable; a node may be starting",
+        ));
+    }
+    let probe = probe_external_pg_connection(connection)
+        .await
+        .map_err(|_| session_policy_error("the live session attestation query failed"))?;
+    validate_external_pg_session(probe, expected, kind)?;
+    let (catalog, inventory) = probe_external_pg_closed_catalog(connection)
+        .await
+        .map_err(|_| session_policy_error("the release-catalog query failed"))?;
+    validate_external_pg_closed_catalog(&catalog, &inventory)
+}
+
 /// Connect to an externally managed PostgreSQL instance.
 /// Returns `None` on configuration, connection, migration, or attestation
 /// failure so the server still starts and DB-backed routes return 503.
@@ -292,11 +376,7 @@ impl ExternalPgRuntimeAttestationContext {
 /// unavailable. External connection errors are deliberately not formatted
 /// into logs because a driver error may contain credential-bearing context.
 pub async fn connect_external(database_url: &str) -> Option<PgPool> {
-    let ambient_variable = EXTERNAL_PG_AMBIENT_ENV_VARS
-        .iter()
-        .copied()
-        .find(|name| std::env::var_os(name).is_some());
-    if let Err(error) = validate_external_pg_ambient_options(ambient_variable) {
+    if let Err(error) = refuse_ambient_pg_env() {
         eprintln!("[olympus-desktop] {error} — DB-backed routes return 503");
         return None;
     }
