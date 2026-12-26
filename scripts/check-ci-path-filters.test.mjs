@@ -33,6 +33,7 @@ test("optional scope excludes only known independent inputs and otherwise matche
     "!scripts/check-gate-integrity.test.mjs",
     "!scripts/check-merge-group-scope.test.mjs",
     "!scripts/check-ci-path-filters.test.mjs",
+    "!scripts/check-dco.test.mjs",
   ]);
 });
 

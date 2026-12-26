@@ -6,8 +6,9 @@
 // the workflow files themselves, against input an outsider could send.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -194,6 +195,56 @@ test("the lockfile refresh runs none of the pull request's code", { skip: !POSIX
     assert.match(lockfile, /^pnpmfileChecksum: /m);
     assert.match(lockfile, /bumped:/);
     assert.equal(git(checkout, "status", "--porcelain"), "M pnpm-lock.yaml");
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("the lockfile refresh asks for a DCO result on the commit it pushed", () => {
+  const push = refreshSteps().find(({ name }) => name === "Commit and push if lockfile changed");
+  assert.match(
+    push.run,
+    /git push\n[^]*gh workflow run dco\.yml \\\n\s+--repo "\$GITHUB_REPOSITORY" \\\n\s+--ref "\$HEAD_REF" \\\n\s+-f pr_number="\$PR_NUMBER"/,
+  );
+});
+
+test("a dispatched DCO run reports only on the pull request's head", { skip: !POSIX }, () => {
+  const step = steps("dco.yml", "dco").find(({ id }) => id === "dispatched");
+  const temp = realpathSync(mkdtempSync(path.join(tmpdir(), "olympus-dco-dispatch-")));
+  try {
+    // Stands in for `gh api`, whose --jq prints these four lines.
+    const pull = `head_sha=${HEAD}\nbase_sha=${"b".repeat(40)}\nbase_ref=main\npr_author=dependabot[bot]\n`;
+    writeFileSync(path.join(temp, "pull"), pull);
+    writeFileSync(path.join(temp, "gh"), `#!/bin/sh\ncat "${temp}/pull"\n`);
+    chmodSync(path.join(temp, "gh"), 0o755);
+    const output = path.join(temp, "output");
+    const resolve = (sha, number = "7") => {
+      writeFileSync(output, "");
+      return spawnSync("bash", ["-e"], {
+        input: step.run,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${temp}${path.delimiter}${process.env.PATH}`,
+          GITHUB_REPOSITORY: "o/r",
+          GITHUB_SHA: sha,
+          GITHUB_OUTPUT: output,
+          PR_NUMBER: number,
+        },
+      });
+    };
+
+    assert.equal(resolve(HEAD).status, 0);
+    assert.equal(readFileSync(output, "utf8"), pull);
+
+    const moved = resolve("c".repeat(40));
+    assert.equal(moved.status, 1);
+    assert.match(moved.stdout, /head is not c{40}/);
+    assert.equal(readFileSync(output, "utf8"), "");
+
+    const bad = resolve(HEAD, "7/../8");
+    assert.equal(bad.status, 1);
+    assert.match(bad.stdout, /pr_number is not a number/);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

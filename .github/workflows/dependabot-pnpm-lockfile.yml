@@ -116,3 +116,9 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --ref "$HEAD_REF" \
             -f pr_number="$PR_NUMBER"
+          # Last: a branch cut before dco.yml took dispatches fails here, after
+          # the runs above have started.
+          gh workflow run dco.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "$HEAD_REF" \
+            -f pr_number="$PR_NUMBER"
