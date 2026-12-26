@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src '__SCRIPT_HASH__'; style-src 'unsafe-inline'; connect-src 'none'; img-src data:; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Olympus | Verify evidence offline</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23111'/%3E%3Cpath stroke='%2369ef91' stroke-width='3' d='M6 15l7 7L26 7' fill='none'/%3E%3C/svg%3E"
+    />
+    <style>
+      :root { color-scheme: dark; --bg: #08110d; --panel: #111d16; --ink: #e8f3e9; --accent: #72efa0; --muted: #aec2b3; --line: #385946; --bad: #ff9c9a; --warn: #f1ca81; }
+      :root.basic { color-scheme: light; --bg: #f1f2ed; --panel: #fff; --ink: #172921; --accent: #166b46; --muted: #485a4e; --line: #a9b9aa; --bad: #a22222; --warn: #795509; }
+      * { box-sizing: border-box; }
+      body { margin: 0; font-family: system-ui, sans-serif; background: var(--bg); color: var(--ink); line-height: 1.6; }
+      main { margin: auto; max-width: 900px; padding: clamp(1rem, 4vw, 3rem); }
+      header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
+      .brand { font-family: monospace; letter-spacing: 0.13em; color: var(--accent); font-weight: 700; }
+      h1 { font-size: clamp(1.9rem, 5vw, 3.4rem); line-height: 1.12; letter-spacing: -0.035em; margin: 1.5rem 0 0.6rem; }
+      h2 { font-size: 1.25rem; margin: 0.2rem 0 0.8rem; }
+      p { color: var(--muted); margin: 0.5rem 0 1rem; }
+      .panel { background: var(--panel); border: 1px solid var(--line); padding: clamp(1rem, 3vw, 1.6rem); margin: 1.2rem 0; border-radius: 8px; }
+      #drop { border: 1px dashed var(--accent); padding: 1.1rem; border-radius: 6px; }
+      label { display: block; font-weight: 650; margin-top: 1rem; }
+      input:not([type="file"]) { display: block; width: 100%; background: var(--bg); color: var(--ink); border: 1px solid var(--line); padding: 0.7rem; font-family: monospace; border-radius: 4px; }
+      button { background: var(--panel); color: var(--accent); border: 1px solid var(--line); border-radius: 5px; padding: 0.65rem 0.85rem; font: inherit; font-weight: 650; cursor: pointer; }
+      button:hover,
+      button:focus-visible { border-color: var(--accent); }
+      button:disabled { opacity: 0.5; cursor: default; }
+      .actions { display: flex; flex-wrap: wrap; gap: 0.6rem; margin: 0.9rem 0; }
+      #check { background: var(--accent); color: var(--bg); }
+      dl { display: grid; grid-template-columns: minmax(100px, 1fr) 2fr; gap: 0.6rem 1rem; margin: 1rem 0; }
+      dt { font-weight: 650; }
+      dd { margin: 0; overflow-wrap: anywhere; }
+      #verdict { font: 700 1.5rem monospace; color: var(--warn); letter-spacing: 0.03em; }
+      #verdict[data-verdict="VALID"],
+      #verdict[data-verdict="INCLUDED_AS_OF"],
+      #verdict[data-verdict="VALID_WITNESSED"] { color: var(--accent); }
+      #verdict[data-verdict="INVALID"],
+      #verdict[data-verdict="MALFORMED"] { color: var(--bad); }
+      pre { font-size: 0.85rem; overflow-wrap: anywhere; white-space: pre-wrap; color: var(--muted); }
+      .small { font-size: 0.9rem; }
+      @media (max-width: 550px) {
+        dl { grid-template-columns: 1fr; }
+        dd { margin-bottom: 0.5rem; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="brand">[ø] OLYMPUS / LOCAL VERIFIER</div>
+        <button id="basic" aria-pressed="false">BASIC / GLITCH</button>
+      </header>
+      <h1>Check the proof yourself.</h1>
+      <p>
+        Drop a checkpoint bundle or record path. Verification runs on your device: no uploads,
+        accounts, analytics or network requests after this page loads.
+      </p>
+      <div class="panel small">
+        <strong>Development preview.</strong> Pre-v1, solo developer, AI-built, not independently
+        human-reviewed, no production users. Do not treat the demo as permanent public-interest
+        evidence.
+      </div>
+      <section class="panel">
+        <h2>1. Choose evidence</h2>
+        <div id="drop">
+          <label for="artifact">Drop one JSON artifact here or select a file</label
+          ><input type="file" id="artifact" accept=".json,application/json,text/plain" />
+          <p id="name" aria-live="polite">No artifact selected</p>
+        </div>
+        <div class="actions">
+          <button id="sample-bundle">Try demo bundle</button
+          ><button id="sample-path">Try demo path</button
+          ><button id="tamper" disabled>Tamper one byte</button>
+        </div>
+        <p class="small">
+          Samples are real, disposable owner-provided development exports. The sample buttons
+          install the demo node's separately obtained public key and, for the bundle only, the
+          canonical empty-tree history pin. This is a demonstration pin, not a trust endorsement for
+          other artifacts.
+        </p>
+        <p class="small">
+          This edition accepts v9 checkpoint bundles and record path evidence. Embedded redaction
+          PDF proofs require Olympus or the standalone verifier. No document bytes are checked here.
+          Unknown or malformed evidence is not proof of absence.
+        </p>
+      </section>
+      <section class="panel">
+        <h2>2. Supply your trust pins</h2>
+        <label for="public-key">Checkpoint signer public key (128 lowercase hex characters)</label>
+        <input
+          id="public-key"
+          spellcheck="false"
+          autocomplete="off"
+          placeholder="Obtain separately from a trusted source"
+        />
+        <label for="history-pin"
+          >Optional trusted history anchor (size:64 lowercase hex characters)</label
+        >
+        <input
+          id="history-pin"
+          spellcheck="false"
+          autocomplete="off"
+          placeholder="For checkpoint bundle verification only"
+        />
+        <p class="small">
+          Never treat a key ID or anchor carried by an artifact as your trust pin. Path evidence
+          cannot prove history consistency by itself.
+        </p>
+        <button id="check">Verify locally</button>
+      </section>
+      <section class="panel" aria-live="polite">
+        <h2>3. Verification result</h2>
+        <div id="verdict" role="status">NO ARTIFACT</div>
+        <dl>
+          <dt>Signed checkpoint</dt>
+          <dd id="inclusion">Not checked</dd>
+          <dt>History consistency</dt>
+          <dd id="history">Not checked</dd>
+          <dt>External timestamp</dt>
+          <dd id="timestamp">Not established</dd>
+          <dt>Signer key ID</dt>
+          <dd id="signer">Not checked</dd>
+        </dl>
+        <details open>
+          <summary>Checks and limits</summary>
+          <pre id="details">Choose evidence or try the demo.</pre>
+        </details>
+        <p class="small">
+          A signed checkpoint establishes a commitment under the selected key. It does not establish
+          author, truth, wall-clock time or an independently witnessed history. Server-reported
+          claims are not used as verification. External Bitcoin/OpenTimestamps receipts are not
+          carried in these schemas and are not checked in this edition.
+        </p>
+      </section>
+      <footer>
+        <p class="small">
+          Save this self-contained HTML file to run it without a server. It contains the existing
+          Olympus JavaScript verifier and its bundled dependencies.
+        </p>
+        <details>
+          <summary>Software licenses and notices</summary>
+          <pre>__NOTICES__</pre>
+        </details>
+      </footer>
+    </main>
+    <script>
+      __SCRIPT__;
+    </script>
+  </body>
+</html>

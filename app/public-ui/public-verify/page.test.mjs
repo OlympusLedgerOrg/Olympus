@@ -1,0 +1,262 @@
+// @vitest-environment node
+// SPDX-FileCopyrightText: 2026 Olympus Contributors
+// SPDX-License-Identifier: Apache-2.0
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { test } from "vitest";
+import { JSDOM } from "jsdom";
+
+const html = await readFile(new URL("../../../docs/verify/index.html", import.meta.url), "utf8");
+const demo = JSON.parse(await readFile(new URL("demo.json", import.meta.url), "utf8"));
+const makeDom = () =>
+  new JSDOM(html, {
+    runScripts: "dangerously",
+    beforeParse(window) {
+      window.TextEncoder = class {
+        encode(text) {
+          return window.Uint8Array.from(new TextEncoder().encode(text));
+        }
+      };
+      window.TextDecoder = TextDecoder;
+      window.structuredClone = structuredClone;
+    },
+  });
+const ui = (dom) => {
+  const get = (id) => dom.window.document.getElementById(id);
+  const text = (id) => get(id).textContent;
+  const click = (id) => get(id).click();
+  const load = async (raw, publicKey = demo.publicKeyHex, anchor = "") => {
+    const event = new dom.window.Event("drop", { bubbles: true, cancelable: true });
+    const bytes = new TextEncoder().encode(raw);
+    Object.defineProperty(event, "dataTransfer", {
+      value: {
+        files: [
+          { name: "evidence.json", size: bytes.length, arrayBuffer: async () => bytes.buffer },
+        ],
+      },
+    });
+    get("drop").dispatchEvent(event);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    get("public-key").value = publicKey;
+    get("history-pin").value = anchor;
+    click("check");
+  };
+  return { get, text, click, load };
+};
+
+test("generated page matches the local build", () => {
+  execFileSync(process.execPath, [fileURLToPath(new URL("build.mjs", import.meta.url)), "--check"]);
+});
+
+test("single offline HTML document pins its exact script and forbids all connections", () => {
+  const dom = makeDom();
+  try {
+    const doc = dom.window.document;
+    const scripts = [...doc.querySelectorAll("script")];
+    assert.equal(scripts.length, 1);
+    assert.equal(scripts[0].hasAttribute("src"), false);
+    const hash = createHash("sha256").update(scripts[0].textContent).digest("base64");
+    const csp = doc.querySelector('meta[http-equiv="Content-Security-Policy"]').content;
+    assert.ok(csp.includes("default-src 'none'"));
+    assert.ok(csp.includes("connect-src 'none'"));
+    assert.ok(csp.includes("script-src 'sha256-" + hash + "'"));
+    assert.ok(csp.includes("form-action 'none'"));
+    assert.equal(doc.querySelectorAll('link[href]:not([href^="data:"]), [src]').length, 0);
+  } finally {
+    dom.window.close();
+  }
+});
+
+test("real owner demo verifies with pin; one-byte tampering fails with named check; missing pin is unanchored", () => {
+  const dom = makeDom();
+  try {
+    const { click, text, get } = ui(dom);
+    click("sample-bundle");
+    assert.equal(text("verdict"), "VALID", text("details"));
+    assert.match(text("history"), /verified against pin/);
+    assert.match(text("details"), /\[2\/5 checkpoint\]/);
+    assert.match(text("timestamp"), /None in this export/);
+    get("public-key").value = "";
+    click("check");
+    assert.equal(text("verdict"), "UNANCHORED");
+    assert.match(text("inclusion"), /signer not pinned/);
+    click("tamper");
+    assert.equal(text("verdict"), "INVALID", text("details"));
+    assert.match(text("details"), /\[2\/5 checkpoint\].*signature/);
+    assert.doesNotMatch(text("history"), /and verified/);
+    click("sample-path");
+    assert.equal(text("verdict"), "INCLUDED_AS_OF", text("details"));
+    assert.equal(text("inclusion"), "Included in signed checkpoint");
+    assert.match(text("history"), /No history consistency proof/);
+    assert.match(text("details"), /document not checked/);
+    click("tamper");
+    assert.equal(text("verdict"), "INVALID", text("details"));
+    assert.match(text("details"), /signature/);
+  } finally {
+    dom.window.close();
+  }
+});
+
+test("strict wire encoding, key binding, statement context, and history presentation", async () => {
+  const dom = makeDom();
+  try {
+    const { load, text } = ui(dom);
+    const valid = JSON.stringify(demo.path);
+    const copy = (mutate) => {
+      const p = structuredClone(demo.path);
+      mutate(p);
+      return JSON.stringify(p);
+    };
+    const bundle = (mutate) => {
+      const b = structuredClone(demo.bundle);
+      mutate(b);
+      return JSON.stringify(b);
+    };
+    const wrongHex = (hex) => (hex[0] === "0" ? "1" : "0") + hex.slice(1);
+    const cases = [
+      ["empty", "", "MALFORMED"],
+      ["not JSON", "<pdf>", "MALFORMED"],
+      [
+        "duplicate",
+        valid.replace('"recordIndex":"0"', '"recordIndex":"0","recordIndex":"0"'),
+        "MALFORMED",
+      ],
+      ["leading zero", valid.replace('"recordIndex":"0"', '"recordIndex":"00"'), "MALFORMED"],
+      ["signed number", valid.replace('"size":"1"', '"size":"+1"'), "MALFORMED"],
+      ["non-ASCII digits", valid.replace('"size":"1"', '"size":"١"'), "MALFORMED"],
+      [
+        "time leading zero",
+        copy((p) => (p.checkpoint.signedAtUnix = "0" + p.checkpoint.signedAtUnix)),
+        "MALFORMED",
+      ],
+      ["hex casing", copy((p) => (p.contentHash = p.contentHash.toUpperCase())), "MALFORMED"],
+      ["lone surrogate", valid.replace('"shardId":"files"', '"shardId":"\\ud800"'), "MALFORMED"],
+      ["invalid escape", valid.replace('"shardId":"files"', '"shardId":"\\q"'), "MALFORMED"],
+      ["raw control", valid.replace('"shardId":"files"', '"shardId":"fi\nles"'), "MALFORMED"],
+      [
+        "suite case",
+        copy((p) => (p.checkpoint.pqSuite = p.checkpoint.pqSuite.toUpperCase())),
+        "MALFORMED",
+      ],
+      ["version", copy((p) => (p.checkpoint.formatVersion = "2")), "MALFORMED"],
+      ["shard mismatch", copy((p) => (p.shardId = "other")), "MALFORMED"],
+      ["shard casing", copy((p) => (p.shardId = p.shardId.toUpperCase())), "MALFORMED"],
+      [
+        "non-ASCII shard",
+        copy((p) => {
+          p.shardId = "fıles";
+          p.checkpoint.shardId = "fıles";
+        }),
+        "MALFORMED",
+      ],
+
+      [
+        "changed signed shard",
+        copy((p) => {
+          p.shardId = "other";
+          p.checkpoint.shardId = "other";
+        }),
+        "INVALID",
+      ],
+      [
+        "root type mismatch",
+        copy((p) => {
+          const r = p.originalRoot;
+          p.originalRoot = p.checkpoint.snapshotRoot;
+          p.checkpoint.snapshotRoot = r;
+        }),
+        "INVALID",
+      ],
+      [
+        "key ID mismatch",
+        copy((p) => (p.checkpoint.keyIdHex = wrongHex(p.checkpoint.keyIdHex))),
+        "INVALID",
+      ],
+      [
+        "prior root",
+        copy((p) => (p.checkpoint.priorRoot = wrongHex(p.checkpoint.priorRoot))),
+        "INVALID",
+      ],
+      [
+        "SMT root",
+        copy((p) => (p.checkpoint.blake3SmtRoot = wrongHex(p.checkpoint.blake3SmtRoot))),
+        "INVALID",
+      ],
+      ["pending timestamp extra field", copy((p) => (p.timestamp = "pending")), "MALFORMED"],
+      ["bundle context", bundle((b) => (b.checkpoint.shard_id = "other")), "INVALID"],
+      ["bundle version", bundle((b) => (b.checkpoint.format_version = "2")), "MALFORMED"],
+      [
+        "bundle signer ID (no history pin)",
+        bundle((b) => (b.pq_signature.key_id_hex = wrongHex(b.pq_signature.key_id_hex))),
+        "INVALID",
+      ],
+      [
+        "bundle signature (no history pin)",
+        bundle((b) => (b.pq_signature.signature_hex = wrongHex(b.pq_signature.signature_hex))),
+        "INVALID",
+      ],
+    ];
+    for (const [name, raw, want] of cases) {
+      await load(raw);
+      assert.equal(text("verdict"), want, name + ": " + text("details"));
+      assert.doesNotMatch(text("timestamp"), /confirmed/i, name);
+      assert.doesNotMatch(text("history"), /and verified/, name);
+    }
+    await load(valid, wrongHex(demo.publicKeyHex));
+    assert.equal(text("verdict"), "INVALID");
+    await load(JSON.stringify(Object.fromEntries(Object.entries(demo.path).reverse())));
+    assert.equal(text("verdict"), "INCLUDED_AS_OF");
+    await load(valid, "");
+    assert.equal(text("verdict"), "UNANCHORED");
+    await load(JSON.stringify(demo.bundle));
+    assert.equal(text("verdict"), "UNANCHORED");
+    assert.match(text("inclusion"), /signature verified/);
+    assert.match(text("history"), /not verified/);
+    const genesisPin =
+      demo.bundle.consistency.anchor_size + ":" + demo.bundle.consistency.anchor_root;
+    await load(
+      " \n" + JSON.stringify(Object.fromEntries(Object.entries(demo.bundle).reverse())) + "\t",
+      demo.publicKeyHex,
+      genesisPin,
+    );
+    assert.equal(text("verdict"), "VALID");
+    await load(
+      JSON.stringify(demo.bundle),
+      demo.publicKeyHex,
+      "0:" + wrongHex(demo.bundle.consistency.anchor_root),
+    );
+    assert.equal(text("verdict"), "INVALID");
+    assert.match(text("details"), /anchor_mismatch/);
+    await load(
+      bundle((b) => {
+        b.anchoring = "unanchored";
+        b.consistency = null;
+      }),
+      demo.publicKeyHex,
+      genesisPin,
+    );
+    assert.equal(text("verdict"), "UNANCHORED");
+    assert.match(text("history"), /No history consistency proof/);
+    await load(
+      bundle((b) => {
+        b.anchoring = "unanchored";
+      }),
+      demo.publicKeyHex,
+      genesisPin,
+    );
+    assert.equal(text("verdict"), "MALFORMED");
+    await load(
+      copy((p) => {
+        p.anchoring = "anchored";
+        p.serverReportsValid = false;
+      }),
+    );
+    assert.equal(text("verdict"), "INCLUDED_AS_OF");
+    assert.match(text("history"), /No history consistency proof/);
+  } finally {
+    dom.window.close();
+  }
+});
