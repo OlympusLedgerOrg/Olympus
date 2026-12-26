@@ -8,7 +8,9 @@
 //
 // The trailer is the contributor's own certification under DCO 1.1, so this
 // check only reads it. Nothing here, and nothing in the workflow that runs it,
-// adds a sign-off to a commit.
+// adds a sign-off to a commit. The trailer is text whoever made the commit
+// wrote, so a pass says the right name is there, not that the person it names
+// was authenticated.
 //
 // What counts as signed off:
 //   - git's own trailer parser finds a `Signed-off-by` trailer in the commit
@@ -63,7 +65,7 @@ export const AI_AUTHOR_EMAILS = [
   "198982749+copilot@users.noreply.github.com",
 ];
 
-/** Maintainers whose sign-off certifies a commit an AI tool authored. */
+/** Maintainers whose sign-off trailer a commit an AI tool authored must carry. */
 export const MAINTAINER_SIGN_OFFS = [
   { name: "Anthony Smith", email: "olympusledgerorg@gmail.com" },
 ];
@@ -116,7 +118,7 @@ export function evaluateCommit(commit, { prAuthor = "" } = {}) {
       return {
         ok: true,
         checked: true,
-        reason: `AI-authored, signed off by maintainer ${maintainer.name}`,
+        reason: `AI-authored, has a Signed-off-by trailer naming maintainer ${maintainer.name}`,
       };
     }
     return {
@@ -223,8 +225,8 @@ function main() {
     "## DCO sign-off",
     "",
     failures.length === 0
-      ? `All ${results.filter((r) => r.checked).length} checked commit(s) are signed off by their author.`
-      : `${failures.length} of ${commits.length} commit(s) lack a sign-off by their author.`,
+      ? `All ${results.filter((r) => r.checked).length} checked commit(s) carry the required Signed-off-by trailer.`
+      : `${failures.length} of ${commits.length} commit(s) lack the required Signed-off-by trailer.`,
   ];
   if (failures.length > 0) {
     summary.push(

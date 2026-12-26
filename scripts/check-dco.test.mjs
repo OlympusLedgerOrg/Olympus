@@ -79,11 +79,19 @@ test("exempts Dependabot's own commits only inside a Dependabot pull request", (
     const bot = commit({ authorName: "dependabot[bot]", authorEmail, signOffs: [] });
     assert.equal(evaluateCommit(bot, { prAuthor: "dependabot[bot]" }).ok, true);
     // A human PR cannot claim the exemption by spoofing a bot author.
-    assert.equal(evaluateCommit(bot, { prAuthor: "someone" }).ok, false);
-    assert.equal(evaluateCommit(bot).ok, false);
+    for (const context of [{ prAuthor: "someone" }, undefined]) {
+      const result = evaluateCommit(bot, context);
+      assert.equal(result.ok, false);
+      assert.equal(
+        result.reason,
+        `no Signed-off-by trailer (author dependabot[bot] <${authorEmail}>)`,
+      );
+    }
   }
   // A human commit pushed to a Dependabot branch is still checked.
-  assert.equal(evaluateCommit(commit({ signOffs: [] }), { prAuthor: "dependabot[bot]" }).ok, false);
+  const human = evaluateCommit(commit({ signOffs: [] }), { prAuthor: "dependabot[bot]" });
+  assert.equal(human.ok, false);
+  assert.match(human.reason, /no Signed-off-by trailer \(author Jane Doe <jane@example\.com>\)/);
 });
 
 test("escapes annotation text so it cannot end the workflow command", () => {
@@ -138,7 +146,9 @@ test("reads commits, parents and trailers from git", (t) => {
   assert.equal(commits[0].subject, "signed");
   assert.equal(evaluateCommit(commits[0]).ok, true);
   assert.deepEqual(commits[1].signOffs, []);
-  assert.equal(evaluateCommit(commits[1]).ok, false);
+  const rejected = evaluateCommit(commits[1]);
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.reason, /no Signed-off-by trailer \(author Jane Doe <jane@example\.com>\)/);
 });
 
 test("accepts a maintainer's sign-off on a commit an AI tool authored", () => {
@@ -148,7 +158,7 @@ test("accepts a maintainer's sign-off on a commit an AI tool authored", () => {
     const ai = commit({ authorName: "AI tool", authorEmail, signOffs: [maintainerSignOff] });
     const result = evaluateCommit(ai);
     assert.equal(result.ok, true, authorEmail);
-    assert.match(result.reason, /AI-authored, signed off by maintainer/);
+    assert.match(result.reason, /AI-authored, has a Signed-off-by trailer naming maintainer/);
     // Email case in the author does not matter.
     assert.equal(evaluateCommit({ ...ai, authorEmail: authorEmail.toUpperCase() }).ok, true);
   }
@@ -156,23 +166,20 @@ test("accepts a maintainer's sign-off on a commit an AI tool authored", () => {
 
 test("rejects an AI-authored commit signed off by anyone but a maintainer", () => {
   const authorEmail = AI_AUTHOR_EMAILS[0];
-  for (const signOffs of [
-    [],
-    ["Claude <noreply@anthropic.com>"],
-    ["Someone Else <else@example.com>"],
-    [`Someone Else <${MAINTAINER_SIGN_OFFS[0].email}>`],
+  const noMaintainer =
+    /AI-authored commit \(author Claude <.*>\) has no Signed-off-by trailer naming a maintainer/;
+  for (const [signOffs, reason] of [
+    [[], /no Signed-off-by trailer \(author Claude </],
+    // An AI tool signing off its own commit certifies nothing, so even an
+    // exact author match fails.
+    [["Claude <noreply@anthropic.com>"], noMaintainer],
+    [["Someone Else <else@example.com>"], noMaintainer],
+    [[`Someone Else <${MAINTAINER_SIGN_OFFS[0].email}>`], noMaintainer],
   ]) {
     const result = evaluateCommit(commit({ authorName: "Claude", authorEmail, signOffs }));
     assert.equal(result.ok, false, JSON.stringify(signOffs));
+    assert.match(result.reason, reason);
   }
-  // An AI tool signing off its own commit certifies nothing, so even an exact
-  // author match fails, and the reason names the missing maintainer.
-  assert.match(
-    evaluateCommit(
-      commit({ authorName: "Claude", authorEmail, signOffs: ["Claude <noreply@anthropic.com>"] }),
-    ).reason,
-    /AI-authored commit .* has no Signed-off-by trailer naming a maintainer/,
-  );
 });
 
 test("a maintainer's sign-off does not cover a human author's commit", () => {

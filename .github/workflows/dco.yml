@@ -7,7 +7,18 @@
 # commits in a Dependabot PR), live in `scripts/check-dco.mjs`.
 #
 # The sign-off is the contributor's own certification, so this workflow only
-# reads it. Nothing here adds one.
+# reads it. Nothing here adds one. A pass means the right trailer text is there,
+# not that the person it names was authenticated: commit messages are written by
+# whoever makes the commit. The code-owner review is the authenticated step.
+#
+# `workflow_dispatch` is how `dependabot-pnpm-lockfile.yml` gets a result for
+# the lockfile commit it pushes with GITHUB_TOKEN, which starts no
+# `pull_request` run. The dispatched run refuses to report unless the pull
+# request's head is the exact commit it runs on.
+#
+# There is no `merge_group` trigger, because `main` has no merge queue. A queue
+# that requires this check would first need one, checking each queued PR's own
+# commits rather than the commits GitHub generates for the group.
 #
 # Trigger safety: plain `pull_request`, so the job runs the PR's own copy of
 # this file and of the checker, with a read-only token and no secrets. A PR
@@ -24,12 +35,19 @@ on:
   pull_request:
     branches: [main]
     types: [opened, reopened, synchronize]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Pull request whose current head is this branch's tip
+        required: true
+        type: number
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
-  group: dco-${{ github.event.pull_request.number }}
+  group: dco-${{ github.event.pull_request.number || inputs.pr_number }}
   cancel-in-progress: true
 
 jobs:
@@ -49,11 +67,30 @@ jobs:
         with:
           node-version: "22.19.0"
 
-      # The checker imports only `node:` builtins, so there is no install step.
-      - name: Check each commit for its author's Signed-off-by trailer
+      # A dispatched run has no pull_request payload, so read the same four
+      # values from the API.
+      - name: Resolve the dispatched pull request
+        id: dispatched
+        if: github.event_name == 'workflow_dispatch'
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          case "$PR_NUMBER" in (*[!0-9]*|'') echo "::error::pr_number is not a number"; exit 1;; esac
+          pull="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" \
+            --jq '"head_sha=\(.head.sha)", "base_sha=\(.base.sha)", "base_ref=\(.base.ref)", "pr_author=\(.user.login)"')"
+          if ! grep -qxF "head_sha=$GITHUB_SHA" <<<"$pull"; then
+            echo "::error::PR #$PR_NUMBER's head is not $GITHUB_SHA, the commit this run reports on"
+            exit 1
+          fi
+          printf '%s\n' "$pull" >> "$GITHUB_OUTPUT"
+
+      # The checker imports only `node:` builtins, so there is no install step.
+      - name: Check each commit for the required Signed-off-by trailer
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || steps.dispatched.outputs.head_sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || steps.dispatched.outputs.base_sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref || steps.dispatched.outputs.base_ref }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login || steps.dispatched.outputs.pr_author }}
         run: node scripts/check-dco.mjs

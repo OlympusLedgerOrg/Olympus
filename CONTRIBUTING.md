@@ -147,7 +147,10 @@ A commit authored by an AI tool (listed in `AI_AUTHOR_EMAILS` in
 tool cannot make the certification: the maintainer who submits the tool's work
 makes it, and only a maintainer in `MAINTAINER_SIGN_OFFS` counts. The tool's own
 sign-off does not. For such a commit, `git commit --amend --no-edit --signoff`
-by the maintainer is enough; the author stays as it is.
+by the maintainer is enough; the author stays as it is. The check matches the
+trailer's text and does not authenticate who wrote it, so a pass is not proof
+that the maintainer signed off: before approving, the maintainer confirms that
+any sign-off in their name is one they made.
 
 Only you can add your sign-off. Neither the check nor any project tooling adds
 one for you, and an AI assistant's name is not a sign-off.
