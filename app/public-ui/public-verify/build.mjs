@@ -86,7 +86,13 @@ if (process.argv.includes("--check")) {
     while (at < html.length && committed[at] === html[at]) at++;
     const hint = /\r/.test(committed) ? " (committed copy has CR line endings)" : "";
     // A different CSP hash means the bundled script itself differs; show where.
-    const scriptOf = (page) => /<script>([\s\S]*)<\/script>/.exec(page)?.[1] ?? "";
+    // The page has exactly one inline script, written by this builder as
+    // "<script>" + script + "</script>"; slice it out by those exact markers.
+    const scriptOf = (page) => {
+      const start = page.indexOf("<script>") + "<script>".length;
+      const end = page.lastIndexOf("</script>");
+      return start >= "<script>".length && end >= start ? page.slice(start, end) : "";
+    };
     const old = scriptOf(committed);
     let s = 0;
     while (s < script.length && old[s] === script[s]) s++;
