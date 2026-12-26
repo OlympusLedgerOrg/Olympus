@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { build } from "vite";
+import { build, normalizePath } from "vite";
 
 const here = new URL(".", import.meta.url);
 const require = createRequire(new URL("../package.json", here));
@@ -29,7 +29,11 @@ const output = await build({
           importer?.replaceAll("\\", "/").startsWith(verifierRoot) &&
           source.startsWith("@noble/")
         ) {
-          return require.resolve(source);
+          // require.resolve gives backslash paths on Windows, while Vite's own
+          // resolver (used for main.mjs's imports) gives forward slashes. Two
+          // ids for one file bundle it twice and change the script bytes, so
+          // return the id in Vite's normalised form.
+          return normalizePath(require.resolve(source));
         }
       },
     },
