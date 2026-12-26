@@ -51,14 +51,20 @@ if (files.length !== 1 || files[0].type !== "chunk")
 const script = files[0].code;
 if (/<\/script/i.test(script)) throw new Error("Unexpected script terminator");
 const hash = createHash("sha256").update(script).digest("base64");
-const template = await readFile(new URL("page.html", here), "utf8");
+// Git may check text out with CRLF (core.autocrlf on Windows). .gitattributes
+// pins these inputs and the generated page to LF; also normalise here so the
+// bytes, and the CSP hash of the emitted script, never depend on the checkout.
+const lf = (text) => text.replace(/\r\n?/g, "\n");
+const template = lf(await readFile(new URL("page.html", here), "utf8"));
 const licensePaths = [
   "../../../LICENSE",
   "../../../NOTICE",
   "../node_modules/@noble/hashes/LICENSE",
   "../node_modules/@noble/post-quantum/LICENSE",
 ];
-const notices = (await Promise.all(licensePaths.map((p) => readFile(new URL(p, here), "utf8"))))
+const notices = (
+  await Promise.all(licensePaths.map(async (p) => lf(await readFile(new URL(p, here), "utf8"))))
+)
   .join("\n\n")
   .replaceAll("&", "&amp;")
   .replaceAll("<", "&lt;")
@@ -68,8 +74,14 @@ const html = template
   .replace("__NOTICES__", () => notices)
   .replace(/<script>\s*__SCRIPT__;?\s*<\/script>/, () => "<script>" + script + "</script>");
 const dest = new URL("../../../docs/verify/index.html", here);
+if (/\r/.test(html)) throw new Error("Generated public verify page contains CR");
 if (process.argv.includes("--check")) {
-  if ((await readFile(dest, "utf8")) !== html)
-    throw new Error("Generated public verify page differs");
+  const committed = await readFile(dest, "utf8");
+  if (committed !== html) {
+    let at = 0;
+    while (at < html.length && committed[at] === html[at]) at++;
+    const hint = /\r/.test(committed) ? " (committed copy has CR line endings)" : "";
+    throw new Error("Generated public verify page differs at character " + at + hint);
+  }
 } else await writeFile(dest, html);
 console.log("Static verifier:", Buffer.byteLength(html), "bytes; CSP script hash:", hash);

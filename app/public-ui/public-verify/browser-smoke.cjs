@@ -20,6 +20,9 @@ const chrome = process.env.CHROME_PATH;
 if (!chrome || !fs.existsSync(chrome))
   throw new Error("Set CHROME_PATH to your installed Chromium executable");
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+// Upper bound for one DevTools request, so a browser that stops answering
+// fails the run (and reaches the cleanup below) instead of hanging it.
+const CDP_TIMEOUT_MS = 15_000;
 const proc = spawn(
   chrome,
   [
@@ -49,10 +52,22 @@ const server = http.createServer((req, res) => {
 (async () => {
   for (let i = 0; i < 100 && !fs.existsSync(path.join(profile, "DevToolsActivePort")); i++)
     await delay(100);
-  const [port] = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split(/\r?\n/);
-  const tab = (await (await fetch("http://127.0.0.1:" + port + "/json/list")).json()).find(
-    (x) => x.type === "page",
-  );
+  // DevToolsActivePort is written by the Chromium this script just started in
+  // its own temporary profile. Accept only a TCP port number from it, and only
+  // a debugger socket on that loopback port, so nothing else read from disk can
+  // choose where the requests below go.
+  const [portLine] = fs
+    .readFileSync(path.join(profile, "DevToolsActivePort"), "utf8")
+    .split(/\r?\n/);
+  if (!/^\d{1,5}$/.test(portLine) || Number(portLine) < 1 || Number(portLine) > 65535)
+    throw new Error("Chromium did not report a DevTools port");
+  const devtools = "127.0.0.1:" + Number(portLine);
+  const list = await fetch("http://" + devtools + "/json/list", {
+    signal: AbortSignal.timeout(CDP_TIMEOUT_MS),
+  });
+  const tab = (await list.json()).find((x) => x.type === "page");
+  if (!tab || !String(tab.webSocketDebuggerUrl).startsWith("ws://" + devtools + "/"))
+    throw new Error("Chromium did not report a loopback page debugger");
   const ws = new WebSocket(tab.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
     ws.addEventListener("open", resolve, { once: true });
@@ -71,11 +86,32 @@ const server = http.createServer((req, res) => {
       }
     } else events.push(m);
   });
+  const failPending = (error) => {
+    for (const [n, f] of pending) {
+      pending.delete(n);
+      f.reject(error);
+    }
+  };
+  ws.addEventListener("close", () => failPending(new Error("DevTools connection closed")));
+  ws.addEventListener("error", () => failPending(new Error("DevTools connection failed")));
   const call = (method, params = {}) =>
     new Promise((resolve, reject) => {
       const n = ++id;
-      pending.set(n, { resolve, reject });
-      ws.send(JSON.stringify({ id: n, method, params }));
+      const timer = setTimeout(() => {
+        pending.delete(n);
+        reject(new Error("DevTools " + method + " timed out"));
+      }, CDP_TIMEOUT_MS);
+      const settle = (fn) => (value) => {
+        clearTimeout(timer);
+        fn(value);
+      };
+      pending.set(n, { resolve: settle(resolve), reject: settle(reject) });
+      try {
+        ws.send(JSON.stringify({ id: n, method, params }));
+      } catch (e) {
+        pending.delete(n);
+        settle(reject)(e);
+      }
     });
   const evaluate = async (expression) => {
     const r = await call("Runtime.evaluate", {

@@ -115,33 +115,86 @@ test("strict wire encoding, key binding, statement context, and history presenta
     };
     const wrongHex = (hex) => (hex[0] === "0" ? "1" : "0") + hex.slice(1);
     const cases = [
-      ["empty", "", "MALFORMED"],
-      ["not JSON", "<pdf>", "MALFORMED"],
+      ["empty", "", "MALFORMED", /unexpected token undefined at position 0/],
+      ["not JSON", "<pdf>", "MALFORMED", /unexpected token "<" at position 0/],
       [
         "duplicate",
         valid.replace('"recordIndex":"0"', '"recordIndex":"0","recordIndex":"0"'),
         "MALFORMED",
+        /duplicate JSON object key "recordIndex"/,
       ],
-      ["leading zero", valid.replace('"recordIndex":"0"', '"recordIndex":"00"'), "MALFORMED"],
-      ["signed number", valid.replace('"size":"1"', '"size":"+1"'), "MALFORMED"],
-      ["non-ASCII digits", valid.replace('"size":"1"', '"size":"١"'), "MALFORMED"],
+      [
+        "leading zero",
+        valid.replace('"recordIndex":"0"', '"recordIndex":"00"'),
+        "MALFORMED",
+        /^recordIndex must be a canonical decimal string/,
+      ],
+      [
+        "signed number",
+        valid.replace('"size":"1"', '"size":"+1"'),
+        "MALFORMED",
+        /^checkpoint\.size must be a canonical decimal string/,
+      ],
+      [
+        "non-ASCII digits",
+        valid.replace('"size":"1"', '"size":"١"'),
+        "MALFORMED",
+        /^checkpoint\.size must be a canonical decimal string/,
+      ],
       [
         "time leading zero",
         copy((p) => (p.checkpoint.signedAtUnix = "0" + p.checkpoint.signedAtUnix)),
         "MALFORMED",
+        /^checkpoint\.signedAtUnix must be a canonical decimal string/,
       ],
-      ["hex casing", copy((p) => (p.contentHash = p.contentHash.toUpperCase())), "MALFORMED"],
-      ["lone surrogate", valid.replace('"shardId":"files"', '"shardId":"\\ud800"'), "MALFORMED"],
-      ["invalid escape", valid.replace('"shardId":"files"', '"shardId":"\\q"'), "MALFORMED"],
-      ["raw control", valid.replace('"shardId":"files"', '"shardId":"fi\nles"'), "MALFORMED"],
+      [
+        "hex casing",
+        copy((p) => (p.contentHash = p.contentHash.toUpperCase())),
+        "MALFORMED",
+        /^contentHash must be 64 lowercase hexadecimal characters/,
+      ],
+      [
+        "lone surrogate",
+        valid.replace('"shardId":"files"', '"shardId":"\\ud800"'),
+        "MALFORMED",
+        /lone-surrogate string escape/,
+      ],
+      [
+        "invalid escape",
+        valid.replace('"shardId":"files"', '"shardId":"\\q"'),
+        "MALFORMED",
+        /invalid escape \\q in string/,
+      ],
+      [
+        "raw control",
+        valid.replace('"shardId":"files"', '"shardId":"fi\nles"'),
+        "MALFORMED",
+        /unescaped control character in string/,
+      ],
       [
         "suite case",
         copy((p) => (p.checkpoint.pqSuite = p.checkpoint.pqSuite.toUpperCase())),
         "MALFORMED",
+        /^checkpoint\.pqSuite must be "slh-dsa-sha2-256s"/,
       ],
-      ["version", copy((p) => (p.checkpoint.formatVersion = "2")), "MALFORMED"],
-      ["shard mismatch", copy((p) => (p.shardId = "other")), "MALFORMED"],
-      ["shard casing", copy((p) => (p.shardId = p.shardId.toUpperCase())), "MALFORMED"],
+      [
+        "version",
+        copy((p) => (p.checkpoint.formatVersion = "2")),
+        "MALFORMED",
+        /^checkpoint\.formatVersion must be "3"/,
+      ],
+      [
+        "shard mismatch",
+        copy((p) => (p.shardId = "other")),
+        "MALFORMED",
+        /^checkpoint\.shardId must equal shardId/,
+      ],
+      [
+        "shard casing",
+        copy((p) => (p.shardId = p.shardId.toUpperCase())),
+        "MALFORMED",
+        /^checkpoint\.shardId must equal shardId/,
+      ],
       [
         "non-ASCII shard",
         copy((p) => {
@@ -149,6 +202,7 @@ test("strict wire encoding, key binding, statement context, and history presenta
           p.checkpoint.shardId = "fıles";
         }),
         "MALFORMED",
+        /^shardId must be 1-128 characters/,
       ],
 
       [
@@ -158,6 +212,7 @@ test("strict wire encoding, key binding, statement context, and history presenta
           p.checkpoint.shardId = "other";
         }),
         "INVALID",
+        /\[4\/5 signature\] signature:invalid_signature/,
       ],
       [
         "root type mismatch",
@@ -167,44 +222,68 @@ test("strict wire encoding, key binding, statement context, and history presenta
           p.checkpoint.snapshotRoot = r;
         }),
         "INVALID",
+        /^record_leaf_mismatch: \[2\/5 leaf\]/,
       ],
       [
         "key ID mismatch",
         copy((p) => (p.checkpoint.keyIdHex = wrongHex(p.checkpoint.keyIdHex))),
         "INVALID",
+        /\[4\/5 signature\] signature:key_id_mismatch/,
       ],
       [
         "prior root",
         copy((p) => (p.checkpoint.priorRoot = wrongHex(p.checkpoint.priorRoot))),
         "INVALID",
+        /\[4\/5 signature\] signature:invalid_signature/,
       ],
       [
         "SMT root",
         copy((p) => (p.checkpoint.blake3SmtRoot = wrongHex(p.checkpoint.blake3SmtRoot))),
         "INVALID",
+        /\[4\/5 signature\] signature:invalid_signature/,
       ],
-      ["pending timestamp extra field", copy((p) => (p.timestamp = "pending")), "MALFORMED"],
-      ["bundle context", bundle((b) => (b.checkpoint.shard_id = "other")), "INVALID"],
-      ["bundle version", bundle((b) => (b.checkpoint.format_version = "2")), "MALFORMED"],
+      [
+        "pending timestamp extra field",
+        copy((p) => (p.timestamp = "pending")),
+        "MALFORMED",
+        /^evidence must have exactly the keys /,
+      ],
+      [
+        "bundle context",
+        bundle((b) => (b.checkpoint.shard_id = "other")),
+        "INVALID",
+        /\[1\/5 digests\] digests\.statement is not the digest/,
+      ],
+      [
+        "bundle version",
+        bundle((b) => (b.checkpoint.format_version = "2")),
+        "MALFORMED",
+        /^checkpoint\.format_version must be "3"/,
+      ],
       [
         "bundle signer ID (no history pin)",
         bundle((b) => (b.pq_signature.key_id_hex = wrongHex(b.pq_signature.key_id_hex))),
         "INVALID",
+        /\[2\/5 checkpoint\] signature:key_id_mismatch/,
       ],
       [
         "bundle signature (no history pin)",
         bundle((b) => (b.pq_signature.signature_hex = wrongHex(b.pq_signature.signature_hex))),
         "INVALID",
+        /\[2\/5 checkpoint\] signature:invalid_signature/,
       ],
     ];
-    for (const [name, raw, want] of cases) {
+    for (const [name, raw, want, reason] of cases) {
       await load(raw);
       assert.equal(text("verdict"), want, name + ": " + text("details"));
+      // The verdict alone does not show which check refused the evidence.
+      assert.match(text("details"), reason, name);
       assert.doesNotMatch(text("timestamp"), /confirmed/i, name);
       assert.doesNotMatch(text("history"), /and verified/, name);
     }
     await load(valid, wrongHex(demo.publicKeyHex));
     assert.equal(text("verdict"), "INVALID");
+    assert.match(text("details"), /\[4\/5 signature\] signature:key_id_mismatch/);
     await load(JSON.stringify(Object.fromEntries(Object.entries(demo.path).reverse())));
     assert.equal(text("verdict"), "INCLUDED_AS_OF");
     await load(valid, "");
@@ -246,6 +325,7 @@ test("strict wire encoding, key binding, statement context, and history presenta
       genesisPin,
     );
     assert.equal(text("verdict"), "MALFORMED");
+    assert.match(text("details"), /anchoring label disagrees with the consistency block/);
     await load(
       copy((p) => {
         p.anchoring = "anchored";
@@ -276,6 +356,7 @@ test("embedded redaction PDF is not a completeness or record-inclusion verdict",
       "redacted.pdf",
     );
     assert.equal(text("verdict"), "MALFORMED");
+    assert.match(text("details"), /unexpected token "%" at position 0/);
     assert.equal(text("inclusion"), "Not established");
     assert.doesNotMatch(text("details"), /INCLUDED_AS_OF|VALID/);
   } finally {
