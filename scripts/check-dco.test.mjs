@@ -7,7 +7,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  AI_AUTHOR_EMAILS,
   DEPENDABOT_AUTHOR_EMAILS,
+  MAINTAINER_SIGN_OFFS,
   collectCommits,
   escapeAnnotation,
   evaluateCommit,
@@ -137,4 +139,45 @@ test("reads commits, parents and trailers from git", (t) => {
   assert.equal(evaluateCommit(commits[0]).ok, true);
   assert.deepEqual(commits[1].signOffs, []);
   assert.equal(evaluateCommit(commits[1]).ok, false);
+});
+
+test("accepts a maintainer's sign-off on a commit an AI tool authored", () => {
+  const [maintainer] = MAINTAINER_SIGN_OFFS;
+  const maintainerSignOff = `${maintainer.name} <${maintainer.email}>`;
+  for (const authorEmail of AI_AUTHOR_EMAILS) {
+    const ai = commit({ authorName: "AI tool", authorEmail, signOffs: [maintainerSignOff] });
+    const result = evaluateCommit(ai);
+    assert.equal(result.ok, true, authorEmail);
+    assert.match(result.reason, /AI-authored, signed off by maintainer/);
+    // Email case in the author does not matter.
+    assert.equal(evaluateCommit({ ...ai, authorEmail: authorEmail.toUpperCase() }).ok, true);
+  }
+});
+
+test("rejects an AI-authored commit signed off by anyone but a maintainer", () => {
+  const authorEmail = AI_AUTHOR_EMAILS[0];
+  for (const signOffs of [
+    [],
+    ["Claude <noreply@anthropic.com>"],
+    ["Someone Else <else@example.com>"],
+    [`Someone Else <${MAINTAINER_SIGN_OFFS[0].email}>`],
+  ]) {
+    const result = evaluateCommit(commit({ authorName: "Claude", authorEmail, signOffs }));
+    assert.equal(result.ok, false, JSON.stringify(signOffs));
+  }
+  // An AI tool signing off its own commit certifies nothing, so even an exact
+  // author match fails, and the reason names the missing maintainer.
+  assert.match(
+    evaluateCommit(
+      commit({ authorName: "Claude", authorEmail, signOffs: ["Claude <noreply@anthropic.com>"] }),
+    ).reason,
+    /AI-authored commit .* has no Signed-off-by trailer naming a maintainer/,
+  );
+});
+
+test("a maintainer's sign-off does not cover a human author's commit", () => {
+  const [maintainer] = MAINTAINER_SIGN_OFFS;
+  const result = evaluateCommit(commit({ signOffs: [`${maintainer.name} <${maintainer.email}>`] }));
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /no Signed-off-by trailer names the author Jane Doe/);
 });

@@ -142,6 +142,13 @@ request opened by Dependabot, the bot's own commits and the lockfile refresh
 from `dependabot-pnpm-lockfile.yml` are not checked either, because a bot
 cannot make the certification; anything else pushed to that branch is.
 
+A commit authored by an AI tool (listed in `AI_AUTHOR_EMAILS` in
+`scripts/check-dco.mjs`) needs a maintainer's sign-off instead, because the
+tool cannot make the certification: the maintainer who submits the tool's work
+makes it, and only a maintainer in `MAINTAINER_SIGN_OFFS` counts. The tool's own
+sign-off does not. For such a commit, `git commit --amend --no-edit --signoff`
+by the maintainer is enough; the author stays as it is.
+
 Only you can add your sign-off. Neither the check nor any project tooling adds
 one for you, and an AI assistant's name is not a sign-off.
 

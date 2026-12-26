@@ -15,7 +15,12 @@
 //     message (the block `git commit -s` writes), and
 //   - one of those trailers names the commit's author: the email matches
 //     case-insensitively and the name matches ignoring case and runs of
-//     whitespace.
+//     whitespace, or
+//   - the commit's author is an AI tool (AI_AUTHOR_EMAILS) and one of those
+//     trailers names a maintainer in MAINTAINER_SIGN_OFFS. An AI tool cannot
+//     make the DCO certification, so the maintainer who submits its work makes
+//     it instead (DCO 1.1 clause (b) or (c)). The owner chose this on
+//     2026-12-26 over re-authoring every agent commit or exempting them.
 //
 // Not checked:
 //   - merge commits (two or more parents), such as the ones GitHub's
@@ -44,6 +49,23 @@ export const DEPENDABOT_AUTHOR_EMAILS = [
   "49699333+dependabot[bot]@users.noreply.github.com",
   // `.github/workflows/dependabot-pnpm-lockfile.yml` commits as this identity.
   "41898282+github-actions[bot]@users.noreply.github.com",
+];
+
+/**
+ * Author emails of AI tools that commit here, lower-cased. A commit authored
+ * by one of these passes with a maintainer's sign-off. Add a tool only from a
+ * commit it actually authored, never from its display name.
+ */
+export const AI_AUTHOR_EMAILS = [
+  // Claude Code.
+  "noreply@anthropic.com",
+  // GitHub Copilot coding agent, as recorded in this repository's history.
+  "198982749+copilot@users.noreply.github.com",
+];
+
+/** Maintainers whose sign-off certifies a commit an AI tool authored. */
+export const MAINTAINER_SIGN_OFFS = [
+  { name: "Anthony Smith", email: "olympusledgerorg@gmail.com" },
 ];
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -81,19 +103,38 @@ export function evaluateCommit(commit, { prAuthor = "" } = {}) {
   if (commit.signOffs.length === 0) {
     return { ok: false, checked: true, reason: `no Signed-off-by trailer (author ${author})` };
   }
-  const matches = parsed.some(
-    (signOff) =>
-      normalizeEmail(signOff.email) === normalizeEmail(commit.authorEmail) &&
-      normalizeName(signOff.name) === normalizeName(commit.authorName),
-  );
-  if (!matches) {
+  const names = (signOff, person) =>
+    normalizeEmail(signOff.email) === normalizeEmail(person.email) &&
+    normalizeName(signOff.name) === normalizeName(person.name);
+  // Checked before the author match: an AI tool signing off its own commit
+  // (`git commit -s` run by an agent) certifies nothing.
+  if (AI_AUTHOR_EMAILS.includes(normalizeEmail(commit.authorEmail))) {
+    const maintainer = MAINTAINER_SIGN_OFFS.find((person) =>
+      parsed.some((signOff) => names(signOff, person)),
+    );
+    if (maintainer) {
+      return {
+        ok: true,
+        checked: true,
+        reason: `AI-authored, signed off by maintainer ${maintainer.name}`,
+      };
+    }
     return {
       ok: false,
       checked: true,
-      reason: `no Signed-off-by trailer names the author ${author}`,
+      reason: `AI-authored commit (author ${author}) has no Signed-off-by trailer naming a maintainer`,
     };
   }
-  return { ok: true, checked: true, reason: "signed off by the author" };
+  if (
+    parsed.some((signOff) => names(signOff, { name: commit.authorName, email: commit.authorEmail }))
+  ) {
+    return { ok: true, checked: true, reason: "signed off by the author" };
+  }
+  return {
+    ok: false,
+    checked: true,
+    reason: `no Signed-off-by trailer names the author ${author}`,
+  };
 }
 
 const git = (cwd, args) => execFileSync("git", args, { cwd, encoding: "utf8" });
@@ -192,9 +233,10 @@ function main() {
         ({ commit, reason }) => `- \`${commit.sha.slice(0, 12)}\`: ${markdown(reason)}`,
       ),
       "",
-      "Only the commit's author can add the sign-off: it certifies the Developer",
-      "Certificate of Origin (see CONTRIBUTING.md). To sign off every commit on the",
-      "branch, run `git rebase --signoff origin/main` and force-push.",
+      "Only the commit's author, or a maintainer for a commit an AI tool authored,",
+      "can add the sign-off: it certifies the Developer Certificate of Origin (see",
+      "CONTRIBUTING.md). To sign off every commit on the branch with your own",
+      "identity, run `git rebase --signoff origin/main` and force-push.",
     );
   }
   if (process.env.GITHUB_STEP_SUMMARY) {
