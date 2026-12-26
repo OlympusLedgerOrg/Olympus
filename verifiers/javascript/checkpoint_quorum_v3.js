@@ -34,6 +34,7 @@
 "use strict";
 
 const { blake3 } = require("@noble/hashes/blake3.js");
+const { bytesToHex } = require("@noble/hashes/utils.js");
 const { slh_dsa_sha2_256s } = require("@noble/post-quantum/slh-dsa.js");
 const v6 = require("./checkpoint_v6.js");
 
@@ -73,7 +74,7 @@ function equal(a, b) {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
-const toHex = (bytes) => Buffer.from(bytes).toString("hex");
+const toHex = (bytes) => bytesToHex(bytes);
 
 /** Sorted (bytewise), deduplicated roster; every key must be 64 bytes. */
 function canonicalRoster(roster) {

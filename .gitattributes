@@ -37,3 +37,11 @@ proofs/zkvm/canonicalization/*.id text eol=lf
 # result depends on the platform rather than on the file.
 *.toml text eol=lf
 .gitattributes text eol=lf
+# The static public verifier (docs/verify/index.html) is generated from
+# app/public-ui/public-verify/page.html plus the repository LICENSE and NOTICE,
+# and its CSP pins the SHA-256 of the embedded script. CRLF in any of these
+# makes `build.mjs --check` fail on Windows and changes the script bytes the
+# CSP hash covers, so keep them LF on every platform.
+*.html text eol=lf
+/LICENSE text eol=lf
+/NOTICE text eol=lf

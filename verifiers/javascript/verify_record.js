@@ -33,6 +33,7 @@
 "use strict";
 
 const { blake3 } = require("@noble/hashes/blake3.js");
+const { bytesToHex, hexToBytes } = require("@noble/hashes/utils.js");
 const v6 = require("./checkpoint_v6.js");
 const tree = require("./snapshot_tree.js");
 
@@ -101,7 +102,7 @@ function lowerHex(value, name, chars) {
   if (typeof value !== "string" || value.length !== chars || !/^[0-9a-f]+$/.test(value)) {
     malformed(`${name} must be ${chars} lowercase hexadecimal characters`);
   }
-  return Uint8Array.from(Buffer.from(value, "hex"));
+  return hexToBytes(value);
 }
 
 const hex32 = (value, name) => lowerHex(value, name, 64);
@@ -170,7 +171,7 @@ function parseEvidence(ev) {
   };
 }
 
-const hx = (b) => Buffer.from(b).toString("hex");
+const hx = (b) => bytesToHex(b);
 const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 /**
@@ -255,7 +256,7 @@ function verifyRecordEvidence(evidence, pinnedPublicKey, options = {}) {
 function parseCheckpointPin(text) {
   const m = /^(0|[1-9][0-9]*):([0-9a-f]{64})$/.exec(text ?? "");
   if (!m || BigInt(m[1]) > U64_MAX) return null;
-  return { size: BigInt(m[1]), root: Uint8Array.from(Buffer.from(m[2], "hex")) };
+  return { size: BigInt(m[1]), root: hexToBytes(m[2]) };
 }
 
 module.exports = {

@@ -58,6 +58,7 @@
 
 const fs = require("fs");
 const { blake3 } = require("@noble/hashes/blake3.js");
+const { bytesToHex, hexToBytes } = require("@noble/hashes/utils.js");
 const v6 = require("./checkpoint_v6.js");
 const {
   MAX_ROSTER,
@@ -101,7 +102,7 @@ function parseBundleJson(text) {
     throw new SyntaxError(`${msg} at position ${pos}`);
   };
   const skipWhitespace = () => {
-    while (pos < text.length && " \t\n\r".includes(text[pos])) pos++;
+    while (pos < text.length && /[ \t\n\r]/.test(text[pos])) pos++;
   };
   function parseString() {
     // text[pos] is the opening quote.
@@ -263,7 +264,7 @@ function requireLowerHex(value, name, chars) {
   if (typeof value !== "string" || value.length !== chars || !/^[0-9a-f]*$/.test(value)) {
     malformed(`${name} must be ${chars} lowercase hexadecimal characters`);
   }
-  return Uint8Array.from(Buffer.from(value, "hex"));
+  return hexToBytes(value);
 }
 
 function requireU64String(value, name) {
@@ -501,7 +502,7 @@ function parseWitness(w) {
       malformed("witness.roster must be sorted and deduplicated (canonical order)");
     }
   }
-  const roster = rosterHex.map((k) => Uint8Array.from(Buffer.from(k, "hex")));
+  const roster = rosterHex.map((k) => hexToBytes(k));
   if (!Array.isArray(w.approvals)) malformed("witness.approvals must be an array");
   const approvals = w.approvals.map((a, i) => {
     requireObject(a, `witness.approvals[${i}]`, ["key_id_hex", "signature_hex"]);
@@ -581,7 +582,7 @@ function rosterPinId(threshold, roster) {
   };
   parts.push(u32be(threshold));
   for (const hex of unique) {
-    const key = Uint8Array.from(Buffer.from(hex, "hex"));
+    const key = hexToBytes(hex);
     parts.push(u32be(key.length), key);
   }
   const preimage = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
@@ -593,7 +594,7 @@ function rosterPinId(threshold, roster) {
   return hx(blake3(preimage));
 }
 
-const hx = (u) => Buffer.from(u).toString("hex");
+const hx = (u) => bytesToHex(u);
 const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 /**
@@ -963,7 +964,7 @@ function mainVerifyRecord(argv) {
     }
   }
   try {
-    const result = record.verifyRecordEvidence(evidence, Uint8Array.from(Buffer.from(key, "hex")), {
+    const result = record.verifyRecordEvidence(evidence, hexToBytes(key), {
       document,
       checkpointPin,
     });
@@ -1005,7 +1006,7 @@ function readWitnessPin(path) {
       '--witness-pin must name a JSON file {"witnesses": ["<128 lowercase hex>", ...]} with at least one witness',
     );
   }
-  return parsed.witnesses.map((k) => Uint8Array.from(Buffer.from(k, "hex")));
+  return parsed.witnesses.map((k) => hexToBytes(k));
 }
 
 function main(argv) {
@@ -1030,7 +1031,7 @@ function main(argv) {
     if (!m || BigInt(m[1]) > U64_MAX) {
       usage("--anchor must be <size>:<64 lowercase hex>");
     }
-    anchorPin = { size: BigInt(m[1]), root: Uint8Array.from(Buffer.from(m[2], "hex")) };
+    anchorPin = { size: BigInt(m[1]), root: hexToBytes(m[2]) };
   }
   if (!bundlePath) usage("missing --bundle");
   if (typeof key !== "string" || !/^[0-9a-f]{128}$/.test(key)) {
@@ -1049,7 +1050,7 @@ function main(argv) {
   }
   const witnessPin = witnessPinPath === null ? null : readWitnessPin(witnessPinPath);
   try {
-    const result = verifyBundle(bundle, Uint8Array.from(Buffer.from(key, "hex")), anchorPin, {
+    const result = verifyBundle(bundle, hexToBytes(key), anchorPin, {
       pin: witnessPin,
       require: requireWitness,
     });
@@ -1070,7 +1071,7 @@ function main(argv) {
   }
 }
 
-if (require.main === module) {
+if (typeof require !== "undefined" && require.main === module) {
   try {
     main(process.argv.slice(2));
   } catch (e) {

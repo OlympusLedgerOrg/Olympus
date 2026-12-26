@@ -9,7 +9,7 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src/setupTests.ts"],
-    include: ["src/**/*.{test,spec}.{ts,tsx}"],
+    include: ["src/**/*.{test,spec}.{ts,tsx}", "public-verify/*.test.mjs"],
     // Vitest's 5s default is tuned for component tests, and this suite also
     // contains real cryptographic work: a V5 redaction-bundle verification
     // checks an SLH-DSA-SHA2-256s signature, which runs in seconds on a
