@@ -243,7 +243,10 @@ async fn strict_word_request_commits_textless_pdf_without_redaction_manifest() {
         .header("x-api-key", &h.api_key)
         .multipart(
             Form::new()
-                .part("file", Part::bytes(pdf).file_name("strict-word-textless.pdf"))
+                .part(
+                    "file",
+                    Part::bytes(pdf).file_name("strict-word-textless.pdf"),
+                )
                 .text("granularity", "word"),
         )
         .send()

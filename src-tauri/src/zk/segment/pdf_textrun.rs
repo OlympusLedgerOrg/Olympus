@@ -2195,7 +2195,9 @@ mod tests {
         // Still a valid object-format PDF. An explicit Word request must not
         // silently issue that coarser manifest.
         assert_eq!(
-            crate::zk::segment::segment_document(&pdf, SECRET).unwrap().format,
+            crate::zk::segment::segment_document(&pdf, SECRET)
+                .unwrap()
+                .format,
             SegmentFormat::PdfXrefStream
         );
         let strict =
