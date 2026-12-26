@@ -151,6 +151,35 @@ class PairTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 provider.chainstack(endpoint, lambda *_: raw)("getblockhash", HEIGHT)
 
+    def test_chainstack_explicit_v2_and_legacy_success_envelopes(self):
+        endpoint = "https://bitcoin-mainnet.core.chainstack.com/fake-token"
+        for raw in (
+            '{"id":1,"result":7,"error":null}',
+            '{"jsonrpc":"1.0","id":1,"result":7,"error":null}',
+            '{"jsonrpc":"2.0","id":1,"result":7}',
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(provider.chainstack(endpoint, lambda *_: raw)("getblockhash", HEIGHT), 7)
+
+    def test_chainstack_rejects_ambiguous_envelopes(self):
+        endpoint = "https://bitcoin-mainnet.core.chainstack.com/fake-token"
+        for raw in (
+            '{"id":1,"result":7}',
+            '{"jsonrpc":"1.0","id":1,"result":7}',
+            '{"jsonrpc":"2.0","id":1,"result":7,"error":null}',
+            '{"jsonrpc":"2.0","id":1,"result":7,"error":{"code":-1}}',
+            '{"jsonrpc":"2.0","id":1,"error":{"code":-1}}',
+            '{"jsonrpc":"2.0","id":true,"result":7}',
+            '{"jsonrpc":"2.0","id":"1","result":7}',
+            '{"jsonrpc":"2.0","id":2,"result":7}',
+            '{"jsonrpc":"2.0","result":7}',
+            '{"jsonrpc":"3.0","id":1,"result":7,"error":null}',
+            '{"jsonrpc":null,"id":1,"result":7,"error":null}',
+            '{"jsonrpc":"2.0","jsonrpc":"1.0","id":1,"result":7}',
+        ):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                provider.chainstack(endpoint, lambda *_: raw)("getblockhash", HEIGHT)
+
     def test_range_limit_before_any_network(self):
         pair = Pair()
         with self.assertRaises(ValueError):
