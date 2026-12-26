@@ -1,16 +1,22 @@
 // SPDX-FileCopyrightText: 2026 Olympus Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The lines and words of a PDF page, each line written back in one way. A step towards
-//! `docs/rfcs/0000-pdf-text-flow.md` §1, not all of it: a gap is still one number, not a
-//! base and a stretch, and pieces of a line that tags, `q`/`Q` or a raised baseline
-//! separate are not joined yet. Nothing commits or serves this.
+//! The lines and words of a PDF page, each line written back in one way, as
+//! `docs/rfcs/0000-pdf-text-flow.md` §1 describes. Nothing commits or serves this.
 //!
 //! A word holds its letters and the kerning inside it. A gap is measured from the end
 //! of one word to the start of the next, so a word can change width without another
-//! number changing. Every operator that is not text is kept as it was, in order.
-//! Color and graphics state changes stand between the words of a line. Any other one ends
-//! the line: moving it past text could cover or uncover something.
+//! number changing. Its base says whether the source shows a space there that no glyph
+//! makes, and its stretch is the rest.
+//!
+//! **A line goes on across operators that paint nothing.** Most sources write one visual
+//! line in pieces, and the start of a piece would give away the width of a hidden word
+//! before it. A piece joins the line when the scale, the clip and the graphics state are
+//! those the line began with. Tags and color changes then stand between the words, and the
+//! line ends with its first color. The other operators follow after the line, in their
+//! order, so what comes later finds the state it had. Every other operator, unknown ones
+//! included, ends the line, as optional content does: moving one past text could cover or
+//! uncover something. Text and what is painted never change places.
 //!
 //! **A word ends with the space after it**, and no glyph is left out: a glyph that reads
 //! as a space may still show something. A space that starts a line or a new style starts
@@ -29,11 +35,11 @@ use super::{decode_content_stream, logical_objects};
 use crate::zk::pdf_placement::FontDicts;
 use crate::zk::pdf_syntax::{int_after, is_ws, name_after, refs_after, skip_ws};
 use crate::zk::pdf_word_boxes::{
-    font_metrics, metrics_cost, numbers, walk, FontMetrics, Operand, PageFonts, StrRef, TextState,
-    Walker,
+    font_metrics, metrics_cost, numbers, walk, FontMetrics, Matrix, Operand, PageFonts, StrRef,
+    TextState, Walker,
 };
 use crate::zk::segment::text_copies::TooMuchWork;
-use crate::zk::segment::{SegmentError, MAX_INFLATE, MAX_REDACTION_SEGMENTS};
+use crate::zk::segment::{decode_pdf_name, SegmentError, MAX_INFLATE, MAX_REDACTION_SEGMENTS};
 
 /// A wider gap starts a new line, in em (RFC §1; its unresolved question 1).
 const LINE_GAP_EM: f32 = 2.0;
@@ -44,6 +50,13 @@ const LINE_BACK_EM: f32 = 1.0;
 const WORD_GAP_EM: f32 = 0.15;
 /// Text this close to a line's height is on it, in em.
 const BASELINE_EM: f32 = 0.005;
+/// Text raised or lowered by at most this stays on its line, in em of the line's largest
+/// font size.
+const MAX_RISE_EM: f32 = 0.6;
+/// The base of a gap that stands for a space no glyph makes, as a `TJ` number.
+const SPACE_BASE: i32 = -278;
+/// A gap is that wide only from here on, as a `TJ` number: more than 0.08 em.
+const SPACE_FROM: i32 = -80;
 /// Most a baseline may rise per unit of length and still count as horizontal.
 const MAX_SLOPE: f32 = 1e-5;
 /// Deepest `q` nesting followed.
@@ -94,11 +107,36 @@ pub struct Style {
 
 #[derive(Debug)]
 pub struct Word {
-    /// Color and graphics state operators between the previous word and this one.
+    /// Tags and color operators between the previous word and this one.
     pub before: Vec<u8>,
     pub style: Style,
     /// The contents of the word's `TJ` array.
     pub text: Vec<u8>,
+}
+
+/// The way from the end of a word to the start of the next, in `TJ` numbers of the size of
+/// the word before it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gap {
+    /// `-278` where the source shows a space that no glyph makes, else `0`.
+    pub base: i32,
+    /// The rest.
+    pub stretch: i32,
+}
+
+impl Gap {
+    /// `has_space`: a word has a space glyph at the gap.
+    fn new(number: i32, has_space: bool) -> Self {
+        let base = if number < SPACE_FROM && !has_space {
+            SPACE_BASE
+        } else {
+            0
+        };
+        Self {
+            base,
+            stretch: number - base,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -106,9 +144,10 @@ pub struct Line {
     /// The text matrix: scale and slant, then the start `x` and the baseline `y`.
     pub matrix: [f32; 6],
     pub words: Vec<Word>,
-    /// After each word but the last, the `TJ` number that leads to the next one, in the
-    /// size of the word before it.
-    pub gaps: Vec<i32>,
+    /// After each word but the last.
+    pub gaps: Vec<Gap>,
+    /// The operators that bring back the color the line began with.
+    pub after: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -286,6 +325,134 @@ impl<'a> Fonts<'_, 'a> {
     }
 }
 
+// ── Graphics state ────────────────────────────────────────────────────────────
+
+/// Names a part of the graphics state by what it was made from, so that states are compared
+/// without keeping or reading it again.
+type Id = u128;
+
+/// A color, as the operators that set it.
+#[derive(Clone, Copy)]
+struct Color<'r> {
+    /// `cs`, or an operator that sets a color space and a color at once.
+    space: &'r [u8],
+    /// `sc` or `scn`, when one followed.
+    value: &'r [u8],
+    id: Id,
+}
+
+impl<'r> Color<'r> {
+    fn new(space: &'r [u8], value: &'r [u8]) -> Self {
+        let id = id_of(&[space, value], &[]);
+        Self { space, value, id }
+    }
+
+    /// The operators that change the fill and stroke color `from` one pair `to` another.
+    fn change(from: [Self; 2], to: [Self; 2]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (from, to) in from.iter().zip(to) {
+            for operator in [to.space, to.value] {
+                if from.id != to.id && !operator.is_empty() {
+                    out.extend_from_slice(operator);
+                    out.push(b'\n');
+                }
+            }
+        }
+        out
+    }
+}
+
+/// A `gs`, `w` or other setting in force, as the operator that made it.
+#[derive(Clone, Copy)]
+struct Setting<'r> {
+    operator: &'r [u8],
+    text: Id,
+    /// With the CTM where that matters.
+    id: Id,
+}
+
+/// The graphics state besides the CTM and the text settings, which `q` saves.
+#[derive(Clone)]
+struct Graphics<'r> {
+    /// Fill and stroke.
+    colors: [Color<'r>; 2],
+    /// All clipping paths so far, and the last one.
+    clip: Id,
+    last_clip: Id,
+    /// In the order they were made. A `gs` can set what another one or a `w` set before.
+    settings: Rc<[Setting<'r>]>,
+    settings_id: Id,
+}
+
+impl Graphics<'_> {
+    fn new() -> Self {
+        let none = id_of(&[], &[]);
+        Self {
+            colors: [Color::new(b"0 g", b""), Color::new(b"0 G", b"")],
+            clip: none,
+            last_clip: none,
+            settings: Rc::default(),
+            settings_id: none,
+        }
+    }
+}
+
+/// Names `parts` and the CTM they were used under. Only compared, and only on one page.
+fn id_of(parts: &[&[u8]], ctm: &[f32]) -> Id {
+    let mut hasher = blake3::Hasher::new();
+    for part in parts {
+        hasher.update(&(part.len() as u64).to_le_bytes());
+        hasher.update(part);
+    }
+    for value in ctm {
+        hasher.update(&value.to_le_bytes());
+    }
+    let mut id = [0; 16];
+    hasher.finalize_xof().fill(&mut id);
+    Id::from_le_bytes(id)
+}
+
+/// What `q` saves besides the CTM: the text settings, the font, the rendering mode and the
+/// rest.
+type Saved<'r> = ([f32; 6], Rc<[u8]>, u8, Graphics<'r>);
+
+/// The path under construction.
+struct Path {
+    start: usize,
+    /// Only path operators so far. Viewers disagree about what others do to a path.
+    is_plain: bool,
+    /// `W` or `W*` makes it a clipping path.
+    clips: bool,
+}
+
+/// Operators that paint nothing, read while a line is open. They follow after the line.
+#[derive(Default)]
+struct Held {
+    bytes: Vec<u8>,
+    /// Where the tags since the line's last word are.
+    tags: Vec<Range<usize>>,
+}
+
+impl Held {
+    /// Take the tags out, to stand between two words.
+    fn take_tags(&mut self) -> Vec<u8> {
+        let mut taken = Vec::new();
+        let Some(first) = self.tags.first().map(|tag| tag.start) else {
+            return taken;
+        };
+        let rest = self.bytes.split_off(first);
+        let mut at = 0;
+        for tag in self.tags.drain(..) {
+            let (start, end) = (tag.start - first, tag.end - first);
+            self.bytes.extend_from_slice(&rest[at..start]);
+            taken.extend_from_slice(&rest[start..end]);
+            at = end;
+        }
+        self.bytes.extend_from_slice(&rest[at..]);
+        taken
+    }
+}
+
 // ── Reading a page ────────────────────────────────────────────────────────────
 
 struct Reader<'r, 't, 'a> {
@@ -298,21 +465,30 @@ struct Reader<'r, 't, 'a> {
     room: &'r mut usize,
     items: Vec<Item>,
     /// The pen of the line being read, which is the last item.
-    open: Option<Pen>,
-    /// Color and state operators since the open line's last word.
-    pending: Vec<u8>,
+    open: Option<Pen<'r>>,
+    held: Held,
     /// The end of the last operator, when it was kept as it was.
     kept_to: Option<usize>,
     font: Rc<[u8]>,
     face: Option<Rc<Face>>,
     mode: u8,
-    /// What `q` saved: the text settings, the font and the rendering mode.
-    saved: Vec<([f32; 6], Rc<[u8]>, u8)>,
+    graphics: Graphics<'r>,
+    path: Option<Path>,
+    /// The tags that are open, and whether each is optional content.
+    tags: Vec<bool>,
+    saved: Vec<Saved<'r>>,
     refusal: Option<Refusal>,
 }
 
 /// The pen at the end of the open line, on the line's own axis.
-struct Pen {
+struct Pen<'r> {
+    /// What the line began with.
+    ctm: Matrix,
+    graphics: Graphics<'r>,
+    /// Those of the last word.
+    colors: [Color<'r>; 2],
+    /// The largest font size so far.
+    size: f32,
     /// Where the source has it, after letter but not word spacing.
     source: f32,
     /// Where the written line has it.
@@ -323,6 +499,19 @@ struct Pen {
     has_letter: bool,
     /// The last glyph is a space.
     after_space: bool,
+}
+
+impl Pen<'_> {
+    /// How far the CTM has moved since the line began, in the line's units. `None` when its
+    /// scale changed.
+    fn moved(&self, ctm: Matrix) -> Option<(f32, f32)> {
+        if self.ctm == ctm {
+            return Some((0.0, 0.0));
+        }
+        let [a, _, c, d, e, f] = self.ctm;
+        let y = (ctm[5] - f) / d;
+        (self.ctm[..4] == ctm[..4]).then_some(((ctm[4] - e - c * y) / a, y))
+    }
 }
 
 fn read_page<'a>(
@@ -342,11 +531,14 @@ fn read_page<'a>(
         room,
         items: Vec::new(),
         open: None,
-        pending: Vec::new(),
+        held: Held::default(),
         kept_to: None,
         font: Rc::default(),
         face: None,
         mode: 0,
+        graphics: Graphics::new(),
+        path: None,
+        tags: Vec::new(),
         saved: Vec::new(),
         refusal: None,
     };
@@ -389,45 +581,33 @@ impl Walker for Reader<'_, '_, '_> {
             }
             // Text that joins the clipping path has modes 4 to 7.
             b"Tr" => self.mode = numbers(ops).last().map_or(self.mode, |&mode| mode as u8),
-            // Allowed between the words of a line.
-            b"g" | b"G" | b"rg" | b"RG" | b"k" | b"K" | b"cs" | b"CS" | b"sc" | b"SC" | b"scn"
-            | b"SCN" | b"gs" | b"ri" | b"i" | b"w" | b"J" | b"j" | b"M" | b"d"
-                if self.open.is_some() =>
-            {
+            _ => {
+                let paints_nothing = match self.follow(op, ops, &at, state) {
+                    Ok(paints_nothing) => paints_nothing,
+                    Err(refusal) => {
+                        self.refusal = Some(refusal.into());
+                        return false;
+                    }
+                };
+                if self.open.is_none() || !paints_nothing {
+                    self.end_line();
+                    let from = self.kept_to.unwrap_or(at.start);
+                    if !self.keep_bytes(size_of::<Item>() + at.end - from) {
+                        return false;
+                    }
+                    self.keep(at.clone());
+                    self.kept_to = Some(at.end);
+                    return true;
+                }
                 if !self.keep_bytes(at.len()) {
                     return false;
                 }
-                self.pending.extend_from_slice(&self.content[at]);
-                self.pending.push(b'\n');
-            }
-            _ => {
-                self.end_line();
-                let from = self.kept_to.unwrap_or(at.start);
-                if !self.keep_bytes(size_of::<Item>() + at.end - from) {
-                    return false;
+                let start = self.held.bytes.len();
+                self.held.bytes.extend_from_slice(&self.content[at]);
+                self.held.bytes.push(b'\n');
+                if matches!(op, b"BDC" | b"BMC" | b"EMC" | b"MP" | b"DP") {
+                    self.held.tags.push(start..self.held.bytes.len());
                 }
-                self.keep(at.clone());
-                self.kept_to = Some(at.end);
-                match op {
-                    b"q" if self.saved.len() == MAX_SAVED => {
-                        self.refusal = Some(TooMuchWork.into());
-                        return false;
-                    }
-                    b"q" => {
-                        let settings = state.settings().map(|setting| *setting);
-                        self.saved.push((settings, self.font.clone(), self.mode));
-                    }
-                    b"Q" => {
-                        if let Some((settings, font, mode)) = self.saved.pop() {
-                            for (setting, saved) in state.settings().into_iter().zip(settings) {
-                                *setting = saved;
-                            }
-                            (self.font, self.mode, self.face) = (font, mode, None);
-                        }
-                    }
-                    _ => {}
-                }
-                return true;
             }
         }
         self.kept_to = None;
@@ -441,7 +621,121 @@ impl Walker for Reader<'_, '_, '_> {
     }
 }
 
-impl Reader<'_, '_, '_> {
+impl<'r> Reader<'r, '_, '_> {
+    /// Keep the graphics state up to date with an operator that is not text. Returns whether
+    /// it paints nothing and may follow after the open line.
+    fn follow(
+        &mut self,
+        op: &[u8],
+        ops: &[Operand],
+        at: &Range<usize>,
+        state: &mut TextState<'_>,
+    ) -> Result<bool, TooMuchWork> {
+        let content = self.content;
+        let text = &content[at.clone()];
+        let work = &mut self.fonts.table.work;
+        match op {
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" | b"W" | b"W*" => {
+                let clips = op[0] == b'W';
+                let path = self.path.get_or_insert(Path {
+                    start: at.start,
+                    is_plain: !clips,
+                    clips,
+                });
+                path.clips |= clips;
+                return Ok(true);
+            }
+            b"n" | b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" => {
+                if let Some(path) = self.path.take().filter(|path| path.clips) {
+                    let made_by = &content[path.start..at.end];
+                    // One that is not plain equals no other.
+                    let place = if path.is_plain { 0 } else { 1 + path.start };
+                    let last = id_of(&[made_by, &place.to_le_bytes()], &state.ctm);
+                    if last != self.graphics.last_clip {
+                        let before = self.graphics.clip.to_le_bytes();
+                        self.graphics.clip = id_of(&[&before, &last.to_le_bytes()], &[]);
+                        self.graphics.last_clip = last;
+                    }
+                }
+                return Ok(op == b"n");
+            }
+            _ => {}
+        }
+        if let Some(path) = &mut self.path {
+            path.is_plain = false;
+        }
+        match op {
+            b"q" => {
+                if self.saved.len() == MAX_SAVED {
+                    return Err(TooMuchWork);
+                }
+                let settings = state.settings().map(|setting| *setting);
+                let graphics = self.graphics.clone();
+                self.saved
+                    .push((settings, self.font.clone(), self.mode, graphics));
+            }
+            b"Q" => match self.saved.pop() {
+                Some((settings, font, mode, graphics)) => {
+                    for (setting, saved) in state.settings().into_iter().zip(settings) {
+                        *setting = saved;
+                    }
+                    (self.font, self.mode, self.face) = (font, mode, None);
+                    self.graphics = graphics;
+                }
+                // Viewers ignore it, but the walk is about to take back a CTM.
+                None => state.ctm_stack.push(state.ctm),
+            },
+            b"cm" => {}
+            b"g" | b"rg" | b"k" | b"cs" | b"sc" | b"scn" | b"G" | b"RG" | b"K" | b"CS" | b"SC"
+            | b"SCN" => {
+                let color = &mut self.graphics.colors[usize::from(op[0].is_ascii_uppercase())];
+                let (space, value) = match op[0] {
+                    b's' | b'S' => (color.space, text),
+                    _ => (text, &content[..0]),
+                };
+                // Many values can follow one long color space.
+                work.charge((space.len() + value.len()) / BYTES_PER_STEP)?;
+                *color = Color::new(space, value);
+            }
+            b"gs" | b"ri" | b"i" | b"w" | b"J" | b"j" | b"M" | b"d" => {
+                let before = &self.graphics.settings;
+                work.charge(before.len())?;
+                let text = id_of(&[text], &[]);
+                let setting = Setting {
+                    operator: &content[at.end - op.len()..at.end],
+                    text,
+                    // A soft mask is placed by the CTM.
+                    id: match op {
+                        b"gs" => id_of(&[&text.to_le_bytes()], &state.ctm),
+                        _ => text,
+                    },
+                };
+                let is_replaced =
+                    |old: &Setting| old.operator == op && (op != b"gs" || old.text == text);
+                let kept = before.iter().filter(|old| !is_replaced(old)).copied();
+                let settings: Rc<[Setting]> = kept.chain([setting]).collect();
+                let ids: Vec<u8> = settings.iter().flat_map(|s| s.id.to_le_bytes()).collect();
+                self.graphics.settings_id = id_of(&[&ids], &[]);
+                self.graphics.settings = settings;
+            }
+            b"BMC" | b"BDC" | b"MP" | b"DP" => {
+                // A name that cannot be decoded might be read as `/OC`.
+                let is_optional = ops.iter().any(|o| match o {
+                    Operand::Name(name) => decode_pdf_name(name).is_none_or(|name| name == b"OC"),
+                    _ => false,
+                });
+                if op[0] == b'B' {
+                    self.tags.push(is_optional);
+                }
+                return Ok(!is_optional);
+            }
+            // One that nothing opened might close anything.
+            b"EMC" => return Ok(self.tags.pop() == Some(false)),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     /// Take one shown string apart. Moves the pen itself, so the walk has nothing left to
     /// move.
     fn text(&mut self, state: &mut TextState<'_>, s: StrRef) -> Result<f32, Refusal> {
@@ -502,7 +796,7 @@ impl Reader<'_, '_, '_> {
         if self.mode > 3 {
             return Err(Refusal::TextClip(self.page));
         }
-        let style = Style {
+        let mut style = Style {
             font: Rc::clone(&self.font),
             size: state.size,
             stretch: state.th,
@@ -511,14 +805,29 @@ impl Reader<'_, '_, '_> {
         };
         let letter_spacing = state.tc * state.th * m[0];
         if let (Some(pen), Some(Item::Line(line))) = (&mut self.open, self.items.last_mut()) {
-            let on_line = line.matrix[..4] == m[..4]
-                && (line.matrix[5] - m[5]).abs() <= BASELINE_EM * (state.size * m[3]).abs();
+            let same = line.matrix[..4] == m[..4]
+                && pen.graphics.clip == self.graphics.clip
+                && pen.graphics.settings_id == self.graphics.settings_id
+                // Moving part of a path past this text could change what the path is.
+                && (self.path.is_none() || self.held.bytes.is_empty());
+            let moved = pen.moved(state.ctm).filter(|_| same);
+            let (right, up) = moved.unwrap_or_default();
+            let mut rise = m[5] + up - line.matrix[5];
+            if rise.abs() <= BASELINE_EM * (state.size * m[3]).abs() {
+                rise = 0.0;
+            } else {
+                rise /= m[3];
+            }
+            let size = pen.size.max(state.size.abs());
+            let on_line = moved.is_some() && rise.abs() <= MAX_RISE_EM * size;
+            // A rise follows the slant of the text.
+            let x = x + right - rise * m[2];
             let gap = (x - pen.written) / em;
             // In the size of the word before, whose settings are still in force.
             let number = ((pen.written - x) / pen.em * 1000.0).round();
             if on_line && (-LINE_BACK_EM..=LINE_GAP_EM).contains(&gap) && number.abs() < 1e6 {
                 pen.written -= number / 1000.0 * pen.em;
-                let mut added = 0;
+                let added;
                 let step = (x - pen.source) / em;
                 let joins = if is_space {
                     // Whole TJ units, so rounding is not taken for a distance.
@@ -528,7 +837,9 @@ impl Reader<'_, '_, '_> {
                 } else {
                     step <= WORD_GAP_EM
                 };
-                let joins = joins && self.pending.is_empty();
+                let recolor = Color::change(pen.colors, self.graphics.colors);
+                let joins = joins && self.held.tags.is_empty() && recolor.is_empty();
+                style.rise += rise;
                 match line.words.last_mut() {
                     Some(word) if joins && word.style == style => {
                         pen.has_letter |= !is_space;
@@ -539,14 +850,18 @@ impl Reader<'_, '_, '_> {
                     _ => {
                         pen.has_letter = !is_space;
                         *self.segments += 1;
-                        line.gaps.push(number as i32);
-                        let before = std::mem::take(&mut self.pending);
+                        let has_space = is_space || pen.after_space;
+                        line.gaps.push(Gap::new(number as i32, has_space));
+                        let mut before = self.held.take_tags();
+                        before.extend_from_slice(&recolor);
+                        added = recolor.len();
+                        pen.colors = self.graphics.colors;
                         line.words.push(Word::new(before, style, code));
                     }
                 }
                 pen.written += width / 1000.0 * em;
                 pen.source = x + width / 1000.0 * em + letter_spacing;
-                (pen.em, pen.after_space) = (em, is_space);
+                (pen.em, pen.size, pen.after_space) = (em, size, is_space);
                 if !self.keep_bytes(added) {
                     return Err(TooMuchWork.into());
                 }
@@ -559,9 +874,14 @@ impl Reader<'_, '_, '_> {
             matrix: m,
             words: vec![Word::new(Vec::new(), style, code)],
             gaps: Vec::new(),
+            after: Vec::new(),
         }));
         let written = x + width / 1000.0 * em;
         self.open = Some(Pen {
+            ctm: state.ctm,
+            graphics: self.graphics.clone(),
+            colors: self.graphics.colors,
+            size: state.size.abs(),
             source: written + letter_spacing,
             written,
             em,
@@ -588,10 +908,21 @@ impl Reader<'_, '_, '_> {
         self.refusal.is_none()
     }
 
+    /// Bring back the color the open line began with, and let the held operators follow.
     fn end_line(&mut self) {
-        if self.open.take().is_some() && !self.pending.is_empty() {
-            let pending = std::mem::take(&mut self.pending);
-            self.items.push(Item::Other(pending));
+        let Some(pen) = self.open.take() else {
+            return;
+        };
+        let after = Color::change(pen.colors, pen.graphics.colors);
+        // Sets the refusal.
+        self.keep_bytes(after.len());
+        if let Some(Item::Line(line)) = self.items.last_mut() {
+            line.after = after;
+        }
+        let mut held = std::mem::take(&mut self.held).bytes;
+        // Each ends with a line break, and the writer adds one.
+        if held.pop().is_some() {
+            self.items.push(Item::Other(held));
         }
     }
 
@@ -692,7 +1023,7 @@ impl Line {
         let mut style = &plain;
         for (index, word) in self.words.iter().enumerate() {
             if let Some(gap) = index.checked_sub(1).map(|before| self.gaps[before]) {
-                out.extend_from_slice(format!("[{gap}] TJ\n").as_bytes());
+                out.extend_from_slice(format!("[{} {}] TJ\n", gap.base, gap.stretch).as_bytes());
             }
             out.extend_from_slice(&word.before);
             style.write_change(&word.style, out);
@@ -709,6 +1040,7 @@ impl Line {
             out.extend_from_slice(b"] TJ\n");
         }
         style.write_change(&plain, out);
+        out.extend_from_slice(&self.after);
         out.extend_from_slice(b"ET\n");
     }
 }
