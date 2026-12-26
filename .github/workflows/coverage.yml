@@ -67,13 +67,6 @@ jobs:
               - 'pnpm-workspace.yaml'
               - 'app/public-ui/**'
               - 'verifiers/test_vectors/**'
-              # Inputs and output of the generated static verifier page
-              # (app/public-ui/public-verify/build.mjs --check).
-              - 'verifiers/javascript/**'
-              - 'docs/verify/**'
-              - 'LICENSE'
-              - 'NOTICE'
-              - '.gitattributes'
               - '.github/actions/**'
               - '.github/workflows/coverage.yml'
 

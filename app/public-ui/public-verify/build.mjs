@@ -81,7 +81,27 @@ if (process.argv.includes("--check")) {
     let at = 0;
     while (at < html.length && committed[at] === html[at]) at++;
     const hint = /\r/.test(committed) ? " (committed copy has CR line endings)" : "";
-    throw new Error("Generated public verify page differs at character " + at + hint);
+    // A different CSP hash means the bundled script itself differs; show where.
+    const scriptOf = (page) => /<script>([\s\S]*)<\/script>/.exec(page)?.[1] ?? "";
+    const old = scriptOf(committed);
+    let s = 0;
+    while (s < script.length && old[s] === script[s]) s++;
+    const near = (text) => JSON.stringify(text.slice(Math.max(0, s - 80), s + 160));
+    throw new Error(
+      "Generated public verify page differs at character " +
+        at +
+        hint +
+        "; built script sha256-" +
+        hash +
+        (s < Math.max(script.length, old.length)
+          ? " differs from the committed script at offset " +
+            s +
+            "\n  committed: " +
+            near(old) +
+            "\n  built:     " +
+            near(script)
+          : ""),
+    );
   }
 } else await writeFile(dest, html);
 console.log("Static verifier:", Buffer.byteLength(html), "bytes; CSP script hash:", hash);
