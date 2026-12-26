@@ -19,6 +19,88 @@ only. The public browser verifier, PDF segmentation, and file-only trust
 commands have important Apache dependencies inside the proposed runtime
 boundary. Do not change licenses by directory wildcard.
 
+## Candidate file inventory (nonoperative)
+
+The companion [TSV inventory](pre-v1-license-component-inventory.tsv) is a
+snapshot of every non-tree Git entry at the reviewed baseline, with one
+explicit disposition per path. Each row includes exact Git mode/object type
+and object SHA, not a claimed copyright owner or an operative license.
+The complete recursive response contains 189 directory trees and 1,433
+regular blobs (no symlinks or submodules; no truncated response).
+
+| Disposition | Count | Meaning |
+| --- | ---: | --- |
+| Apache-candidate | 666 | Proposed open component or extraction; present license remains unchanged |
+| BUSL-candidate | 182 | Potential runtime scope, **not cleared** or authorized for relicensing |
+| third-party-retain | 145 | Preserve applicable upstream terms and notices, confirm provenance |
+| unresolved | 440 | Mixed dependency/asset/metadata, legal text, extraction or origin review needed |
+| Total | 1,433 | Exactly one row for every baseline non-tree entry |
+
+Rationale codes distinguish parser/open verifier extractions, runtime schema
+and implementation candidates, legal-text retention, generated open
+artifacts, dependency locks, asset origin review and unresolved mixed
+dependencies. A classification is deliberately conservative where a broad
+directory includes interleaved code. Generated open artifacts have an
+unresolved distribution/NOTICE provenance row until source lineage is
+checked; they are still intended to remain openly verifiable. A BUSL
+candidate has no ownership clearance implicit in its classification; every
+row requires provenance analysis where reclassification could affect rights.
+Apache-candidate means retention of the existing open boundary where
+indicated, not new relicensing permission. The table is neither a legal
+instrument nor a CI enforcement configuration.
+
+This exact-baseline inventory was generated from GitHub's recursive tree
+metadata, with classification decisions provided by the inspection and
+ordered candidate groups above, then checked for unique paths and exact
+counts. It does not classify these new plan documents or a future tree.
+For a checkout-independent recheck, compare each row's path/mode/type/SHA
+with `git ls-tree -r -z b3eb396bfecc14e49c4ca9748f303498033f20a4` using a
+strict TSV reader, refusing duplicates and set differences. A read-only
+example from a Git checkout (Python 3, no external dependencies):
+
+```python
+import csv
+import subprocess
+
+base = "b3eb396bfecc14e49c4ca9748f303498033f20a4"
+inventory = "docs/plans/pre-v1-license-component-inventory.tsv"
+allowed = {
+    "Apache-candidate", "BUSL-candidate", "third-party-retain", "unresolved"
+}
+expected = {}
+for item in subprocess.check_output(
+    ["git", "ls-tree", "-r", "-z", base]
+).split(b"\\0"):
+    if item:
+        meta, path = item.split(b"\\t", 1)
+        mode, kind, sha = meta.decode("ascii").split()
+        name = path.decode("utf-8")
+        if name in expected:
+            raise ValueError("duplicate tree path")
+        expected[name] = (mode, kind, sha)
+
+actual = {}
+with open(inventory, encoding="utf-8", newline="") as file:
+    for row in csv.DictReader(file, delimiter="\\t"):
+        path = row["path"]
+        if path in actual:
+            raise ValueError("duplicate inventory path")
+        if row["candidate_disposition"] not in allowed or not row["rationale_code"]:
+            raise ValueError("unknown or missing candidate decision")
+        actual[path] = (
+            row["git_mode"], row["git_object_type"], row["git_object_sha"]
+        )
+if actual != expected:
+    raise ValueError("inventory is not identical to reviewed Git tree")
+print(f"{len(actual)} tracked entries match the pinned baseline")
+```
+
+Repeat the inventory for the intended operative cutover, covering every
+added, deleted, moved, changed or special-mode path. Do not carry a BUSL
+candidate forward based only on a file name: recheck rights, effective
+dependency closure, and notices. Transition rules must treat new paths as
+unclassified until reviewed.
+
 ## Path decision map
 
 This is a candidate map for review. A BUSL candidate is eligible only when
