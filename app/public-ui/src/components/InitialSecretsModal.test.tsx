@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../lib/storage", () => ({
-  getStoredApiKey: vi.fn(() => VALID_KEY),
+  getStoredApiKey: vi.fn(),
   setStoredAdminKey: vi.fn(),
   setStoredApiKey: vi.fn(),
 }));
@@ -16,20 +16,29 @@ vi.mock("../lib/api", () => ({
   tauriInvoke: vi.fn(),
 }));
 
-import { setStoredAdminKey, setStoredApiKey } from "../lib/storage";
+import { getStoredApiKey, setStoredAdminKey, setStoredApiKey } from "../lib/storage";
 import { tauriInvoke } from "../lib/api";
 import InitialSecretsModal from "./InitialSecretsModal";
 
+const mockedGetStoredApiKey = vi.mocked(getStoredApiKey);
 const mockedSetStoredAdminKey = vi.mocked(setStoredAdminKey);
 const mockedSetStoredApiKey = vi.mocked(setStoredApiKey);
 const mockedInvoke = vi.mocked(tauriInvoke);
 
 const VALID_KEY = "oly_" + "a".repeat(64);
+const OPERATOR_KEY = "b".repeat(64);
+
+let sessionKey = "";
 
 beforeEach(() => {
   localStorage.clear();
   mockedSetStoredAdminKey.mockReset();
-  mockedSetStoredApiKey.mockReset();
+  // A working session slot: what is set is what is read back.
+  sessionKey = "";
+  mockedGetStoredApiKey.mockReset().mockImplementation(() => sessionKey);
+  mockedSetStoredApiKey.mockReset().mockImplementation((key) => {
+    sessionKey = key;
+  });
   mockedInvoke.mockReset();
   // Default: not under Tauri (tauriInvoke resolves null).
   mockedInvoke.mockResolvedValue(null);
@@ -83,6 +92,28 @@ describe("<InitialSecretsModal>", () => {
     expect(screen.queryByText(/BJJ|OLYMPUS_BJJ_AUTHORITY_KEY/i)).not.toBeInTheDocument();
     expect(mockedSetStoredAdminKey).not.toHaveBeenCalled();
     expect(mockedSetStoredApiKey).toHaveBeenCalledWith(VALID_KEY);
+    expect(screen.getByText(/^Loaded into this session/)).toBeInTheDocument();
+  });
+
+  it("shows the system key without replacing the key the operator is signed in with", async () => {
+    sessionKey = OPERATOR_KEY;
+    mockedInvoke.mockResolvedValue({
+      system_api_key: VALID_KEY,
+    });
+    render(<InitialSecretsModal />);
+    expect(await screen.findByText(VALID_KEY)).toBeInTheDocument();
+    expect(screen.getByText(/^Not loaded into this session/)).toBeInTheDocument();
+    expect(mockedSetStoredApiKey).not.toHaveBeenCalled();
+    expect(sessionKey).toBe(OPERATOR_KEY);
+  });
+
+  it("says so when the system key is rejected as malformed", async () => {
+    mockedSetStoredApiKey.mockImplementation(() => {});
+    mockedInvoke.mockResolvedValue({
+      system_api_key: "not-a-key",
+    });
+    render(<InitialSecretsModal />);
+    expect(await screen.findByText(/rejected as malformed/)).toBeInTheDocument();
   });
 
   it("renders nothing when the API key is null", async () => {
