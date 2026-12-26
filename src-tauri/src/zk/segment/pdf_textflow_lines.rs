@@ -18,6 +18,9 @@
 //! included, ends the line, as optional content does: moving one past text could cover or
 //! uncover something. Text and what is painted never change places.
 //!
+//! Some sources keep the font size in the text matrix. A piece whose matrix is the line's
+//! times one factor has the same scale: the factor goes into its font size and rise.
+//!
 //! **A word ends with the space after it**, and no glyph is left out: a glyph that reads
 //! as a space may still show something. A space that starts a line or a new style starts
 //! the word instead. A space the PDF sets apart from both is a word of its own, because
@@ -57,6 +60,8 @@ const MAX_RISE_EM: f32 = 0.6;
 const SPACE_BASE: i32 = -278;
 /// A gap is that wide only from here on, as a `TJ` number: more than 0.08 em.
 const SPACE_FROM: i32 = -80;
+/// Most a text matrix may differ from the line's times one factor, per unit of its scale.
+const MAX_SKEW: f32 = 1e-5;
 /// Most a baseline may rise per unit of length and still count as horizontal.
 const MAX_SLOPE: f32 = 1e-5;
 /// Deepest `q` nesting followed.
@@ -514,6 +519,15 @@ impl Pen<'_> {
     }
 }
 
+/// How many times larger text is under `matrix` than under the line's, when that is all the
+/// two differ in besides the place.
+fn growth(line: Matrix, matrix: Matrix) -> Option<f32> {
+    let factor = matrix[0] / line[0];
+    let is_same =
+        (0..4).all(|i| (matrix[i] - factor * line[i]).abs() <= MAX_SKEW * matrix[0].abs());
+    (factor > 0.0 && is_same).then_some(factor)
+}
+
 fn read_page<'a>(
     page: u32,
     content: &[u8],
@@ -805,23 +819,28 @@ impl<'r> Reader<'r, '_, '_> {
         };
         let letter_spacing = state.tc * state.th * m[0];
         if let (Some(pen), Some(Item::Line(line))) = (&mut self.open, self.items.last_mut()) {
-            let same = line.matrix[..4] == m[..4]
+            let grown = growth(line.matrix, m);
+            let same = grown.is_some()
                 && pen.graphics.clip == self.graphics.clip
                 && pen.graphics.settings_id == self.graphics.settings_id
                 // Moving part of a path past this text could change what the path is.
                 && (self.path.is_none() || self.held.bytes.is_empty());
             let moved = pen.moved(state.ctm).filter(|_| same);
             let (right, up) = moved.unwrap_or_default();
+            // From here on in the line's scale.
+            let grown = grown.unwrap_or(1.0);
+            let (scale, slant) = (line.matrix[3], line.matrix[2]);
+            let size = state.size * grown;
             let mut rise = m[5] + up - line.matrix[5];
-            if rise.abs() <= BASELINE_EM * (state.size * m[3]).abs() {
+            if rise.abs() <= BASELINE_EM * (size * scale).abs() {
                 rise = 0.0;
             } else {
-                rise /= m[3];
+                rise /= scale;
             }
-            let size = pen.size.max(state.size.abs());
-            let on_line = moved.is_some() && rise.abs() <= MAX_RISE_EM * size;
+            let largest = pen.size.max(size.abs());
+            let on_line = moved.is_some() && rise.abs() <= MAX_RISE_EM * largest;
             // A rise follows the slant of the text.
-            let x = x + right - rise * m[2];
+            let x = x + right - rise * slant;
             let gap = (x - pen.written) / em;
             // In the size of the word before, whose settings are still in force.
             let number = ((pen.written - x) / pen.em * 1000.0).round();
@@ -839,7 +858,8 @@ impl<'r> Reader<'r, '_, '_> {
                 };
                 let recolor = Color::change(pen.colors, self.graphics.colors);
                 let joins = joins && self.held.tags.is_empty() && recolor.is_empty();
-                style.rise += rise;
+                style.size = size;
+                style.rise = style.rise * grown + rise;
                 match line.words.last_mut() {
                     Some(word) if joins && word.style == style => {
                         pen.has_letter |= !is_space;
@@ -861,7 +881,7 @@ impl<'r> Reader<'r, '_, '_> {
                 }
                 pen.written += width / 1000.0 * em;
                 pen.source = x + width / 1000.0 * em + letter_spacing;
-                (pen.em, pen.size, pen.after_space) = (em, size, is_space);
+                (pen.em, pen.size, pen.after_space) = (em, largest, is_space);
                 if !self.keep_bytes(added) {
                     return Err(TooMuchWork.into());
                 }
