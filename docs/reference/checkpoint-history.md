@@ -153,6 +153,42 @@ node. A headers file that arrives with the evidence is worth nothing.
 [`scripts/export_bitcoin_headers.py`](../../scripts/export_bitcoin_headers.py) writes
 this file from a Bitcoin Core node.
 
+### Optional hosted-provider agreement (observation only)
+
+For operators without a locally validating node, the separate
+`scripts/export_bitcoin_provider_headers.py` command compares Chainstack Bitcoin
+mainnet RPC with Blockstream's public mainnet API. It requires both providers
+to agree on every requested block height, block hash, raw header and the
+best-chain status, with at least six confirmations from each. It checks
+header hashes, mainnet target bounds and proof of work, then rechecks both
+tips and the terminal height. A mismatch, unavailable provider or malformed
+response aborts without a single-source fallback.
+
+Request an explicit range of at most 100 blocks:
+
+```sh
+python scripts/export_bitcoin_provider_headers.py --first 981620 --last 981620 --out hosted-headers.json
+```
+
+Use a key-protected Chainstack HTTPS RPC endpoint. The command prompts
+without echo in an interactive terminal if
+`OLYMPUS_CHAINSTACK_BITCOIN_RPC_URL` is not set; automated operators may
+inject that variable from their local secret store into the process
+environment. Never put the credential in command arguments, Git, or
+chat. No credential is sent to Blockstream; only public block heights
+and block hashes are requested. Redirects are refused.
+
+The existing v1 file remains unchanged, with a separate
+`hosted-headers.json.provenance.json` describing the observation and the
+SHA-256 of the exact header manifest bytes. Preserve both. Provider
+agreement is **not independent fully validating Bitcoin Core evidence**;
+the sidecar is an operator observation, not signed provider testimony.
+The node and standalone verifier do not yet consume this provenance sidecar.
+Do **not** configure a provider export as a trusted Core manifest until the
+node's provenance-binding and status-label integration is available. Existing
+verified receipts identify an operator-pinned header, not independently
+established local full-node validation.
+
 ### Checking a receipt
 
 Follow every branch of the receipt, and compare each Bitcoin attestation with the
