@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Public discovery registry for Olympus disposable development checkpoint signer keys. Not a trust store."
+    />
+    <title>Olympus | Demo checkpoint public keys</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --paper: #e6e6e1;
+        --card: #f6f6f3;
+        --ink: #12151c;
+        --muted: #4e5666;
+        --rule: #cdcdc6;
+        --accent: #1b3b8b;
+        --pending: #7a5300;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --paper: #0e1116;
+          --card: #171b23;
+          --ink: #e7e9ee;
+          --muted: #a3abbb;
+          --rule: #2a3038;
+          --accent: #93b0ff;
+          --pending: #e0b25c;
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        width: min(100% - 2.5rem, 66rem);
+        margin: 0 auto;
+        background: var(--paper);
+        color: var(--ink);
+        font: 1.0625rem/1.62 "Iowan Old Style", Palatino, Georgia, serif;
+      }
+
+      header {
+        border-bottom: 1px solid var(--rule);
+        padding: 1.5rem 0;
+      }
+
+      nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 1rem 1.5rem;
+        font-family: ui-monospace, Menlo, Consolas, monospace;
+      }
+
+      a {
+        color: var(--accent);
+        text-underline-offset: 0.18em;
+      }
+
+      main {
+        padding: 2rem 0 4rem;
+      }
+
+      h1 {
+        font-size: clamp(2rem, 5vw, 2.9rem);
+        line-height: 1.14;
+        margin: 0;
+      }
+
+      .notice {
+        color: var(--pending);
+        border-left: 3px solid var(--pending);
+        padding-left: 1rem;
+      }
+
+      article {
+        margin: 2rem 0;
+        padding: clamp(1rem, 4vw, 2rem);
+        background: var(--card);
+        border: 1px solid var(--rule);
+      }
+
+      dt {
+        color: var(--muted);
+        font-weight: 600;
+        margin-top: 1rem;
+      }
+
+      dd {
+        margin-left: 0;
+        overflow-wrap: anywhere;
+      }
+
+      code {
+        font-family: ui-monospace, Menlo, Consolas, monospace;
+        font-size: 0.9rem;
+      }
+
+      p,
+      li {
+        max-width: 74ch;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <nav aria-label="Primary">
+        <a href="../">Olympus</a>
+        <a href="../verify/">Verify evidence offline</a>
+        <a href="https://github.com/OlympusLedgerOrg/Olympus">Source</a>
+      </nav>
+    </header>
+    <main>
+      <h1>Checkpoint public key registry</h1>
+      <p class="notice">
+        <strong>Disposable pre-v1 demonstration only.</strong> This page makes a node-reported
+        public key available for discovery. It is not an authority registry, production trust
+        store, authorization grant or independent attestation of who controls the signer.
+      </p>
+      <article aria-labelledby="demo-key">
+        <h2 id="demo-key">December 25, 2026 verifier demo</h2>
+        <dl>
+          <dt>Signature suite</dt>
+          <dd><code>slh-dsa-sha2-256s</code></dd>
+          <dt>Key ID (32 bytes, lowercase hex)</dt>
+          <dd><code>8dce622592a4223f0cda9a17d6ae65d8f64fdb0abe875b058502c088c962572d</code></dd>
+          <dt>Public key (64 bytes, lowercase hex)</dt>
+          <dd>
+            <code
+              >d5b17a1e5c653a04c89cc967c183d9eab79b9a82ed33997cb5fa1acfcf5efcf631732fa8eb0278ad9e9be360721eba7b5346fc112e69aa41ca955ee1e317b94b</code
+            >
+          </dd>
+          <dt>Provenance</dt>
+          <dd>
+            Public key reported by the demo node and published with the
+            <a href="https://github.com/OlympusLedgerOrg/Olympus/pull/2550">verifier demo</a>.
+            It matches the <a href="https://github.com/OlympusLedgerOrg/Olympus/blob/3486484a6d3e7f9232bc871c14bb481779387695/app/public-ui/public-verify/demo.json">pinned example fixture</a>.
+          </dd>
+        </dl>
+        <p>
+          <a href="./8dce622592a4223f0cda9a17d6ae65d8f64fdb0abe875b058502c088c962572d.json">Machine-readable public key record (JSON)</a>
+        </p>
+      </article>
+      <h2>How to use this key</h2>
+      <ol>
+        <li>
+          Obtain the expected signer key ID independently through a channel you already trust.
+          Compare it with the complete ID above. Do not trust a key just because a proof, the
+          originating node, or this page presents it.
+        </li>
+        <li>
+          Open the <a href="../verify/">offline verifier</a>, select your evidence, and manually
+          paste the full public key only if your comparison establishes that it is the intended
+          signer. No automatic trust or pinning is performed by this registry.
+        </li>
+        <li>
+          Evaluate the reported checks separately. A matching key and valid signature do not prove
+          document authorship, truth, trusted wall-clock time, history consistency, or an
+          independently witnessed history. A checkpoint-history anchor must be pinned separately.
+        </li>
+      </ol>
+      <p>
+        The key ID is the BLAKE3 digest of the UTF-8 domain
+        <code>OLY:CHECKPOINT:PQ:KEY:V1</code> followed by the raw public-key bytes, as defined in
+        the verifier. It is not a bare hash of the hexadecimal text.
+      </p>
+    </main>
+  </body>
+</html>

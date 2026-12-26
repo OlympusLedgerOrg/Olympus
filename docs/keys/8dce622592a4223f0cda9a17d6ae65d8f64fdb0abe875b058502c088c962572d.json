@@ -1,0 +1,14 @@
+{
+  "schema": "olympus-demo-checkpoint-key/v1",
+  "key_id_hex": "8dce622592a4223f0cda9a17d6ae65d8f64fdb0abe875b058502c088c962572d",
+  "public_key_hex": "d5b17a1e5c653a04c89cc967c183d9eab79b9a82ed33997cb5fa1acfcf5efcf631732fa8eb0278ad9e9be360721eba7b5346fc112e69aa41ca955ee1e317b94b",
+  "suite": "slh-dsa-sha2-256s",
+  "purpose": "checkpoint-signature",
+  "status": "demo-only",
+  "provenance": {
+    "source": "node-reported public key, published alongside the disposable pre-v1 verifier fixture",
+    "source_pr": "https://github.com/OlympusLedgerOrg/Olympus/pull/2550",
+    "fixture": "https://github.com/OlympusLedgerOrg/Olympus/blob/3486484a6d3e7f9232bc871c14bb481779387695/app/public-ui/public-verify/demo.json"
+  },
+  "trust_note": "Publication is discovery only; compare the key ID with an independently obtained trusted value before manually pinning. Not a production authority, history anchor or trusted-key configuration."
+}
