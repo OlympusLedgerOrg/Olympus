@@ -138,16 +138,20 @@ commit's author: the email must match, ignoring case, and so must the name,
 ignoring case and extra spaces. A sign-off in the message body does not count;
 it has to be in the trailer block `git commit -s` writes. Merge commits, such as
 the ones GitHub's "Update branch" button makes, are not checked. In a pull
-request opened by Dependabot, the bot's own commits and the lockfile refresh
-from `dependabot-pnpm-lockfile.yml` are not checked either, because a bot
-cannot make the certification; anything else pushed to that branch is.
+request opened by Dependabot, the bot's own commits are not checked either, nor
+is the lockfile refresh from `dependabot-pnpm-lockfile.yml` when
+`pnpm-lock.yaml` is the only file it changes, because a bot cannot make the
+certification; anything else pushed to that branch is.
 
 A commit authored by an AI tool (listed in `AI_AUTHOR_EMAILS` in
 `scripts/check-dco.mjs`) needs a maintainer's sign-off instead, because the
 tool cannot make the certification: the maintainer who submits the tool's work
 makes it, and only a maintainer in `MAINTAINER_SIGN_OFFS` counts. The tool's own
-sign-off does not. For such a commit, `git commit --amend --no-edit --signoff`
-by the maintainer is enough; the author stays as it is. The check matches the
+sign-off does not. When that commit is the branch's latest, the maintainer can
+run `git commit --amend --no-edit --signoff`, which signs only the latest
+commit. For earlier commits, run `git rebase --signoff <commit>`, where
+`<commit>` is the one just before the first to sign; it signs every commit
+after that one. The authors stay as they are. The check matches the
 trailer's text and does not authenticate who wrote it, so a pass is not proof
 that the maintainer signed off: before approving, the maintainer confirms that
 any sign-off in their name is one they made.

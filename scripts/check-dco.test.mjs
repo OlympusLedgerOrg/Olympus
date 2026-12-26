@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
   AI_AUTHOR_EMAILS,
-  DEPENDABOT_AUTHOR_EMAILS,
+  DEPENDABOT_AUTHOR_EMAIL,
+  LOCKFILE_REFRESH,
   MAINTAINER_SIGN_OFFS,
   collectCommits,
   escapeAnnotation,
@@ -75,8 +76,12 @@ test("skips merge commits", () => {
 });
 
 test("exempts Dependabot's own commits only inside a Dependabot pull request", () => {
-  for (const authorEmail of DEPENDABOT_AUTHOR_EMAILS) {
-    const bot = commit({ authorName: "dependabot[bot]", authorEmail, signOffs: [] });
+  const refresh = { subject: LOCKFILE_REFRESH.subject, files: [LOCKFILE_REFRESH.file] };
+  for (const [authorEmail, fields] of [
+    [DEPENDABOT_AUTHOR_EMAIL, {}],
+    [LOCKFILE_REFRESH.authorEmail, refresh],
+  ]) {
+    const bot = commit({ authorName: "dependabot[bot]", authorEmail, signOffs: [], ...fields });
     assert.equal(evaluateCommit(bot, { prAuthor: "dependabot[bot]" }).ok, true);
     // A human PR cannot claim the exemption by spoofing a bot author.
     for (const context of [{ prAuthor: "someone" }, undefined]) {
@@ -92,6 +97,32 @@ test("exempts Dependabot's own commits only inside a Dependabot pull request", (
   const human = evaluateCommit(commit({ signOffs: [] }), { prAuthor: "dependabot[bot]" });
   assert.equal(human.ok, false);
   assert.match(human.reason, /no Signed-off-by trailer \(author Jane Doe <jane@example\.com>\)/);
+});
+
+test("exempts the Actions identity only for the lockfile refresh itself", () => {
+  const { authorEmail, subject, file } = LOCKFILE_REFRESH;
+  for (const fields of [
+    { subject: "chore: something else", files: [file] },
+    { subject, files: ["package.json"] },
+    { subject, files: [file, "package.json"] },
+    { subject, files: [] },
+    { subject },
+  ]) {
+    const actions = commit({ authorName: "bot", authorEmail, signOffs: [], ...fields });
+    const result = evaluateCommit(actions, { prAuthor: "dependabot[bot]" });
+    assert.equal(result.ok, false, JSON.stringify(fields));
+    assert.match(result.reason, /no Signed-off-by trailer \(author bot </);
+  }
+});
+
+test("matches the commit the lockfile workflow makes", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/dependabot-pnpm-lockfile.yml", import.meta.url),
+    "utf8",
+  );
+  assert.ok(workflow.includes(`git config user.email "${LOCKFILE_REFRESH.authorEmail}"`));
+  assert.ok(workflow.includes(`git commit -m "${LOCKFILE_REFRESH.subject}"`));
+  assert.ok(workflow.includes(`LOCKFILES="${LOCKFILE_REFRESH.file}"`));
 });
 
 test("escapes annotation text so it cannot end the workflow command", () => {
@@ -144,6 +175,7 @@ test("reads commits, parents and trailers from git", (t) => {
   assert.equal(commits[0].authorName, "Jane Doe");
   assert.equal(commits[0].authorEmail, "jane@example.com");
   assert.equal(commits[0].subject, "signed");
+  assert.deepEqual(commits[0].files, ["signed"]);
   assert.equal(evaluateCommit(commits[0]).ok, true);
   assert.deepEqual(commits[1].signOffs, []);
   const rejected = evaluateCommit(commits[1]);

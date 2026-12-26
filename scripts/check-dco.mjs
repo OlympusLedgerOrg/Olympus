@@ -28,7 +28,8 @@
 //   - merge commits (two or more parents), such as the ones GitHub's
 //     "Update branch" button makes;
 //   - in a pull request opened by Dependabot, commits authored by Dependabot
-//     itself or by `dependabot-pnpm-lockfile.yml`'s lockfile refresh. A bot
+//     itself, and `dependabot-pnpm-lockfile.yml`'s lockfile refresh: its bot
+//     identity, its exact subject, and `pnpm-lock.yaml` as the only file. A bot
 //     cannot make the DCO certification, and the PR author is GitHub's own
 //     login, not commit metadata, so a human PR cannot claim the exemption.
 //     Any other commit pushed to a Dependabot branch is still checked.
@@ -46,12 +47,18 @@ import { pathToFileURL } from "node:url";
 
 export const DEPENDABOT_LOGIN = "dependabot[bot]";
 
-/** Author emails exempt inside a Dependabot pull request, lower-cased. */
-export const DEPENDABOT_AUTHOR_EMAILS = [
-  "49699333+dependabot[bot]@users.noreply.github.com",
-  // `.github/workflows/dependabot-pnpm-lockfile.yml` commits as this identity.
-  "41898282+github-actions[bot]@users.noreply.github.com",
-];
+/** Dependabot's author email, exempt inside its own pull request, lower-cased. */
+export const DEPENDABOT_AUTHOR_EMAIL = "49699333+dependabot[bot]@users.noreply.github.com";
+
+/**
+ * The commit `.github/workflows/dependabot-pnpm-lockfile.yml` makes. Any
+ * workflow can commit as this identity, so the subject and files must match too.
+ */
+export const LOCKFILE_REFRESH = {
+  authorEmail: "41898282+github-actions[bot]@users.noreply.github.com",
+  subject: "chore(deps): refresh pnpm-lock.yaml",
+  file: "pnpm-lock.yaml",
+};
 
 /**
  * Author emails of AI tools that commit here, lower-cased. A commit authored
@@ -83,10 +90,17 @@ export function parseSignOff(value) {
   return { name: match[1].trim(), email: match[2] };
 }
 
+/** Whether a commit is the lockfile refresh and changes nothing else. */
+const isLockfileRefresh = ({ authorEmail, subject, files = [] }) =>
+  normalizeEmail(authorEmail) === LOCKFILE_REFRESH.authorEmail &&
+  subject === LOCKFILE_REFRESH.subject &&
+  files.length === 1 &&
+  files[0] === LOCKFILE_REFRESH.file;
+
 /**
  * Decide whether one commit satisfies the DCO policy.
  *
- * @param {{parents: string[], authorName: string, authorEmail: string, signOffs: string[]}} commit
+ * @param {{parents: string[], authorName: string, authorEmail: string, signOffs: string[], subject?: string, files?: string[]}} commit
  * @param {{prAuthor?: string}} [context]
  * @returns {{ok: boolean, checked: boolean, reason: string}}
  */
@@ -96,7 +110,7 @@ export function evaluateCommit(commit, { prAuthor = "" } = {}) {
   }
   if (
     prAuthor === DEPENDABOT_LOGIN &&
-    DEPENDABOT_AUTHOR_EMAILS.includes(normalizeEmail(commit.authorEmail))
+    (normalizeEmail(commit.authorEmail) === DEPENDABOT_AUTHOR_EMAIL || isLockfileRefresh(commit))
   ) {
     return { ok: true, checked: false, reason: "Dependabot commit in a Dependabot pull request" };
   }
@@ -165,9 +179,22 @@ export function collectCommits({ cwd = process.cwd(), head, exclude }) {
     const [parents, authorName, authorEmail, ...rest] = raw.split("\n");
     const trailers = rest.join("\n").replace(/\n+$/, "");
     const subject = git(cwd, ["show", "-s", "--format=%s", sha]).trimEnd();
+    const files = git(cwd, [
+      "diff-tree",
+      "--root",
+      "--no-commit-id",
+      "--name-only",
+      "--no-renames",
+      "-r",
+      "-z",
+      sha,
+    ])
+      .split("\0")
+      .filter(Boolean);
     return {
       sha,
       subject,
+      files,
       parents: parents.split(" ").filter(Boolean),
       authorName,
       authorEmail,

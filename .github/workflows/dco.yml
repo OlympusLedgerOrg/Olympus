@@ -34,7 +34,10 @@ name: DCO
 on:
   pull_request:
     branches: [main]
-    types: [opened, reopened, synchronize]
+    # `edited` covers a pull request retargeted to main, which gets no other
+    # event. It also runs on title and body edits, on purpose: a job skipped by
+    # an `if:` counts as passing for a required check.
+    types: [opened, reopened, synchronize, edited]
   workflow_dispatch:
     inputs:
       pr_number:
