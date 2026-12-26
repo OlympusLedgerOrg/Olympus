@@ -153,7 +153,7 @@ node. A headers file that arrives with the evidence is worth nothing.
 [`scripts/export_bitcoin_headers.py`](../../scripts/export_bitcoin_headers.py) writes
 this file from a Bitcoin Core node.
 
-### Optional hosted-provider agreement (observation only)
+### Optional hosted-provider agreement
 
 For operators without a locally validating node, the separate
 `scripts/export_bitcoin_provider_headers.py` command compares Chainstack Bitcoin
@@ -183,11 +183,24 @@ The existing v1 file remains unchanged, with a separate
 SHA-256 of the exact header manifest bytes. Preserve both. Provider
 agreement is **not independent fully validating Bitcoin Core evidence**;
 the sidecar is an operator observation, not signed provider testimony.
-The node and standalone verifier do not yet consume this provenance sidecar.
-Do **not** configure a provider export as a trusted Core manifest until the
-node's provenance-binding and status-label integration is available. Existing
-verified receipts identify an operator-pinned header, not independently
-established local full-node validation.
+To opt in on a node, explicitly select
+`OLYMPUS_ANCHOR_OTS_BITCOIN_HEADER_SOURCE=chainstack-and-blockstream`
+and set `OLYMPUS_ANCHOR_OTS_BITCOIN_HEADERS` to the exported manifest.
+Keep the adjacent sidecar with the exact filename ending in
+`.provenance.json`. Both are required and the node checks the sidecar's
+manifest SHA-256, source, per-height confirmation coverage and observation
+time; observations expire after 24 hours for new verifications. Regenerate
+both files to refresh (a transient mismatch fails closed). If the input was invalid
+at startup, configure valid inputs and restart before verification resumes. The node checks
+the OTS receipt against the operator-pinned PoW-validated header as before.
+A successful append-only verification records the sidecar SHA-256 and
+observation time in its receipt metadata. GODMODE labels this as an
+operator-pinned header with reported Chainstack + Blockstream agreement,
+not independent full-node validation. Historical rows remain generic; no
+old receipt is relabelled. Without explicit source mode a present sidecar
+is rejected rather than ignored. The standalone verifier still accepts
+v1 headers and requires its own trust in their source; it does not consume
+the sidecar. A sidecar's hash binding is not provider authentication.
 
 ### Checking a receipt
 

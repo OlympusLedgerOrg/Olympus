@@ -124,7 +124,13 @@ export interface AnchorReceipt {
   target: string;
   submitted_at: string;
   verified_at: string | null;
-  metadata: { phase?: string } | null;
+  metadata: {
+    phase?: string;
+    bitcoin_attestation_verified?: boolean;
+    bitcoin_header_source?: string;
+    bitcoin_provider_observation_digest?: string | null;
+    bitcoin_provider_observed_at_utc?: string | null;
+  } | null;
   receipt_bytes: number;
 }
 
