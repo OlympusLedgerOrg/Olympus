@@ -326,7 +326,8 @@ export default function GodmodeConsole({
           </h1>
           <p>Live view of this node. Read only: nothing here changes the ledger, keys or peers.</p>
           <p className="gm-summary" data-tone={summary.tone}>
-            {summary.ledger} {summary.bitcoin && <span>{summary.bitcoin}</span>}
+            {summary.ledger} {summary.bitcoin && <span>{summary.bitcoin}</span>}{" "}
+            {summary.rfc3161 && <span>{summary.rfc3161}</span>}
           </p>
         </div>
         <HealthStats {...props} />

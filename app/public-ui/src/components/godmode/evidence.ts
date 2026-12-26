@@ -48,7 +48,11 @@ export function bestReceipt(
 
 /** The strongest claim among at least one receipt. */
 export const strongest = (receipts: AnchorReceipt[]): ReceiptStage =>
-  STAGES[Math.max(...receipts.map((r) => STAGES.indexOf(receiptStage(r))))];
+  STAGES[
+    Math.max(
+      ...receipts.map((r) => STAGES.indexOf(r.anchor_kind === "ots" ? receiptStage(r) : "stored")),
+    )
+  ];
 
 const MEANING = {
   committed: "Written to this node's ledger.",
@@ -98,6 +102,26 @@ function checkpointStage(s: ConsoleSnapshot): Stage {
   };
 }
 
+/** RFC 3161 is a separate receipt, never a Bitcoin stage or verification verdict. */
+function rfc3161Status(s: ConsoleSnapshot): string {
+  const receipts = current(s.anchors);
+  const feeds = current(s.shards)?.map((x) => current(s.checkpoints[x.shard_id]));
+  if (!receipts || !feeds || feeds.includes(undefined)) return "RFC 3161: status unknown.";
+  const tips = feeds.filter((c): c is LatestCheckpoint => Boolean(c));
+  if (tips.length === 0) return "RFC 3161: no signed checkpoint yet.";
+  const covered = tips.filter((tip) =>
+    receipts.some((r) => r.anchor_kind === "rfc3161" && r.checkpoint_id === tip.checkpointId),
+  ).length;
+  if (covered === 0) {
+    return `RFC 3161: no receipt found in the latest ${count(RECEIPTS_READ)} receipts.`;
+  }
+  const stored =
+    tips.length === 1
+      ? "RFC 3161: receipt stored."
+      : `RFC 3161: receipts stored for ${count(covered)} of ${count(tips.length)} signed checkpoint tips.`;
+  return `${stored} Check offline before relying on these receipts.`;
+}
+
 function timestampStage(s: ConsoleSnapshot): Stage {
   const title = "Externally timestamped";
   const meaning = MEANING.timestamp;
@@ -108,7 +132,7 @@ function timestampStage(s: ConsoleSnapshot): Stage {
     return unknown(
       title,
       meaning,
-      "Receipts, or some shard's checkpoint, have no current reading.",
+      `Receipts, or some shard's checkpoint, have no current reading. ${rfc3161Status(s)}`,
     );
   }
   const tips = feeds.filter((c): c is LatestCheckpoint => Boolean(c));
@@ -117,7 +141,7 @@ function timestampStage(s: ConsoleSnapshot): Stage {
       title,
       meaning,
       label: "Nothing to timestamp",
-      note: "No signed checkpoint exists yet.",
+      note: `No signed checkpoint exists yet. ${rfc3161Status(s)}`,
       tone: "neutral",
     };
   }
@@ -128,7 +152,7 @@ function timestampStage(s: ConsoleSnapshot): Stage {
       title,
       meaning,
       label: "No receipt found",
-      note: `At least one shard's newest checkpoint has none in the latest ${count(RECEIPTS_READ)} receipts. Timestamp services are optional.`,
+      note: `At least one shard's newest checkpoint has none in the latest ${count(RECEIPTS_READ)} receipts. Timestamp services are optional. ${rfc3161Status(s)}`,
       tone: "warn",
     };
   }
@@ -139,7 +163,12 @@ function timestampStage(s: ConsoleSnapshot): Stage {
     attested: "The proof names a Bitcoin block that this node has not checked.",
     verified: "Matched a Bitcoin block header the operator pinned.",
   };
-  return { title, meaning, ...RECEIPT_LABEL[weakest], note: notes[weakest] };
+  return {
+    title,
+    meaning,
+    ...RECEIPT_LABEL[weakest],
+    note: `${notes[weakest]} ${rfc3161Status(s)}`,
+  };
 }
 
 export interface Summary {
@@ -147,6 +176,8 @@ export interface Summary {
   ledger: string;
   /** What Bitcoin says about it; absent when nothing is signed yet. */
   bitcoin?: string;
+  /** An RFC 3161 receipt can coexist with any Bitcoin state. */
+  rfc3161?: string;
   tone: Tone;
 }
 
@@ -166,7 +197,7 @@ function bitcoinStage(s: ConsoleSnapshot): ReceiptStage | "none" | null {
     if (!tip) return null;
     const own = newest.filter((r) => r.checkpoint_id === tip.checkpointId);
     const calendars = own.filter((r) => r.anchor_kind === "ots");
-    const stage = own.length === 0 ? "none" : strongest(calendars.length > 0 ? calendars : own);
+    const stage = calendars.length > 0 ? strongest(calendars) : own.length > 0 ? "stored" : "none";
     weakest = Math.min(weakest, order.indexOf(stage));
   }
   return order[weakest];
@@ -211,6 +242,7 @@ export function deriveSummary(s: ConsoleSnapshot): Summary {
   return {
     ledger,
     bitcoin: stage ? bitcoin[stage] : "Timestamp status unknown.",
+    rfc3161: rfc3161Status(s),
     tone: stage === "verified" ? "ok" : "warn",
   };
 }

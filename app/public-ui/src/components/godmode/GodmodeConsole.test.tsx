@@ -311,6 +311,91 @@ describe("status sentence", () => {
   });
 });
 
+describe("RFC 3161 receipt status", () => {
+  const rows = "data" in base.anchors ? base.anchors.data : [];
+  const ready = (data: typeof rows) => ({ state: "ready", at: NOW, data }) as const;
+
+  it.each([
+    ["upgraded", "The Bitcoin proof names a block this node has not checked."],
+    ["verified", "Bitcoin timestamp verified."],
+  ])("keeps RFC 3161 visible with %s Bitcoin evidence", (phase, expected) => {
+    const singleShard = buildScenario("slow", NOW);
+    const own = "data" in singleShard.anchors ? singleShard.anchors.data : [];
+    const receipts = own.map((r) =>
+      r.anchor_kind === "ots"
+        ? { ...r, metadata: { phase }, verified_at: phase === "verified" ? r.submitted_at : null }
+        : r,
+    );
+    const withBitcoin = { ...singleShard, anchors: ready(receipts) };
+    expect(deriveSummary(withBitcoin).bitcoin).toBe(expected);
+    expect(deriveSummary(withBitcoin).rfc3161).toContain("RFC 3161: receipt stored.");
+    expect(deriveStages(withBitcoin)[2].note).toContain("RFC 3161: receipt stored.");
+    show(withBitcoin);
+    expect(
+      screen.getByText(/^Your record is committed and signed\./, { selector: "p" }),
+    ).toHaveTextContent("RFC 3161: receipt stored.");
+  });
+
+  it("reports an absent RFC 3161 receipt without changing the Bitcoin status", () => {
+    const s = { ...base, anchors: ready(rows.filter((r) => r.anchor_kind !== "rfc3161")) };
+    expect(deriveSummary(s).bitcoin).toBe("Bitcoin timestamp verified.");
+    expect(deriveSummary(s).rfc3161).toContain("RFC 3161: no receipt found");
+    expect(deriveStages(s)[2].note).toContain("RFC 3161: no receipt found");
+  });
+
+  it("does not count a historical or unrelated receipt towards every current shard", () => {
+    expect(deriveSummary(base).rfc3161).toContain(
+      "receipts stored for 1 of 2 signed checkpoint tips",
+    );
+    const rfc = rows.find((r) => r.anchor_kind === "rfc3161")!;
+    const withBoth = {
+      ...base,
+      anchors: ready([...rows, { ...rfc, checkpoint_id: "sample-county-records" }]),
+    };
+    expect(deriveSummary(withBoth).rfc3161).toContain(
+      "receipts stored for 2 of 2 signed checkpoint tips",
+    );
+    const historical = {
+      ...base,
+      anchors: ready(
+        rows.map((r) => (r.anchor_kind === "rfc3161" ? { ...r, checkpoint_id: "older" } : r)),
+      ),
+    };
+    expect(deriveSummary(historical).rfc3161).toContain("no receipt found");
+  });
+
+  it("does not infer current RFC 3161 status from stale or unavailable readings", () => {
+    const stale = {
+      ...base,
+      anchors: { state: "stale", data: rows, at: NOW, reason: "x" } as const,
+    };
+    expect(deriveSummary(stale).rfc3161).toBe("RFC 3161: status unknown.");
+    expect(deriveStages(stale)[2].note).toContain("RFC 3161: status unknown.");
+    expect(deriveStages({ ...base, checkpoints: {} })[2].note).toContain(
+      "RFC 3161: status unknown.",
+    );
+  });
+
+  it("does not turn an RFC 3161 receipt into a verified Bitcoin timestamp", () => {
+    const single = buildScenario("slow", NOW);
+    const own = "data" in single.anchors ? single.anchors.data : [];
+    const s = {
+      ...single,
+      anchors: ready(
+        own
+          .filter((r) => r.anchor_kind === "rfc3161")
+          .map((r) => ({
+            ...r,
+            verified_at: r.submitted_at,
+          })),
+      ),
+    };
+    expect(deriveSummary(s).rfc3161).toContain("RFC 3161: receipt stored.");
+    expect(deriveSummary(s).bitcoin).toContain("none is from Bitcoin");
+    expect(deriveStages(s)[2].label).toBe("Receipt stored");
+  });
+});
+
 describe("pipeline light", () => {
   const slow = buildScenario("slow", NOW);
   const failed = { state: "missing", kind: "failed", status: 500, reason: "x" } as const;
