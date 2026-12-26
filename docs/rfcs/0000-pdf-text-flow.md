@@ -94,6 +94,9 @@ last, with the same scale, clip and graphics state:
 - Color changes and tags stand between the words. The line ends with the color it began
   with.
 - Text raised or lowered by at most 0.6 em becomes a rise (`Ts`).
+- A font size kept in the text matrix counts as a font size, not as another scale. Some
+  sources, Cairo and Acrobat among them, write `7 0 0 7 x y Tm` at size 1 for a superscript.
+  When the matrix is the line's times one factor, the factor goes into the size and the rise.
 - `q`, `Q`, `cm` and clipping paths follow after the line, in their order.
 - A drawn shape, a picture or an optional-content tag (`/OC`) ends the line.
 
