@@ -8,6 +8,15 @@
 
 name: "Olympus Code Scanning config"
 
+# docs/verify/index.html is build output: app/public-ui/public-verify/build.mjs
+# bundles and minifies it, so quality rules there report minifier style and
+# dependency code (alerts 503, 504 and 505). Its own sources stay scanned:
+# app/public-ui/public-verify/ and verifiers/javascript/. The bundled @noble
+# library code is not scanned anywhere else in this repository. CI rebuilds the
+# page and fails if the committed copy differs from its sources.
+paths-ignore:
+  - docs/verify/index.html
+
 # Previously this file held a `js/clear-text-storage-of-sensitive-information`
 # exclusion covering `app/public-ui/src/lib/storage.ts` and the old
 # "persist secrets to localStorage with a documented CWE-312 trade-off"
