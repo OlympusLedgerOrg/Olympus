@@ -5,6 +5,7 @@ import { SkinProvider } from "../skins/SkinProvider";
 
 vi.mock("../lib/storage", () => ({
   hasStoredAdminKey: vi.fn(),
+  getStoredApiKey: vi.fn(() => ""),
 }));
 
 // Heavy / animated subcomponents are excluded from coverage in phase 4 and
@@ -82,11 +83,11 @@ describe("<Layout>", () => {
     expect(screen.getByText(/not permanent public-interest records/i)).toBeInTheDocument();
   });
 
-  it("shows KEYS for operator key entry before an admin key is stored", () => {
+  it("hides KEYS before an admin session is confirmed", () => {
     mockedHasStoredAdminKey.mockReturnValue(false);
     renderLayout("/");
     expect(screen.getByRole("link", { name: /VERIFY/i })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /^KEYS$/i })).toHaveAttribute("href", "/keys");
+    expect(screen.queryByRole("link", { name: /^KEYS$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /^USERS$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /^SBTs$/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /^GODMODE$/i })).not.toBeInTheDocument();
@@ -95,7 +96,7 @@ describe("<Layout>", () => {
   it("reveals USERS and SBTs when an admin key is stored, but not GODMODE by itself", () => {
     mockedHasStoredAdminKey.mockReturnValue(true);
     renderLayout("/");
-    expect(screen.getByRole("link", { name: /^KEYS$/i })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /^KEYS$/i })).not.toBeInTheDocument();
     expect(screen.getByRole("link", { name: /^USERS$/i })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /^SBTs$/i })).toBeInTheDocument();
     // GODMODE follows the server-confirmed session key, not the operator key.
@@ -111,11 +112,11 @@ describe("<Layout>", () => {
 
   it("highlights the active nav link based on the current route", () => {
     mockedHasStoredAdminKey.mockReturnValue(true);
-    renderLayout("/keys");
-    const keysLink = screen.getByRole("link", { name: /^KEYS$/i });
+    renderLayout("/admin/users");
+    const keysLink = screen.getByRole("link", { name: /^USERS$/i });
     const verifyLink = screen.getByRole("link", { name: /VERIFY/i });
     // Assert the active/inactive distinction without hardcoding the skin's
-    // accent colour: the active link (current route = /keys) must render a
+    // accent colour: the active link (current route = /admin/users) must render a
     // different colour than an inactive one. Decouples the test from the
     // concrete RGB value the SkinProvider happens to use. Read the inline
     // declaration, not getComputedStyle: jsdom >= 31 resolves var() there,

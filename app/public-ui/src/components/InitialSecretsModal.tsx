@@ -20,7 +20,7 @@ type SessionUse = "loaded" | "kept" | "rejected";
 
 const SESSION_NOTE: Record<SessionUse, string> = {
   loaded:
-    "Loaded into this session, so the IngestPage / KEYS pages pick it up automatically. It is held in memory only — never written to disk or browser storage — so reloading or restarting the app clears it. Save an external copy now.",
+    "Loaded into this session, so the ingest page picks it up automatically. It is held in memory only — never written to disk or browser storage — so reloading or restarting the app clears it. Save an external copy now.",
   kept: "Not loaded into this session: you are already using another API key, and that one stays in use. Save an external copy of this key now.",
   rejected:
     "This key was rejected as malformed and is NOT loaded into the session. Pasting it into an API key field will not help — those fields apply the same check. Generate a replacement key (the expected form is 64 hexadecimal characters, optionally prefixed oly_) before relying on this account.",

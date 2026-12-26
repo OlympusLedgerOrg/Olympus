@@ -7,24 +7,23 @@ vi.mock("../lib/api", () => ({
 }));
 vi.mock("../lib/storage", () => ({
   getStoredApiKey: vi.fn(() => ""),
-  getStoredAdminKey: vi.fn(() => ""),
-  setStoredAdminKey: vi.fn(),
 }));
 
 import { apiFetch } from "../lib/api";
-import { getStoredAdminKey, getStoredApiKey, setStoredAdminKey } from "../lib/storage";
+import { getStoredApiKey } from "../lib/storage";
 import AdminPage from "./AdminPage";
 
 const mockedApiFetch = vi.mocked(apiFetch);
 const mockedGetStoredApiKey = vi.mocked(getStoredApiKey);
-const mockedGetStoredAdminKey = vi.mocked(getStoredAdminKey);
-const mockedSetStoredAdminKey = vi.mocked(setStoredAdminKey);
+// Real whoami and key replacement behavior are covered in Layout.godmode.test.tsx.
+vi.mock("../hooks/useWhoAmI", () => ({
+  useWhoAmI: () => ({}),
+  isConfirmedAdmin: () => true,
+}));
 
 beforeEach(() => {
   mockedApiFetch.mockReset();
-  mockedGetStoredApiKey.mockReturnValue("");
-  mockedGetStoredAdminKey.mockReturnValue("");
-  mockedSetStoredAdminKey.mockReset();
+  mockedGetStoredApiKey.mockReturnValue("admin-key");
   // navigator.clipboard isn't implemented in jsdom — stub so CopyField's
   // click handler doesn't throw and the surrounding flow keeps running.
   Object.defineProperty(navigator, "clipboard", {
@@ -53,35 +52,22 @@ describe("<AdminPage>", () => {
     expect(screen.getByText("oly_existing_key")).toBeInTheDocument();
   });
 
-  it("hides the YOUR API KEY block when no stored API key is set", () => {
+  it("does not show an admin key entry field", () => {
     render(<AdminPage />);
-    expect(screen.queryByText("ACTIVE KEY")).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/admin key/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Using your signed-in admin session/i)).toBeInTheDocument();
   });
 
-  it("pre-fills the admin-key field from getStoredAdminKey", () => {
-    mockedGetStoredAdminKey.mockReturnValue("admin-key-from-storage");
+  it("refuses issuance if the session key is cleared", async () => {
     render(<AdminPage />);
-    const adminInput = screen.getByPlaceholderText(/admin key/i) as HTMLInputElement;
-    expect(adminInput.value).toBe("admin-key-from-storage");
-  });
-
-  it("leaves the admin field empty even with a stored API key", () => {
-    mockedGetStoredApiKey.mockReturnValue("oly_system_key");
-    mockedGetStoredAdminKey.mockReturnValue("");
-    render(<AdminPage />);
-    const adminInput = screen.getByPlaceholderText(/admin key/i) as HTMLInputElement;
-    expect(adminInput).toHaveValue("");
-  });
-
-  it("validates that admin key is required before issuing", async () => {
-    render(<AdminPage />);
+    mockedGetStoredApiKey.mockReturnValue("");
     await userEvent.click(screen.getByRole("button", { name: /ISSUE KEY/i }));
-    expect(await screen.findByText(/Admin key required/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Admin session required/i)).toBeInTheDocument();
     expect(mockedApiFetch).not.toHaveBeenCalled();
   });
 
   it("validates that email is required", async () => {
-    mockedGetStoredAdminKey.mockReturnValue("admin-x");
+    mockedGetStoredApiKey.mockReturnValue("admin-x");
     render(<AdminPage />);
     await userEvent.click(screen.getByRole("button", { name: /ISSUE KEY/i }));
     expect(await screen.findByText(/Email required/i)).toBeInTheDocument();
@@ -89,7 +75,7 @@ describe("<AdminPage>", () => {
   });
 
   it("rejects passwords shorter than 12 characters", async () => {
-    mockedGetStoredAdminKey.mockReturnValue("admin-x");
+    mockedGetStoredApiKey.mockReturnValue("admin-x");
     render(<AdminPage />);
     await userEvent.type(screen.getByPlaceholderText(/user@example.com/i), "u@x.com");
     const pwInput = screen
@@ -103,7 +89,7 @@ describe("<AdminPage>", () => {
   });
 
   it("submits a valid issue request and renders the issued credentials", async () => {
-    mockedGetStoredAdminKey.mockReturnValue("admin-key");
+    mockedGetStoredApiKey.mockReturnValue("admin-key");
     mockedApiFetch.mockResolvedValue({
       email: "user@example.com",
       api_key: "oly_minted",
@@ -130,11 +116,10 @@ describe("<AdminPage>", () => {
 
     expect(await screen.findByText(/KEY ISSUED/i)).toBeInTheDocument();
     expect(screen.getByText("oly_minted")).toBeInTheDocument();
-    expect(mockedSetStoredAdminKey).toHaveBeenCalledWith("admin-key");
   });
 
   it("surfaces an error message when apiFetch rejects", async () => {
-    mockedGetStoredAdminKey.mockReturnValue("admin-key");
+    mockedGetStoredApiKey.mockReturnValue("admin-key");
     mockedApiFetch.mockRejectedValue(new Error("server says no"));
 
     render(<AdminPage />);
@@ -146,7 +131,7 @@ describe("<AdminPage>", () => {
   });
 
   it("READ ONLY preset clamps scopes to read + verify", async () => {
-    mockedGetStoredAdminKey.mockReturnValue("admin-key");
+    mockedGetStoredApiKey.mockReturnValue("admin-key");
     mockedApiFetch.mockResolvedValue({
       email: "u@x.com",
       api_key: "oly_x",
@@ -167,7 +152,7 @@ describe("<AdminPage>", () => {
   });
 
   it("ADMIN preset includes the admin scope and bumps role to admin", async () => {
-    mockedGetStoredAdminKey.mockReturnValue("admin-key");
+    mockedGetStoredApiKey.mockReturnValue("admin-key");
     mockedApiFetch.mockResolvedValue({
       email: "u@x.com",
       api_key: "oly_x",
@@ -190,7 +175,7 @@ describe("<AdminPage>", () => {
   });
 
   it("toggling an individual scope chip flips its membership in the request", async () => {
-    mockedGetStoredAdminKey.mockReturnValue("admin-key");
+    mockedGetStoredApiKey.mockReturnValue("admin-key");
     mockedApiFetch.mockResolvedValue({
       email: "u@x.com",
       api_key: "oly_x",
