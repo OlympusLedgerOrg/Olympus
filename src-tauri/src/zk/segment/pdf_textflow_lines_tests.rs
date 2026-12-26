@@ -242,6 +242,30 @@ fn what_ends_a_line() {
 }
 
 #[test]
+fn a_font_size_in_the_text_matrix_joins() {
+    // As Cairo and Acrobat write a superscript.
+    let source = "BT /F1 1 Tf 12 0 0 12 72 720 Tm (a) Tj 6 0 0 6 78.672 724.8 Tm .1 Ts (b) Tj \
+                  0 Ts 12 0 0 12 82.008 720 Tm (c) Tj ET";
+    let written = rewrite(source).unwrap();
+    for part in ["[(a)] TJ\n[0 0] TJ\n/F1 0.5 Tf\n", "/F1 1 Tf\n0 Ts\n[(c)]"] {
+        assert!(written.contains(part), "{written}");
+    }
+    assert_eq!(assert_paints_the_same(source), (3 + 1, 1));
+    // One matrix for every way to split a size, slanted text included.
+    let slanted = "BT /F1 1 Tf 12 0 3 12 72 720 Tm (a) Tj /F1 4 Tf 2 0 .5 2 79 723 Tm (b) Tj ET";
+    assert_eq!(assert_paints_the_same(slanted), (2 + 1, 1));
+    for (matrix, reason) in [
+        ("9 0 0 12", "narrower"),
+        ("12 0 0 -12", "upside down"),
+        ("12 0 3 12", "slanted"),
+    ] {
+        let source =
+            format!("BT /F1 1 Tf 12 0 0 12 72 720 Tm (a) Tj {matrix} 78.672 720 Tm (b) Tj ET");
+        assert_eq!(assert_paints_the_same(&source), (2 + 1, 2), "{reason}");
+    }
+}
+
+#[test]
 fn everything_else_is_kept_and_ends_the_line() {
     let image = "BI /W 1 /H 1 ID \x01(Tj EI";
     assert_eq!(
@@ -364,7 +388,7 @@ fn painted(content: &str) -> Painted {
                 let (x, y) = (ctm[0] * x + ctm[2] * y + ctm[4], ctm[3] * y + ctm[5]);
                 if code != b' ' {
                     let letter = char::from(code).to_string();
-                    self.paint(&letter, [x, y, state.size, state.th]);
+                    self.paint(&letter, [x, y, state.size * a, state.th]);
                 }
                 pen += state.advance(u32::from(code))?;
             }
@@ -444,7 +468,8 @@ fn joining_changes_nothing_that_is_painted() {
                 content.push(' ');
             }
             let (x, y) = (72 + 12 * piece, 720 + [0, 0, 3][next(3)]);
-            content += &format!("BT /F1 10 Tf 1 0 0 1 {x} {y} Tm (ab) Tj ET ");
+            let size = ["10 Tf 1 0 0 1", "1 Tf 10 0 0 10", "2 Tf 3 0 0 3"][next(3)];
+            content += &format!("BT /F1 {size} {x} {y} Tm (ab) Tj ET ");
         }
         lines += assert_paints_the_same(&content).1;
         pieces += 8;
