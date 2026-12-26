@@ -27,7 +27,8 @@ without transferring ownership from contributors.
 
 ## Detailed design
 
-- The draft agreement identifies the proposed recipient, gives explicit
+- The draft agreement identifies Anthony Nay Smith Jr as the proposed recipient,
+  gives explicit
   commercial and alternative licensing rights, covers only grantable patent
   claims, and preserves contributor ownership and existing public licenses.
   It does not confer project governance rights.
@@ -103,8 +104,9 @@ terms and the authorized governance transition.
 
 ## Unresolved questions and adoption checklist
 
-- Confirm the legal identity of the project recipient and intended lawful
-  successor provisions; the GitHub account name alone is not a legal entity.
+- The maintainer supplied Anthony Nay Smith Jr as the proposed recipient.
+  Confirm the recipient's authority and intended lawful successor provisions;
+  the GitHub account name alone is not a legal entity.
 - Obtain independent legal review, including the scope of patent grants,
   commercial sublicensing, signatures, and handling of records and privacy.
 - Complete the governance review: open for at least seven days, then record
