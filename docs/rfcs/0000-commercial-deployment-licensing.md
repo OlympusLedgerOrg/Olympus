@@ -10,10 +10,12 @@
 
 Propose a prospective Business Source License 1.1 (`BUSL-1.1`) for the
 first-party Olympus production node and desktop runtime while keeping the
-protocol, shared cryptographic libraries, dataset tooling and independent
-verifiers under Apache 2.0. Revenue from
-supported deployments and integration would fund independent audits,
-maintenance and development.
+protocol, shared cryptographic libraries, document parsers, redaction
+segmenters, dataset tooling and independent verifiers under Apache 2.0. The
+commercial boundary is running the node in production, not interpreting a
+document or independently verifying its proof. Revenue from supported
+deployments and integration would fund independent audits, maintenance and
+development.
 
 The current project license and contribution policy remain in force during
 review. This RFC is a proposal under [governance](../project/governance.md), subject to
@@ -27,8 +29,9 @@ the governance review window and approval before any licensing cutover.
 | `crates/olympus-crypto/`, `crates/olympus-manifest/`, `crates/olympus-canonical-wasm/` | Apache-2.0 |
 | `verifiers/`, `clients/`, `proofs/zkvm/` | Apache-2.0 |
 | `docs/compliance/` | Apache-2.0 |
-| First-party application code in `src-tauri/`, `migrations/`, `migrations-sqlite/` and `app/public-ui/` | BUSL-1.1, with explicitly identified Apache-2.0 verifier and shared redaction primitives |
-| `fuzz/`, and the `src-tauri/src/zk/` parser files it compiles by path | Apache-2.0 |
+| First-party application code in `src-tauri/`, `migrations/`, `migrations-sqlite/` and `app/public-ui/` | BUSL-1.1, except the document parsers and redaction segmenters below and explicitly identified Apache-2.0 verifier modules |
+| Document parsers and redaction segmenters: `pdf_*.rs`, `segment.rs` and `segment/` under `src-tauri/src/zk/` | Apache-2.0 |
+| `fuzz/` | Apache-2.0 |
 | Repository tooling and packaging in `tools/`, `scripts/` and `docker/` | Apache-2.0 |
 | Vendored code, fonts and other third-party components | Existing applicable licenses |
 | Future enterprise functionality | BUSL-1.1 for node-side enterprise functionality, once implemented |
@@ -40,10 +43,13 @@ or changing proof formats. The table is a proposal, not a complete inventory:
 any first-party path it does not name must be classified before the cutover
 (see [Transition](#transition), step 3).
 
-`fuzz/` has its own Cargo workspace but mounts the document parsers directly
-from `src-tauri/src/zk/` (`fuzz/src/lib.rs`), so its license cannot be settled
-separately from theirs. Keeping the harness Apache-2.0 means those parser files,
-including the redaction segmenters, stay Apache-2.0 or move to an Apache crate.
+The document parsers and redaction segmenters stay Apache-2.0 wherever they
+live, so that anyone can interpret a document and see how it divides into
+redactable units without the node. Most of them already compile outside the desktop crate:
+`fuzz/` mounts them by path (`fuzz/src/lib.rs`). The exception is
+`pdf_redaction_warnings.rs`, which imports types from the node's redaction API;
+that dependency must be removed, or the types made Apache-2.0, before the
+cutover.
 
 ### Proposed license parameters (not effective terms)
 
@@ -91,7 +97,9 @@ products, and managed ledger hosting, would require a separate commercial
 license. The relevant use is the deployed runtime, whether driven by the
 desktop UI, CLI, SDK or direct HTTP. Charging for the use of the Licensed
 Work must not restrict the independently Apache-licensed protocol, components
-or independent implementations.
+or independent implementations. Interpreting a document with the Apache parsers,
+or verifying a proof, never requires a commercial license, including for a
+business.
 
 This is a proposed description of the Additional Use Grant, not the final
 legal clause. Counsel should resolve the scope of mixed-purpose organizations,
@@ -128,11 +136,12 @@ parallel, with the applicable review window preserved:
 2. Map the Apache dependency graph and separate shared proof and verification
    logic from the node. In particular inspect browser verifier modules under
    `app/public-ui/`, file-only `olympus-trust` verification commands under
-   `src-tauri/`, and the deterministic redaction segmenters in the node. Prefer
-   extraction to an Apache crate or library; if extraction is not yet practical,
-   identify exact Apache paths with explicit notices and a standalone build
-   that does not require BUSL-only code. Do not assume the entire UI or node
-   directory can safely be relicensed by a single wildcard.
+   `src-tauri/`, and the document parsers and redaction segmenters under
+   `src-tauri/src/zk/`, which stay Apache-2.0. Prefer extraction to an Apache
+   crate or library; if extraction is not yet practical, identify exact Apache
+   paths with explicit notices and a standalone build that does not require
+   BUSL-only code. Do not assume the entire UI or node directory can safely be
+   relicensed by a single wildcard.
 3. Prepare the actual licensing diff on a separate draft PR: exact path-level
    coverage, authoritative license texts with final parameters, package and
    per-file SPDX metadata, preserved third-party notices, and README, governance,
