@@ -49,8 +49,12 @@ describe("<ProofCard>", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Export proof image" })).toBeEnabled(),
     );
-    expect(screen.getByRole("img")).toHaveAccessibleName(/Bitcoin timestamp: Not checked/);
-    expect(screen.getByRole("img")).toHaveAccessibleName(/VALID, anchored to checkpoint abababab/);
+    expect(screen.getByRole("img")).toHaveAccessibleName(
+      /External timestamp \(Bitcoin\): Not checked/,
+    );
+    expect(screen.getByRole("img")).toHaveAccessibleName(
+      /VALID, Included in signed checkpoint abababab/,
+    );
   });
 
   it("offers no link, and no card at all for a failed check", () => {

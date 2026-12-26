@@ -204,7 +204,7 @@ describe("<RecordDetailPage>", () => {
     mockedVerifyProofBundle.mockResolvedValue(serverAnswer("verified") as never);
     renderAt("/record/pid-1");
     expect((await screen.findByText("VALID")).parentElement).toHaveTextContent(
-      "VALID anchored to checkpoint 6ad17ce3",
+      "VALID Included in signed checkpoint 6ad17ce3",
     );
     expect(mockedVerifyProofBundle).toHaveBeenCalledWith({
       proof_id: "pid-1",

@@ -14,7 +14,7 @@ describe("describeVerdict", () => {
   it("names the checkpoint whenever it says VALID", () => {
     const copy = say("verified");
     expect(copy.word).toBe("VALID");
-    expect(copy.basis).toBe("anchored to checkpoint 6ad17ce3…f99401");
+    expect(copy.basis).toBe("Included in signed checkpoint 6ad17ce3…f99401");
     expect(copy.headline).toBe("This file matches the record committed Dec 21, 2026");
   });
 

@@ -38,13 +38,27 @@ describe("buildProofCard", () => {
   it("repeats the verdict's word and names its checkpoint", () => {
     const card = buildProofCard(state(), "a.txt", witness(), [receipt()]);
     expect(card?.word).toBe("VALID");
-    expect(card?.basis).toContain("anchored to checkpoint 6ad17ce3");
+    expect(card?.basis).toContain("Included in signed checkpoint 6ad17ce3");
+    expect(rows(card)["History consistency"]).toBe("No history consistency proof in this export.");
     expect(rows(card).Checkpoint).toMatch(/^6ad17ce3….*, signed Dec \d+, 2026$/);
   });
 
   it("shows a pending Bitcoin timestamp as pending, never confirmed", () => {
     const card = buildProofCard(state(), "a.txt", witness(), [receipt()]);
-    expect(rows(card)["Bitcoin timestamp"]).toBe("Pending, not confirmed");
+    expect(rows(card)["External timestamp (Bitcoin)"]).toBe("Pending, not confirmed");
+  });
+
+  it("distinguishes confirmed, absent, and unknown external timestamps in the card", () => {
+    const verified = receipt({ verified_at: "2026-12-22T00:00:00Z" });
+    expect(
+      rows(buildProofCard(state(), "a.txt", witness(), [verified]))["External timestamp (Bitcoin)"],
+    ).toMatch(/^Confirmed/);
+    expect(
+      rows(buildProofCard(state(), "a.txt", witness(), []))["External timestamp (Bitcoin)"],
+    ).toBe("No receipt found");
+    expect(rows(buildProofCard(state(), "a.txt", witness()))["External timestamp (Bitcoin)"]).toBe(
+      "Not checked",
+    );
   });
 
   it("borrows no date or timestamp from a checkpoint the verdict did not name", () => {
@@ -52,7 +66,7 @@ describe("buildProofCard", () => {
       receipt({ verified_at: "2026-12-22T00:00:00Z" }),
     ]);
     expect(rows(card).Checkpoint).not.toContain("signed");
-    expect(rows(card)["Bitcoin timestamp"]).toBe("Not checked");
+    expect(rows(card)["External timestamp (Bitcoin)"]).toBe("Not checked");
   });
 
   it("says an unsigned record is unanchored and has nothing to timestamp", () => {
@@ -60,7 +74,7 @@ describe("buildProofCard", () => {
     const card = buildProofCard(pending, "a.txt", witness(), [receipt()]);
     expect(card?.word).toBe("UNANCHORED");
     expect(rows(card).Checkpoint).toBe("No signed checkpoint covers it yet");
-    expect(rows(card)["Bitcoin timestamp"]).toContain("no checkpoint to timestamp");
+    expect(rows(card)["External timestamp (Bitcoin)"]).toContain("no checkpoint to timestamp");
   });
 
   it("makes no card for a failed, missing or unanswered check", () => {

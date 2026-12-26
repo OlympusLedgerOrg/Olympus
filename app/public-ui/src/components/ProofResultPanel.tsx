@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import type { VerdictState } from "../lib/types";
-import { anchorOf, describeVerdict } from "../lib/verdictCopy";
+import { anchorOf, describeVerdict, historyProofCopy } from "../lib/verdictCopy";
 import CopyButton from "./CopyButton";
 import VerdictFrame from "./VerdictFrame";
 import { ApiError, getCheckpointBundle, getMonitorProof, isTauri, tauriInvoke } from "../lib/api";
@@ -134,6 +134,7 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
   const [evidenceStage, setEvidenceStage] = useState<"idle" | "loading" | "error">("idle");
   const [evidenceError, setEvidenceError] = useState<string | null>(null);
   const [savedTo, setSavedTo] = useState<string | null>(null);
+  const [savedSummary, setSavedSummary] = useState<string | null>(null);
   const [bundleStage, setBundleStage] = useState<"idle" | "loading" | "error">("idle");
   const [bundleError, setBundleError] = useState<string | null>(null);
 
@@ -160,6 +161,7 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
         JSON.stringify(witness, null, 2),
       );
       setSavedTo(saved);
+      setSavedSummary(saved ? historyProofCopy(null) : null);
       setEvidenceStage("idle");
     } catch (e) {
       // 404 = no committed snapshot for this hash; surface the server's detail.
@@ -196,6 +198,7 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
         JSON.stringify(bundle, null, 2),
       );
       setSavedTo(saved);
+      setSavedSummary(saved ? historyProofCopy(bundle.consistency) : null);
       setBundleStage("idle");
     } catch (e) {
       const msg =
@@ -309,7 +312,7 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
           type="button"
           disabled={!result.content_hash || evidenceStage === "loading"}
           onClick={onDownloadPathEvidence}
-          title="Download this record's signed snapshot path (the existence witness). Drop it into the Audit Proof tab to verify it offline: the path is folded and the signature checked in the browser."
+          title="Download this record's signed snapshot path (the existence witness). Drop it into the Audit Proof tab to verify it offline: the path is folded and the signature checked in the browser. No history consistency proof in this export."
         >
           {evidenceStage === "loading" ? "FETCHING_PATH..." : "DOWNLOAD_PATH_EVIDENCE"}
         </button>
@@ -318,13 +321,19 @@ export default function ProofResultPanel({ verdict }: { verdict: VerdictState })
             type="button"
             disabled={!result.content_hash || bundleStage === "loading"}
             onClick={onDownloadCheckpointBundle}
-            title="Export the covering checkpoint's v9 bundle (anchored at genesis) for offline verification. Uses your admin session; no key pasting."
+            title="Export the covering checkpoint’s v9 bundle with history consistency proof from genesis. Verify against your trusted checkpoint pin. External timestamp is a separate check."
           >
             {bundleStage === "loading" ? "EXPORTING_BUNDLE..." : "DOWNLOAD_CHECKPOINT_BUNDLE"}
           </button>
         )}
       </div>
-      {savedTo && <p style={{ marginTop: "0.5rem", fontSize: "0.65rem" }}>Saved to {savedTo}</p>}
+      {savedTo && (
+        <div role="status" style={{ marginTop: "0.5rem", fontSize: "0.75rem" }}>
+          <p>Saved to {savedTo}</p>
+          <p>{savedSummary}</p>
+          <p>External timestamp not checked by this export.</p>
+        </div>
+      )}
       {bundleStage === "error" && bundleError && (
         <p className="ods-error" style={{ marginTop: "0.5rem" }}>
           Checkpoint bundle export failed: {bundleError}

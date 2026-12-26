@@ -65,6 +65,23 @@ pin over the roster cap, evidence only); it is `null` when quorum is off
 without gating acceptance. Required mode gates federation advancement
 on quorum as well as consistency (ADR-0051).
 
+## Three distinct statuses
+
+The wire fields are unchanged. In a v9 checkpoint bundle, `anchoring:
+"anchored"` means a consistency proof is included, not that the recipient
+has verified it. In record path evidence (`GET /monitor/proof/{content_hash}`),
+`anchoring: "unanchored"` means there is no separate history-consistency
+proof, even when the record path and the checkpoint signature check.
+
+| Human-readable claim | Path evidence | Checkpoint bundle v9 |
+| --- | --- | --- |
+| Included in signed checkpoint | After verifying the record path and signature under the trusted checkpoint key. | Checkpoint and its append proof; a specific record still needs its inclusion path. |
+| History consistency proof included | No history consistency proof in this export. | Included when `consistency` is non-null; otherwise absent. Verify against the caller's independently trusted checkpoint pin before claiming history consistency. |
+| External timestamp pending / confirmed / none | Not checked in path evidence. | Not implied by the bundle's `anchoring` label. Check the separate timestamp receipt; a pending calendar receipt is not Bitcoin confirmation. |
+
+Neither export's producer label establishes an external time bound.
+`VALID` and `UNANCHORED` retain their verifier meanings below.
+
 ## Schema (v9)
 
 Integers the cryptography commits to are **strings** of canonical decimal
