@@ -41,6 +41,7 @@ vi.mock("@tauri-apps/api/core", () => {
 import { invoke } from "@tauri-apps/api/core";
 import {
   getRedactionManifest,
+  ApiError,
   describeRedaction,
   redactDocument,
   isTauri,
@@ -336,6 +337,44 @@ describe("useRedactionCreate flow", () => {
     expect(result.current.stage).toBe("error");
     expect(result.current.error).toMatch(/no manifest/);
     expect(result.current.manifest).toBeNull();
+  });
+
+  it("explains a typed manifest 404 without claiming the file is malformed, then loads a real manifest", async () => {
+    mockedManifest.mockRejectedValueOnce(
+      new ApiError(
+        404,
+        "No object-level redaction manifest matches this content_hash and selector.",
+      ),
+    );
+    const { result } = renderHook(() => useRedactionCreate());
+    await act(async () => {
+      await result.current.onFile(file(320));
+    });
+    expect(result.current.stage).toBe("error");
+    expect(result.current.error).toMatch(/^HTTP 404: Redaction unavailable/);
+    expect(result.current.error).toContain("malformed PDF");
+    expect(result.current.error).toContain("may not be committed");
+    expect(result.current.error).toContain("requires its original committed segments");
+    expect(result.current.manifest).toBeNull();
+    expect(mockedDescribe).not.toHaveBeenCalled();
+    expect(mockedRedact).not.toHaveBeenCalled();
+
+    mockedManifest.mockResolvedValueOnce(manifest([1, 2, 3], "pdf-xref-stream"));
+    await act(async () => {
+      await result.current.onFile(file(392, "valid.pdf"));
+    });
+    expect(result.current.error).toBeNull();
+    expect(result.current.manifest?.format).toBe("pdf-xref-stream");
+    expect(result.current.stage).toBe("idle");
+  });
+
+  it("does not mislabel a manifest selector conflict as a malformed PDF", async () => {
+    mockedManifest.mockRejectedValueOnce(new ApiError(409, "Multiple manifests"));
+    const { result } = renderHook(() => useRedactionCreate());
+    await act(async () => {
+      await result.current.onFile(file(320));
+    });
+    expect(result.current.error).toBe("HTTP 409: Multiple manifests");
   });
 
   it("toggles object ids in and out of the redacted set, kept sorted", async () => {
@@ -767,6 +806,21 @@ describe("useRedactionCreate Tauri path", () => {
     expect(result.current.stage).toBe("error");
     expect(result.current.error).toMatch(/no manifest/);
     expect(result.current.manifest).toBeNull();
+  });
+
+  it("explains the same manifest 404 on desktop without trying to issue a redaction", async () => {
+    mockedManifest.mockRejectedValueOnce(new ApiError(404, "No matching manifest"));
+    const { result } = renderHook(() => useRedactionCreate());
+    await act(async () => {
+      await result.current.onFilePath("/abs/doc.pdf", "doc.pdf");
+    });
+    expect(result.current.stage).toBe("error");
+    expect(result.current.error).toMatch(/^HTTP 404: Redaction unavailable/);
+    expect(result.current.error).toContain("malformed PDF");
+    expect(result.current.error).toContain("Check the original file in Verify.");
+    expect(result.current.manifest).toBeNull();
+    expect(mockedTauriInvoke).not.toHaveBeenCalledWith("describe_by_path", expect.anything());
+    expect(mockedRedact).not.toHaveBeenCalled();
   });
 
   it("redact() runs the path-based flow, streams progress, and finishes done", async () => {

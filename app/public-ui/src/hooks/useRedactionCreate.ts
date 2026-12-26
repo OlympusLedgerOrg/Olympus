@@ -22,6 +22,7 @@
 import { useCallback, useRef, useState } from "react";
 import {
   getRedactionManifest,
+  ApiError,
   describeRedaction,
   redactDocument,
   isTauri,
@@ -96,6 +97,25 @@ const INITIAL: RedactionCreateState = {
   filePath: null,
 };
 
+/** Only a manifest lookup 404 gets this explanation. The lookup receives a
+ * hash, not the original bytes or a stored parser diagnosis, so do not infer
+ * that a missing manifest proves the PDF is malformed. */
+async function loadCommittedManifest(contentHash: string, apiKey?: string) {
+  try {
+    return await getRedactionManifest(contentHash, apiKey);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      throw new ApiError(
+        404,
+        "Redaction unavailable: no matching committed redaction manifest. " +
+          "The exact original file may not be committed, or its format or structure (such as a malformed PDF) could not be segmented at commitment. " +
+          "A committed file can still be verified, but a proof-bound redaction requires its original committed segments. Check the original file in Verify.",
+      );
+    }
+    throw error;
+  }
+}
+
 export function useRedactionCreate() {
   const [state, setState] = useState<RedactionCreateState>(INITIAL);
   // Raw original bytes kept in a ref — they can be multi-MB and never need to
@@ -140,7 +160,7 @@ export function useRedactionCreate() {
       const contentHash = await hashBytes(buf);
       if (fileReqId.current !== myReq) return;
       const apiKey = getStoredApiKey() || undefined;
-      const manifest = await getRedactionManifest(contentHash, apiKey);
+      const manifest = await loadCommittedManifest(contentHash, apiKey);
       if (fileReqId.current !== myReq) return;
       // ADR-0029 A2: enrich the checklist with object classifications + labels +
       // previews + placements. Best-effort — a failure leaves `descriptions`
@@ -211,7 +231,7 @@ export function useRedactionCreate() {
       const contentHash = await tauriInvoke<string>("hash_file_for_manifest", { path });
       if (!contentHash || fileReqId.current !== myReq) return;
       const apiKey = getStoredApiKey() || undefined;
-      const manifest = await getRedactionManifest(contentHash, apiKey);
+      const manifest = await loadCommittedManifest(contentHash, apiKey);
       if (fileReqId.current !== myReq) return;
       // ADR-0029 A.5-3: the desktop path has no bytes in JS, so it used to get
       // no labels at all. `describe_by_path` reads and encodes the file in Rust

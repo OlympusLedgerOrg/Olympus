@@ -350,7 +350,9 @@ describe("<IngestPage>", () => {
     // that does not exist for this record.
     await commitWith("object", committed(null));
     await screen.findByText(/COMMITTED TO LEDGER/i);
-    expect(screen.getByText(/could not be segmented for redaction/i)).toBeInTheDocument();
+    expect(screen.getByText(/could not be segmented for redaction/i)).toHaveTextContent(
+      "No redaction manifest was created.",
+    );
   });
 
   it("warns about an unsegmentable commit whichever granularity was asked for", async () => {
@@ -358,7 +360,9 @@ describe("<IngestPage>", () => {
     // conditioned on the request — unlike the two notices above it.
     await commitWith("word", committed(null));
     await screen.findByText(/COMMITTED TO LEDGER/i);
-    expect(screen.getByText(/could not be segmented for redaction/i)).toBeInTheDocument();
+    expect(screen.getByText(/could not be segmented for redaction/i)).toHaveTextContent(
+      "No redaction manifest was created.",
+    );
   });
 
   it("never warns when the operator did not ask for word granularity", async () => {
