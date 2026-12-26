@@ -371,4 +371,18 @@ describe("<IngestPage>", () => {
     await screen.findByText(/COMMITTED TO LEDGER/i);
     expect(screen.queryByText(/could not be applied/i)).not.toBeInTheDocument();
   });
+
+  it("chooser cancel clears the picker guard without focus returning (QA9)", () => {
+    render(<IngestPage />);
+    const input = getFileInput();
+    const clickSpy = vi.spyOn(input, "click");
+    const zone = screen.getByText(/DROP FILE HERE/i);
+    fireEvent.click(zone);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    fireEvent.click(zone);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    fireEvent(input, new Event("cancel"));
+    fireEvent.click(zone);
+    expect(clickSpy).toHaveBeenCalledTimes(2);
+  });
 });

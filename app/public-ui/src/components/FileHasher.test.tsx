@@ -188,4 +188,22 @@ describe("<FileHasher>", () => {
     fireEvent.click(region);
     expect(clickSpy).toHaveBeenCalledTimes(2);
   });
+
+  it("chooser cancel clears the guard without window focus returning (QA9)", () => {
+    render(<FileHasher onHash={vi.fn()} onProgress={vi.fn()} />);
+    const region = screen.getByRole("button");
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const clickSpy = vi.spyOn(input, "click");
+    fireEvent.click(region);
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    // GTK cancel in QA9 never returned window focus, so the focus-only
+    // clearing left the guard stuck until reload. The input's cancel
+    // event is the exit path that must clear it.
+    fireEvent(input, new Event("cancel"));
+    fireEvent.click(region);
+    expect(clickSpy).toHaveBeenCalledTimes(2);
+    // Double activation while open still opens exactly one.
+    fireEvent.click(region);
+    expect(clickSpy).toHaveBeenCalledTimes(2);
+  });
 });
