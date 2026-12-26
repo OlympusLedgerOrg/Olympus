@@ -115,7 +115,7 @@ fn trust_list(
 
 /// Make `next` the process's Active list, once Amendment 2's rule admits its
 /// windows after `prev`, as the node requires before it accepts a renewal.
-fn activate(prev: Option<&TrustListSnapshotV2>, next: &TrustListSnapshotV2) {
+async fn activate(prev: Option<&TrustListSnapshotV2>, next: &TrustListSnapshotV2) {
     if let Some(prev) = prev {
         next.check_history_carried_forward(prev)
             .expect("a renewal the node would accept");
@@ -124,11 +124,12 @@ fn activate(prev: Option<&TrustListSnapshotV2>, next: &TrustListSnapshotV2) {
         max_age: FreshnessLimit::Unset,
         max_lifetime: FreshnessLimit::Unset,
     };
-    runtime::install(Arc::new(SnapshotTrustResolver::new(
+    runtime::publish(Arc::new(SnapshotTrustResolver::new(
         next.clone(),
         snapshot_digest_v2(next),
         bounds,
-    )));
+    )))
+    .await;
 }
 
 #[tokio::test]
@@ -152,7 +153,7 @@ async fn a_renewal_that_carries_a_retired_key_forward_keeps_its_checkpoints() {
     // Two checkpoints under the first list, which grants the old key.
     let genesis = unix_now();
     let list_1 = trust_list(None, genesis, &[(&old, genesis, genesis + 3_600)]);
-    activate(None, &list_1);
+    activate(None, &list_1).await;
     ingest(h, &shard).await;
     let first = sign(&pool, &old, &shard).await.unwrap();
     ingest(h, &shard).await;
@@ -166,7 +167,7 @@ async fn a_renewal_that_carries_a_retired_key_forward_keeps_its_checkpoints() {
     let renewed = unix_now();
     let new_grant = (new.as_ref(), renewed, renewed + 3_600);
     let omits_old = trust_list(Some(&list_1), renewed, &[new_grant]);
-    activate(Some(&list_1), &omits_old);
+    activate(Some(&list_1), &omits_old).await;
     ingest(h, &shard).await;
     let stranded = sign(&pool, &new, &shard).await.unwrap_err();
     assert!(stranded.contains("no anchor verified"), "{stranded}");
@@ -178,7 +179,7 @@ async fn a_renewal_that_carries_a_retired_key_forward_keeps_its_checkpoints() {
 
     // One that keeps the old key's window, closed at the renewal, does not.
     let list_2 = trust_list(Some(&list_1), renewed, &carried);
-    activate(Some(&list_1), &list_2);
+    activate(Some(&list_1), &list_2).await;
     let refused = sign(&pool, &old, &shard).await.unwrap_err();
     assert!(refused.contains("does not grant"), "{refused}");
     let third = sign(&pool, &new, &shard).await.unwrap();
@@ -203,7 +204,7 @@ async fn a_renewal_that_carries_a_retired_key_forward_keeps_its_checkpoints() {
     // Dropping the key later revokes its history, without stranding a shard
     // that has a checkpoint under the new one.
     let list_3 = trust_list(Some(&list_2), renewed, &[new_grant]);
-    activate(Some(&list_2), &list_3);
+    activate(Some(&list_2), &list_3).await;
     let (status, body) = get(h, &bundle).await;
     assert_eq!(status, 409, "{body}");
     let detail = body["detail"].as_str().unwrap();
