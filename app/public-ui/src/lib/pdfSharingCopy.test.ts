@@ -137,7 +137,16 @@ describe("local PDF sharing rendering", () => {
     expect(source.render).toHaveBeenCalledWith(
       expect.objectContaining({ annotationMode: 0, background: "rgb(255,255,255)" }),
     );
+    expect(HTMLCanvasElement.prototype.toDataURL).toHaveBeenCalledTimes(3);
+    expect(HTMLCanvasElement.prototype.toDataURL).toHaveBeenCalledWith("image/jpeg", 0.6);
+    expect(result.pages.map((p) => [p.pixelWidth, p.pixelHeight])).toEqual([
+      [1224, 1584],
+      [1224, 1584],
+      [1224, 1584],
+    ]);
     expect(result.pages.map((p) => p.preview)).toEqual([preview, preview, preview]);
+    expect(result.pages.map((p) => p.jpeg)).toEqual([jpeg, jpeg, jpeg]);
+    assertImageOnlySharingCopy(result.pdf, result.pages);
     for (const value of sourceMetadata)
       expect(new TextDecoder().decode(result.pdf)).not.toContain(value);
     expect(destroy).toHaveBeenCalledTimes(1);

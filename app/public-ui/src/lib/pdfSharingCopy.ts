@@ -9,6 +9,9 @@ const MAX_PAGE_PIXELS = 4_000_000;
 const MAX_TOTAL_PIXELS = 100_000_000;
 const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 const SCALE = 2; // 144 DPI at the original page size.
+// Keep the raster resolution (including fine print); compress fresh page pixels
+// instead. The review preview and the embedded image use these exact bytes.
+const JPEG_QUALITY = 0.6;
 const encoder = new TextEncoder();
 
 export interface SharingPage {
@@ -250,7 +253,7 @@ export async function preparePdfSharingCopy(
           annotationMode: 0,
           background: "rgb(255,255,255)",
         }).promise;
-        const preview = canvas.toDataURL("image/jpeg", 0.95);
+        const preview = canvas.toDataURL("image/jpeg", JPEG_QUALITY);
         const prefix = "data:image/jpeg;base64,";
         if (!preview.startsWith(prefix)) throw new Error(`Could not encode page ${n} as JPEG.`);
         const decoded = atob(preview.slice(prefix.length));
