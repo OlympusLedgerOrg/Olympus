@@ -130,6 +130,12 @@ async fn both_ots_claim_stages_decode_the_persisted_lease_and_attempt_count() {
         block_hash_hex: "bc".repeat(32),
         block_time: 1_700_000_000,
         manifest_digest_hex: "de".repeat(32),
+        provider_observation: Some(
+            olympus_tauri_lib::anchoring::ots_bitcoin::ProviderObservation {
+                digest_hex: "fa".repeat(32),
+                observed_at_utc: "2026-12-26T04:00:00Z".to_owned(),
+            },
+        ),
     };
     append_verified_evidence(&pool, rows[0].id, rows[0].lease_token, &verification)
         .await
@@ -147,4 +153,16 @@ async fn both_ots_claim_stages_decode_the_persisted_lease_and_attempt_count() {
     assert_eq!(metadata["bitcoin_block_height"], 2);
     assert_eq!(metadata["bitcoin_merkle_root"], "9a".repeat(32));
     assert_eq!(metadata["bitcoin_block_hash"], "bc".repeat(32));
+    assert_eq!(
+        metadata["bitcoin_header_source"],
+        "chainstack-and-blockstream"
+    );
+    assert_eq!(
+        metadata["bitcoin_provider_observation_digest"],
+        "fa".repeat(32)
+    );
+    assert_eq!(
+        metadata["bitcoin_provider_observed_at_utc"],
+        "2026-12-26T04:00:00Z"
+    );
 }

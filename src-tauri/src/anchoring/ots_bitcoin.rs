@@ -70,6 +70,7 @@ struct TrustedHeader {
 pub struct TrustedBitcoinHeaders {
     headers: BTreeMap<u64, TrustedHeader>,
     manifest_digest: [u8; 32],
+    provider_observation: Option<ProviderObservation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,10 +80,139 @@ pub struct TrustedHeaderVerification {
     pub block_hash_hex: String,
     pub block_time: u32,
     pub manifest_digest_hex: String,
+    pub provider_observation: Option<ProviderObservation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderObservation {
+    pub digest_hex: String,
+    pub observed_at_utc: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProvenanceWire {
+    schema: String,
+    source: String,
+    independent_full_node_validation: bool,
+    observed_at_utc: String,
+    minimum_confirmations: u64,
+    chainstack_tip_before: u64,
+    blockstream_tip_before: u64,
+    chainstack_tip_after: u64,
+    blockstream_tip_after: u64,
+    confirmations: Vec<ConfirmationWire>,
+    manifest_sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConfirmationWire {
+    height: u64,
+    chainstack_confirmations_observed: u64,
+    blockstream_confirmations_observed: u64,
+}
+
+fn provenance_error(message: &str) -> TrustedHeaderError {
+    TrustedHeaderError::InvalidManifest(format!("provider observation: {message}"))
+}
+
+fn sidecar_path(path: &Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".provenance.json");
+    name.into()
+}
+
+fn load_provenance(
+    path: &Path,
+    required: bool,
+    bytes: &[u8],
+    heights: &BTreeMap<u64, TrustedHeader>,
+    now: time::OffsetDateTime,
+) -> Result<Option<ProviderObservation>, TrustedHeaderError> {
+    let sidecar = sidecar_path(path);
+    if !required {
+        return match std::fs::symlink_metadata(&sidecar) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            _ => Err(provenance_error(
+                "sidecar present or unreadable; select provider-pair mode explicitly",
+            )),
+        };
+    }
+    let raw = super::safe_file::read_bounded_regular_file(&sidecar, 64 * 1024)
+        .map_err(|_| provenance_error("missing, invalid or unreadable required sidecar"))?;
+    let p: ProvenanceWire =
+        serde_json::from_slice(&raw).map_err(|_| provenance_error("invalid sidecar JSON"))?;
+    if p.schema != "olympus-hosted-bitcoin-header-observation/v1"
+        || p.source != "chainstack-and-blockstream"
+        || p.independent_full_node_validation
+        || p.minimum_confirmations != 6
+        || p.manifest_sha256 != hex::encode(Sha256::digest(bytes))
+    {
+        return Err(provenance_error(
+            "unsupported source or manifest digest mismatch",
+        ));
+    }
+    let when = time::OffsetDateTime::parse(
+        &p.observed_at_utc,
+        &time::format_description::well_known::Rfc3339,
+    )
+    .map_err(|_| provenance_error("invalid observation time"))?;
+    if when.offset() != time::UtcOffset::UTC
+        || when > now + time::Duration::minutes(5)
+        || when < now - time::Duration::hours(24)
+    {
+        return Err(provenance_error(
+            "observation stale or in the future; refresh both providers",
+        ));
+    }
+    let cs_tip = p.chainstack_tip_before.min(p.chainstack_tip_after);
+    let bs_tip = p.blockstream_tip_before.min(p.blockstream_tip_after);
+    if [
+        p.chainstack_tip_before,
+        p.chainstack_tip_after,
+        p.blockstream_tip_before,
+        p.blockstream_tip_after,
+    ]
+    .iter()
+    .any(|tip| *tip > u64::from(u32::MAX))
+        || heights.len() > 100
+        || p.confirmations.len() != heights.len()
+    {
+        return Err(provenance_error("invalid observation bounds"));
+    }
+    for (height, count) in heights.keys().zip(&p.confirmations) {
+        let cs_depth = cs_tip.checked_sub(*height).and_then(|n| n.checked_add(1));
+        let bs_depth = bs_tip.checked_sub(*height).and_then(|n| n.checked_add(1));
+        if count.height != *height
+            || count.chainstack_confirmations_observed < 6
+            || count.blockstream_confirmations_observed < 6
+            || cs_depth.is_none_or(|n| n < count.chainstack_confirmations_observed)
+            || bs_depth != Some(count.blockstream_confirmations_observed)
+        {
+            return Err(provenance_error("confirmation range or depth mismatch"));
+        }
+    }
+    Ok(Some(ProviderObservation {
+        digest_hex: hex::encode(Sha256::digest(&raw)),
+        observed_at_utc: p.observed_at_utc,
+    }))
 }
 
 impl TrustedBitcoinHeaders {
     pub fn load(path: &Path) -> Result<Self, TrustedHeaderError> {
+        Self::load_for_source(path, false)
+    }
+
+    pub fn load_for_source(path: &Path, provider_pair: bool) -> Result<Self, TrustedHeaderError> {
+        Self::load_at(path, provider_pair, time::OffsetDateTime::now_utc())
+    }
+
+    fn load_at(
+        path: &Path,
+        provider_pair: bool,
+        now: time::OffsetDateTime,
+    ) -> Result<Self, TrustedHeaderError> {
         let bytes = super::safe_file::read_bounded_regular_file(path, MAX_MANIFEST_BYTES).map_err(
             |error| match error {
                 super::safe_file::SafeOperatorFileError::TooLarge { .. } => {
@@ -111,15 +241,29 @@ impl TrustedBitcoinHeaders {
         }
 
         let mut headers = BTreeMap::new();
-        let mut previous_height = None;
+        let mut previous_height: Option<u64> = None;
+        let mut previous_hash: Option<String> = None;
         for entry in manifest.headers {
             if previous_height.is_some_and(|previous| entry.height <= previous) {
                 return Err(TrustedHeaderError::InvalidManifest(
                     "headers must be strictly increasing by height".to_owned(),
                 ));
             }
-            previous_height = Some(entry.height);
             let header = validate_header(&entry)?;
+            if provider_pair {
+                if let (Some(height), Some(hash)) = (previous_height, previous_hash.as_ref()) {
+                    let mut parent =
+                        hex::decode(&entry.header_hex[8..72]).expect("validated header hex");
+                    parent.reverse();
+                    if height.checked_add(1) != Some(entry.height) || hex::encode(parent) != *hash {
+                        return Err(provenance_error(
+                            "provider header range is not a single linked chain",
+                        ));
+                    }
+                }
+            }
+            previous_height = Some(entry.height);
+            previous_hash = Some(entry.block_hash_hex.clone());
             if headers.insert(entry.height, header).is_some() {
                 return Err(TrustedHeaderError::InvalidManifest(format!(
                     "duplicate height {}",
@@ -128,9 +272,11 @@ impl TrustedBitcoinHeaders {
             }
         }
 
+        let provider_observation = load_provenance(path, provider_pair, &bytes, &headers, now)?;
         Ok(Self {
             headers,
             manifest_digest: *blake3::hash(&bytes).as_bytes(),
+            provider_observation,
         })
     }
 
@@ -152,6 +298,7 @@ impl TrustedBitcoinHeaders {
             block_hash_hex: header.block_hash_hex.clone(),
             block_time: header.block_time,
             manifest_digest_hex: hex::encode(self.manifest_digest),
+            provider_observation: self.provider_observation.clone(),
         })
     }
 
@@ -340,6 +487,102 @@ mod tests {
         .expect("write manifest");
         file.flush().expect("flush manifest");
         file
+    }
+
+    fn observation(path: &Path) -> serde_json::Value {
+        let manifest_bytes = std::fs::read(path).unwrap();
+        serde_json::json!({
+            "schema": "olympus-hosted-bitcoin-header-observation/v1",
+            "source": "chainstack-and-blockstream",
+            "independent_full_node_validation": false,
+            "observed_at_utc": "2026-12-26T04:00:00Z",
+            "minimum_confirmations": 6,
+            "chainstack_tip_before": 5,
+            "blockstream_tip_before": 5,
+            "chainstack_tip_after": 6,
+            "blockstream_tip_after": 6,
+            "confirmations": [{
+                "height": 0, "chainstack_confirmations_observed": 6,
+                "blockstream_confirmations_observed": 6
+            }],
+            "manifest_sha256": hex::encode(Sha256::digest(&manifest_bytes)),
+        })
+    }
+
+    fn write_observation(path: &Path, observation: &serde_json::Value) {
+        std::fs::write(sidecar_path(path), serde_json::to_vec(observation).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn provider_pair_requires_explicit_selection_and_bound_current_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("headers.json");
+        let file = manifest(GENESIS_HEADER, GENESIS_HASH);
+        std::fs::copy(file.path(), &path).unwrap();
+        let now = time::macros::datetime!(2026-12-26 04:30 UTC);
+        let root: [u8; 32] = hex::decode(GENESIS_MERKLE_ROOT)
+            .unwrap()
+            .try_into()
+            .unwrap();
+
+        let legacy = TrustedBitcoinHeaders::load_at(&path, false, now).unwrap();
+        assert!(legacy
+            .verify_attestation(0, &root)
+            .unwrap()
+            .provider_observation
+            .is_none());
+        assert!(TrustedBitcoinHeaders::load_at(&path, true, now).is_err());
+        let good = observation(&path);
+        write_observation(&path, &good);
+        assert!(TrustedBitcoinHeaders::load_at(&path, false, now).is_err());
+        let pair = TrustedBitcoinHeaders::load_at(&path, true, now).unwrap();
+        let verified = pair.verify_attestation(0, &root).unwrap();
+        let provenance = verified.provider_observation.unwrap();
+        assert_eq!(verified.block_hash_hex, GENESIS_HASH);
+        assert_eq!(
+            provenance.digest_hex,
+            hex::encode(Sha256::digest(std::fs::read(sidecar_path(&path)).unwrap()))
+        );
+        assert_eq!(provenance.observed_at_utc, "2026-12-26T04:00:00Z");
+        assert!(pair.verify_attestation(0, &[0; 32]).is_err());
+        assert!(
+            TrustedBitcoinHeaders::load_at(&path, true, now + time::Duration::hours(25)).is_err()
+        );
+        assert!(
+            TrustedBitcoinHeaders::load_at(&path, true, now - time::Duration::hours(1)).is_err()
+        );
+        for (field, value) in [
+            ("source", serde_json::json!("chainstack")),
+            ("independent_full_node_validation", serde_json::json!(true)),
+            ("manifest_sha256", serde_json::json!("00".repeat(32))),
+            ("minimum_confirmations", serde_json::json!(5)),
+            ("confirmations", serde_json::json!([])),
+            (
+                "confirmations",
+                serde_json::json!([{"height": 0, "chainstack_confirmations_observed": 5, "blockstream_confirmations_observed": 6}]),
+            ),
+            (
+                "confirmations",
+                serde_json::json!([{"height": 1, "chainstack_confirmations_observed": 6, "blockstream_confirmations_observed": 6}]),
+            ),
+            ("chainstack_tip_after", serde_json::json!(4)),
+            ("blockstream_tip_before", serde_json::json!(4)),
+        ] {
+            let mut bad = good.clone();
+            bad[field] = value;
+            write_observation(&path, &bad);
+            assert!(
+                TrustedBitcoinHeaders::load_at(&path, true, now).is_err(),
+                "{field}"
+            );
+        }
+        std::fs::write(sidecar_path(&path), b"not-json").unwrap();
+        assert!(TrustedBitcoinHeaders::load_at(&path, true, now).is_err());
+        write_observation(&path, &good);
+        let mut altered = std::fs::read(&path).unwrap();
+        altered.push(b' ');
+        std::fs::write(&path, altered).unwrap();
+        assert!(TrustedBitcoinHeaders::load_at(&path, true, now).is_err());
     }
 
     #[test]

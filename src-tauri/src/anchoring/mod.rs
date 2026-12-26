@@ -113,6 +113,8 @@ pub struct AnchoringConfig {
     /// calendar's claimed block height and Merkle root are unverified hearsay,
     /// so the upgrade cron still embeds them but never marks a receipt verified.
     pub ots_bitcoin_headers_path: Option<std::path::PathBuf>,
+    /// Explicit opt-in to hosted provider agreement; requires a hash-bound sidecar.
+    pub ots_bitcoin_provider_pair: bool,
     /// Cron interval in seconds for the periodic anchor task (audit H-A1),
     /// which also controls the delay between own-checkpoint attempts. Loaded
     /// from `OLYMPUS_ANCHOR_INTERVAL_SECS`, which always wins; unset (or
@@ -177,6 +179,7 @@ impl Default for AnchoringConfig {
             rekor_url: None,
             ots_calendars: Vec::new(),
             ots_bitcoin_headers_path: None,
+            ots_bitcoin_provider_pair: false,
             interval_secs: DEFAULT_INTERVAL_SECS,
         }
     }
@@ -235,10 +238,23 @@ impl AnchoringConfig {
         // Validate the manifest at startup rather than at the first cron tick,
         // so a typo or a corrupt export is an immediately visible boot error
         // instead of a silent "receipts never become verified" months later.
-        let ots_bitcoin_headers_path = std::env::var_os("OLYMPUS_ANCHOR_OTS_BITCOIN_HEADERS")
+        let source = std::env::var("OLYMPUS_ANCHOR_OTS_BITCOIN_HEADER_SOURCE");
+        let provider_pair = match source.as_deref() {
+            Ok("chainstack-and-blockstream") => Some(true),
+            Ok("operator-pinned") | Err(std::env::VarError::NotPresent) => Some(false),
+            _ => {
+                tracing::error!("Invalid OLYMPUS_ANCHOR_OTS_BITCOIN_HEADER_SOURCE; header verification disabled");
+                None
+            }
+        };
+        let ots_bitcoin_headers_path = provider_pair
+            .and_then(|_| std::env::var_os("OLYMPUS_ANCHOR_OTS_BITCOIN_HEADERS"))
             .and_then(|path| {
                 let path = std::path::PathBuf::from(path);
-                match ots_bitcoin::TrustedBitcoinHeaders::load(&path) {
+                match ots_bitcoin::TrustedBitcoinHeaders::load_for_source(
+                    &path,
+                    provider_pair.unwrap_or(false),
+                ) {
                     Ok(_) => Some(path),
                     Err(e) => {
                         tracing::error!(
@@ -261,6 +277,7 @@ impl AnchoringConfig {
             rekor_url,
             ots_calendars,
             ots_bitcoin_headers_path,
+            ots_bitcoin_provider_pair: provider_pair.unwrap_or(false),
             interval_secs,
         }
     }

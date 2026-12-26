@@ -126,6 +126,7 @@ pub fn spawn(
     http: Arc<reqwest::Client>,
     ots_calendars_configured: bool,
     trusted_headers_path: Option<PathBuf>,
+    provider_pair: bool,
 ) -> Option<JoinHandle<()>> {
     if !ots_calendars_configured && trusted_headers_path.is_none() {
         tracing::info!(
@@ -167,7 +168,7 @@ pub fn spawn(
                     }
                 }
                 if let Some(path) = trusted_headers_path.as_deref() {
-                    if let Err(e) = verify_all_upgraded_receipts(&pool, path).await {
+                    if let Err(e) = verify_all_upgraded_receipts(&pool, path, provider_pair).await {
                         tracing::warn!("ots evidence cron: verification stage failed: {}", e);
                     }
                 }
@@ -303,13 +304,14 @@ async fn upgrade_pending_receipts(pool: &PgPool, http: &reqwest::Client) -> Resu
 async fn verify_all_upgraded_receipts(
     pool: &PgPool,
     trusted_headers_path: &Path,
+    provider_pair: bool,
 ) -> Result<usize, String> {
     // Reload each tick so an operator can atomically replace the manifest with
     // newly confirmed headers without restarting Olympus. Invalid updates fail
     // closed before any row is leased or persisted as verified.
     let owned = trusted_headers_path.to_path_buf();
     let trusted_headers = tokio::task::spawn_blocking(move || {
-        super::ots_bitcoin::TrustedBitcoinHeaders::load(&owned)
+        super::ots_bitcoin::TrustedBitcoinHeaders::load_for_source(&owned, provider_pair)
     })
     .await
     .map_err(|e| format!("load trusted Bitcoin headers: task join failed: {e}"))?
@@ -411,7 +413,7 @@ mod tests {
         // No outbound calls; bail before touching the pool.
         let http = super::super::build_http_client(Duration::from_secs(5));
         let pool = sqlx::PgPool::connect_lazy("postgres://invalid/db").unwrap();
-        let handle = spawn(pool, http, false, None);
+        let handle = spawn(pool, http, false, None, false);
         assert!(handle.is_none());
     }
 
@@ -426,7 +428,8 @@ mod tests {
     async fn spawn_runs_upgrade_stage_without_trusted_headers() {
         let http = super::super::build_http_client(Duration::from_secs(5));
         let pool = sqlx::PgPool::connect_lazy("postgres://invalid/db").unwrap();
-        let handle = spawn(pool, http, true, None).expect("upgrade stage must still be scheduled");
+        let handle =
+            spawn(pool, http, true, None, false).expect("upgrade stage must still be scheduled");
         handle.abort();
     }
 
@@ -442,6 +445,7 @@ mod tests {
             http,
             false,
             Some(PathBuf::from("headers-manifest.json")),
+            false,
         )
         .expect("verification stage must still be scheduled");
         handle.abort();
