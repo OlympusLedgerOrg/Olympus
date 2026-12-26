@@ -27,14 +27,23 @@ the governance review window and approval before any licensing cutover.
 | `crates/olympus-crypto/`, `crates/olympus-manifest/`, `crates/olympus-canonical-wasm/` | Apache-2.0 |
 | `verifiers/`, `clients/`, `proofs/zkvm/` | Apache-2.0 |
 | `docs/compliance/` | Apache-2.0 |
-| First-party application code in `src-tauri/`, `migrations/` and `app/public-ui/` | BUSL-1.1, with explicitly identified Apache-2.0 verifier and shared redaction primitives |
+| First-party application code in `src-tauri/`, `migrations/`, `migrations-sqlite/` and `app/public-ui/` | BUSL-1.1, with explicitly identified Apache-2.0 verifier and shared redaction primitives |
+| `fuzz/`, and the `src-tauri/src/zk/` parser files it compiles by path | Apache-2.0 |
+| Repository tooling and packaging in `tools/`, `scripts/` and `docker/` | Apache-2.0 |
 | Vendored code, fonts and other third-party components | Existing applicable licenses |
 | Future enterprise functionality | BUSL-1.1 for node-side enterprise functionality, once implemented |
 
 The desktop application and headless node currently share the
 `olympus-desktop` Cargo package. No independent sequencer or enterprise package
 is assumed. This boundary can be implemented without introducing new services
-or changing proof formats.
+or changing proof formats. The table is a proposal, not a complete inventory:
+any first-party path it does not name must be classified before the cutover
+(see [Transition](#transition), step 3).
+
+`fuzz/` has its own Cargo workspace but mounts the document parsers directly
+from `src-tauri/src/zk/` (`fuzz/src/lib.rs`), so its license cannot be settled
+separately from theirs. Keeping the harness Apache-2.0 means those parser files,
+including the redaction segmenters, stay Apache-2.0 or move to an Apache crate.
 
 ### Proposed license parameters (not effective terms)
 
@@ -147,12 +156,10 @@ parallel, with the applicable review window preserved:
    independent verification remains possible without a node, payment or
    network access. No proof, crypto, wire-format or database change belongs
    in this licensing slice.
-7. After the cutover, finish production server mode, separate local operator,
-   authenticated business, optional public verification and federation surfaces,
-   and plan HTTPS transport by default only when federation is explicitly
-   enabled, with Tor optional. These are separate technical changes and have
-   independent security, interoperability and release gates. Do not represent
-   the existing evaluation-only headless node as deployable production software.
+7. Plan production server and federation work separately, after the cutover.
+   This RFC proposes no transport, trust-model or deployment change; those need
+   their own proposals and release gates. Do not represent the existing
+   evaluation-only headless node as deployable production software.
 
 The two review tracks are independent: the CLA has its own adoption requirements
 and records, and the licensing PR must not be merged before the licensing
