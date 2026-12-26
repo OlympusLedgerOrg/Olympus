@@ -729,6 +729,50 @@ pub(crate) fn may_issue_with(public_key: &SbtPqPublicKey, now_unix: i64) -> Resu
     may_issue_with_source(TrustConfig::load()?.source(), public_key, now_unix)
 }
 
+/// Identity of the Active snapshot a decision was made under: its sequence
+/// and digest, or `None` before genesis. Two tokens differ exactly when a
+/// successor (or the genesis) was published between the decisions.
+pub(crate) type SnapshotToken = Option<(u64, [u8; 32])>;
+
+pub(crate) fn snapshot_token(snapshot: Option<&Arc<SnapshotTrustResolver>>) -> SnapshotToken {
+    snapshot.map(|resolver| (resolver.snapshot_sequence(), resolver.snapshot_digest()))
+}
+
+/// The token of the snapshot this process currently serves.
+pub(crate) fn served_snapshot_token() -> SnapshotToken {
+    snapshot_token(crate::trust::runtime::active().as_ref())
+}
+
+/// Re-check issuance at commit time (#2512). `at_check` is the token of
+/// the snapshot [`may_issue_with`] was decided under; if a successor has
+/// been published since, the key must still be granted
+/// `CredentialAuthority` by the snapshot served now, or issuance refuses
+/// instead of acknowledging a credential scope checks would reject. The
+/// caller holds [`crate::trust::runtime::pin_served_snapshot`] across this
+/// check and the commit, so no successor can be published in between.
+pub(crate) fn revalidate_issue(
+    at_check: SnapshotToken,
+    public_key: &SbtPqPublicKey,
+    now_unix: i64,
+) -> Result<(), String> {
+    let config = TrustConfig::load()?;
+    revalidate_issue_with_source(at_check, config.source(), public_key, now_unix)
+}
+
+fn revalidate_issue_with_source(
+    at_check: SnapshotToken,
+    source: Source<'_>,
+    public_key: &SbtPqPublicKey,
+    now_unix: i64,
+) -> Result<(), String> {
+    if snapshot_token(source.snapshot) == at_check {
+        return Ok(());
+    }
+    may_issue_with_source(source, public_key, now_unix).map_err(|e| {
+        format!("trust list changed during issuance and {e}; credential not issued, retry")
+    })
+}
+
 fn may_issue_with_source(
     source: Source<'_>,
     public_key: &SbtPqPublicKey,
@@ -2019,6 +2063,38 @@ mod tests {
         let issuer =
             snapshot_resolver(&[(*local, &[TrustRole::CredentialAuthority], 0, 1_000)], 60);
         may_issue_with_source(after_genesis(None, &issuer), local, 60).unwrap();
+    }
+
+    #[test]
+    fn rotation_between_check_and_commit_is_revalidated() {
+        // #2512: the successor is published after the issuance check and
+        // before the row commits. Revalidation against the snapshot served
+        // at commit must refuse by name when it drops the issuer, and must
+        // not break issuance when it keeps the issuer.
+        let (local, _, _) = fixture();
+        let at_check =
+            snapshot_resolver(&[(*local, &[TrustRole::CredentialAuthority], 0, 1_000)], 60);
+        may_issue_with_source(after_genesis(None, &at_check), local, 60).unwrap();
+        let token = snapshot_token(Some(&at_check));
+
+        let dropped = snapshot_resolver(&[([9; 64], &CREDENTIAL_ROLES, 0, 1_000)], 60);
+        let e = revalidate_issue_with_source(token, after_genesis(None, &dropped), local, 60)
+            .unwrap_err();
+        assert!(e.contains("trust list changed during issuance"), "{e}");
+        assert!(e.contains("may not issue"), "{e}");
+
+        // A successor that keeps the issuer: issuance proceeds.
+        let kept = snapshot_resolver(
+            &[
+                (*local, &[TrustRole::CredentialAuthority], 0, 1_000),
+                ([9; 64], &CREDENTIAL_ROLES, 0, 1_000),
+            ],
+            60,
+        );
+        revalidate_issue_with_source(token, after_genesis(None, &kept), local, 60).unwrap();
+
+        // No rotation: the snapshot at commit is the one checked.
+        revalidate_issue_with_source(token, after_genesis(None, &at_check), local, 60).unwrap();
     }
 
     #[test]

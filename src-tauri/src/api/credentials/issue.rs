@@ -133,6 +133,10 @@ pub(super) async fn issue_credential(
         .public_key_bytes()
         .try_into()
         .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "SLH-DSA key"))?;
+    // Capture which snapshot this check is decided under, before deciding:
+    // a successor published from here on is caught by the commit-time
+    // revalidation below (#2512), never silently acknowledged.
+    let trust_at_check = super::pq::served_snapshot_token();
     super::pq::may_issue_with(&own_public_key, issued_at_unix)
         .map_err(|e| err(StatusCode::SERVICE_UNAVAILABLE, &e))?;
 
@@ -376,7 +380,26 @@ pub(super) async fn issue_credential(
         None
     };
 
+    // #2512: if a successor trust list was published after the issuance
+    // check above and it no longer grants this node's key, refuse instead
+    // of acknowledging a credential scope checks would reject. The pin
+    // holds the served snapshot still from this re-check through the
+    // commit, so no successor can land in between; publishing waits.
+    // Scope: this closes the window for snapshots this process serves. A
+    // successor another writer activated in the same database but this
+    // process has not published yet is picked up by the scheduler's next
+    // pass, as before.
+    let _snapshot_pin = crate::trust::runtime::pin_served_snapshot().await;
+    if let Err(reason) = super::pq::revalidate_issue(
+        trust_at_check,
+        &own_public_key,
+        crate::time_compat::unix_now(),
+    ) {
+        // Dropping `tx` rolls the insert back: no row is stored.
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE, &reason));
+    }
     tx.commit().await.map_err(db_err)?;
+    drop(_snapshot_pin);
 
     let row: CredentialRow = sqlx::query_as("SELECT * FROM key_credentials WHERE id = $1")
         .bind(&id)
