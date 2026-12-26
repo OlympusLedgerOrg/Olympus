@@ -130,7 +130,10 @@ describe("<AuditProofTab>", () => {
         serverReportsValid: true,
       },
     });
-    expect(screen.getByText(`✓ PATH_VERIFIED_OFFLINE — anchor ${label}`)).toBeInTheDocument();
+    expect(screen.getByText(`✓ Included in signed checkpoint — key ${label}`)).toBeInTheDocument();
+    expect(screen.getByText("No history consistency proof in this export.")).toBeInTheDocument();
+    expect(screen.getByText("External timestamp not checked by this export.")).toBeInTheDocument();
+    expect(screen.queryByText(/History consistency.*satisfied/)).not.toBeInTheDocument();
   });
 
   it("renders PATH_UNVERIFIED with the typed reason, whatever the server reported", () => {
@@ -147,6 +150,6 @@ describe("<AuditProofTab>", () => {
       },
     });
     expect(screen.getByText(/PATH_UNVERIFIED — record:root_mismatch/)).toBeInTheDocument();
-    expect(screen.queryByText(/PATH_VERIFIED_OFFLINE/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Included in signed checkpoint/)).not.toBeInTheDocument();
   });
 });

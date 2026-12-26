@@ -9,7 +9,7 @@
 import type { AnchorReceipt, MonitorProofResponse } from "./api";
 import { currentReceipts, parseUtc, receiptStage, type ReceiptStage } from "./nodeConsole";
 import type { VerdictState } from "./types";
-import { anchorOf, describeVerdict, shortRoot } from "./verdictCopy";
+import { anchorOf, describeVerdict, historyProofCopy, shortRoot } from "./verdictCopy";
 
 export interface ProofCard {
   title: string;
@@ -80,8 +80,9 @@ export function buildProofCard(
             ? `${shortRoot(anchor)}, signed ${day(Number(checkpoint.signedAtUnix) * 1000)}`
             : shortRoot(anchor),
       ],
+      ["History consistency", historyProofCopy(null)],
       [
-        "Bitcoin timestamp",
+        "External timestamp (Bitcoin)",
         anchor
           ? bitcoinStatus(checkpoint?.checkpointId ?? null, receipts)
           : "None. There is no checkpoint to timestamp",
@@ -113,7 +114,7 @@ function wrap(text: string, max: number): string[] {
 }
 
 export const CARD_WIDTH = 1000;
-export const CARD_HEIGHT = 620;
+export const CARD_HEIGHT = 660;
 
 /** A self-contained SVG: no external font, image or link. */
 export function cardSvg(card: ProofCard): string {
@@ -125,7 +126,7 @@ export function cardSvg(card: ProofCard): string {
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${CARD_WIDTH.toString()}" height="${CARD_HEIGHT.toString()}" viewBox="0 0 ${CARD_WIDTH.toString()} ${CARD_HEIGHT.toString()}" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif">`,
     `<rect width="100%" height="100%" fill="#050a07"/>`,
-    `<rect x="16" y="16" width="968" height="588" rx="18" fill="#08110c" stroke="${tone}" stroke-width="2"/>`,
+    `<rect x="16" y="16" width="968" height="628" rx="18" fill="#08110c" stroke="${tone}" stroke-width="2"/>`,
     text(52, 70, 20, "#4be36f", "OLYMPUS_PROTOCOL", `${mono} letter-spacing="4"`),
     text(52, 132, 34, "#ffffff", clip(card.title, 48), 'font-weight="600"'),
     ...headline.map((l, i) => text(52, 178 + i * 32, 25, "#dcebe0", l)),
@@ -137,16 +138,16 @@ export function cardSvg(card: ProofCard): string {
     text(270, 380, 18, "#ffffff", card.hash.slice(32), mono),
     ...card.rows.flatMap(([label, value], i) => [
       text(52, 418 + i * 36, 18, "#9db8a5", label),
-      text(270, 418 + i * 36, 18, "#ffffff", value),
+      text(305, 418 + i * 36, 18, "#ffffff", value),
     ]),
     text(
       52,
-      552,
+      592,
       16,
       "#9db8a5",
       "Checked by the node that holds this record. This picture is a summary,",
     ),
-    text(52, 575, 16, "#9db8a5", "not proof: check the path evidence file to confirm it yourself."),
+    text(52, 615, 16, "#9db8a5", "not proof: check the path evidence file to confirm it yourself."),
     "</svg>",
   ].join("");
 }
