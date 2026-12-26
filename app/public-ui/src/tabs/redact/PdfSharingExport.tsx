@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from "react";
+import { isTauri, tauriInvoke } from "../../lib/api";
 import { hashBytes } from "../../lib/blake3";
 import { downloadBlob } from "../../lib/download";
 import {
+  assertImageOnlySharingCopy,
   MAX_PDF_SHARING_INPUT,
   PDF_SHARING_NAME,
   preparePdfSharingCopy,
 } from "../../lib/pdfSharingCopy";
+
+type SharingSource = { name: string; size: number; read: () => Promise<ArrayBuffer> };
 
 type Candidate = Awaited<ReturnType<typeof preparePdfSharingCopy>> & {
   sourceHash: string;
@@ -15,7 +19,7 @@ type Candidate = Awaited<ReturnType<typeof preparePdfSharingCopy>> & {
 };
 
 export function PdfSharingExport() {
-  const [file, setFile] = useState<File | null>(null);
+  const [file, setFile] = useState<SharingSource | null>(null);
   const [candidate, setCandidate] = useState<Candidate | null>(null);
   const [busy, setBusy] = useState(false);
   const [reviewed, setReviewed] = useState(false);
@@ -31,6 +35,28 @@ export function PdfSharingExport() {
     setSaved(false);
   }
 
+  async function chooseNative() {
+    if (busy) return;
+    clear();
+    setFile(null);
+    setBusy(true);
+    try {
+      const picked = await tauriInvoke<{ name: string; path: string }>("pick_file_path", {});
+      if (!picked) return; // cancelled; do not reuse a previous selection
+      if (!/\.pdf$/i.test(picked.name)) throw new Error("Choose a redacted PDF.");
+      // The native picker grants the existing approval for this exact path.
+      // Reuse its bounded binary render read; never send the PDF to the API.
+      const bytes = await tauriInvoke<ArrayBuffer>("read_file_for_render", { path: picked.path });
+      if (!bytes) throw new Error("The selected PDF could not be read.");
+      if (bytes.byteLength > MAX_PDF_SHARING_INPUT)
+        throw new Error("Choose a redacted PDF up to 32 MiB.");
+      setFile({ name: picked.name, size: bytes.byteLength, read: async () => bytes });
+    } catch (e) {
+      setError(typeof e === "string" ? e : e instanceof Error ? e.message : "Could not open PDF.");
+    } finally {
+      setBusy(false);
+    }
+  }
   async function inspect() {
     if (!file || busy) return;
     clear();
@@ -38,7 +64,7 @@ export function PdfSharingExport() {
     try {
       if (!/\.pdf$/i.test(file.name) || file.size > MAX_PDF_SHARING_INPUT)
         throw new Error("Choose a redacted PDF up to 32 MiB.");
-      const bytes = new Uint8Array(await file.arrayBuffer());
+      const bytes = new Uint8Array(await file.read());
       const sourceHash = await hashBytes(bytes);
       const rendered = await preparePdfSharingCopy(bytes, (n, total) =>
         setProgress(`Rendered ${n} of ${total} pages.`),
@@ -56,10 +82,12 @@ export function PdfSharingExport() {
   function save() {
     if (!candidate || !reviewed || busy) return;
     try {
+      assertImageOnlySharingCopy(candidate.pdf, candidate.pages);
       downloadBlob(new Blob([candidate.pdf], { type: "application/pdf" }), PDF_SHARING_NAME);
       setSaved(true);
-    } catch {
-      setError("Could not start PDF download.");
+    } catch (e) {
+      setSaved(false);
+      setError(e instanceof Error ? e.message : "Could not start PDF download.");
     }
   }
 
@@ -70,7 +98,8 @@ export function PdfSharingExport() {
         Create a separate image-only PDF from the visible pages of an already redacted PDF. The new
         document contains fresh page images rather than source objects, text layers, original
         metadata, attachments, forms or annotations. Forms and annotation appearances are omitted.
-        Text search and accessibility are lost.
+        The export refuses unexpected PDF objects, metadata dictionaries, forms or revisions. Text
+        search and accessibility are lost.
       </p>
       <p className="mt-1">
         Visible sensitive information, duplicates in page pixels and OCR of visible text can remain.
@@ -78,19 +107,40 @@ export function PdfSharingExport() {
         redaction proof; preserve that artifact separately and commit a new record if this copy
         needs its own proof.
       </p>
-      <label className="mt-2 block">
-        Choose an already redacted PDF
-        <input
-          type="file"
-          accept=".pdf,application/pdf"
-          className="block"
-          disabled={busy}
-          onChange={(e) => {
-            setFile(e.target.files?.[0] ?? null);
-            clear();
-          }}
-        />
-      </label>
+      {isTauri() ? (
+        <div className="mt-2">
+          <button
+            type="button"
+            className="ods-btn"
+            disabled={busy}
+            onClick={() => void chooseNative()}
+          >
+            Choose an already redacted PDF
+          </button>
+          <p className="break-all" role="status">
+            {file?.name ?? "No file chosen"}
+          </p>
+        </div>
+      ) : (
+        <label className="mt-2 block">
+          Choose an already redacted PDF
+          <input
+            type="file"
+            accept=".pdf,application/pdf"
+            className="block"
+            disabled={busy}
+            onChange={(e) => {
+              const selected = e.target.files?.[0];
+              setFile(
+                selected
+                  ? { name: selected.name, size: selected.size, read: () => selected.arrayBuffer() }
+                  : null,
+              );
+              clear();
+            }}
+          />
+        </label>
+      )}
       <button
         type="button"
         className="ods-btn mt-2"

@@ -292,6 +292,15 @@ export default function RedactTab({ hook }: RedactTabProps) {
         />
       )}
 
+      {format?.startsWith("pdf-") && (
+        <p className="mt-2 text-xs">
+          This is a proof-bound PDF redaction, not a sanitized sharing copy. Metadata can still
+          identify the original author, title, creator/producer tools and creation/modification
+          dates. Forms, annotations, attachments and other source objects may remain. To discard
+          source PDF metadata, use Sanitize PDF for sharing after redacting; commit that separate
+          copy for its own proof.
+        </p>
+      )}
       {/* Recipient */}
       {hook.manifest && (
         <RecipientField recipientId={hook.recipientId} onChange={hook.setRecipientId} />

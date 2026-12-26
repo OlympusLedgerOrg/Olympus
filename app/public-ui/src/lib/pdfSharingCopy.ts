@@ -9,6 +9,9 @@ const MAX_PAGE_PIXELS = 4_000_000;
 const MAX_TOTAL_PIXELS = 100_000_000;
 const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 const SCALE = 2; // 144 DPI at the original page size.
+// Keep the raster resolution (including fine print); compress fresh page pixels
+// instead. The review preview and the embedded image use these exact bytes.
+const JPEG_QUALITY = 0.6;
 const encoder = new TextEncoder();
 
 export interface SharingPage {
@@ -118,6 +121,77 @@ export function writeImageOnlyPdf(pages: readonly SharingPage[]): Uint8Array<Arr
   return result;
 }
 
+/**
+ * Validate only our deliberately tiny, generated sharing-copy dialect.
+ * Consume every byte, including exact stream lengths and xref offsets. PDF
+ * parser recovery, extra dictionaries, orphan objects and trailing revisions
+ * are not accepted. JPEG payloads must be the exact fresh rendered images;
+ * this does not inspect the information visible in those pixels.
+ */
+export function assertImageOnlySharingCopy(bytes: Uint8Array, pages: readonly SharingPage[]): void {
+  const refuse = () => {
+    throw new Error("PDF sharing copy refused: unexpected PDF structure or metadata.");
+  };
+  if (
+    !pages.length ||
+    pages.length > MAX_PAGES ||
+    bytes.length > MAX_OUTPUT_BYTES ||
+    !pages.every(validPage)
+  )
+    refuse();
+
+  let cursor = 0;
+  const offsets: number[] = [];
+  function consume(expected: Uint8Array) {
+    if (cursor + expected.length > bytes.length) refuse();
+    for (let i = 0; i < expected.length; i++) {
+      if (bytes[cursor + i] !== expected[i]) refuse();
+    }
+    cursor += expected.length;
+  }
+  function literal(value: string) {
+    consume(encoder.encode(value));
+  }
+  function begin(id: number) {
+    offsets.push(cursor);
+    literal(`${id} 0 obj\n`);
+  }
+
+  literal("%PDF-1.4\n");
+  consume(Uint8Array.of(0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a));
+  begin(1);
+  literal("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+  begin(2);
+  literal(
+    `<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_, i) => `${3 + 3 * i} 0 R`).join(" ")}] >>\nendobj\n`,
+  );
+  for (const [i, page] of pages.entries()) {
+    const id = 3 + i * 3;
+    const w = page.width.toFixed(3);
+    const h = page.height.toFixed(3);
+    begin(id);
+    literal(
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /XObject << /Im0 ${id + 1} 0 R >> >> /Contents ${id + 2} 0 R >>\nendobj\n`,
+    );
+    begin(id + 1);
+    literal(
+      `<< /Type /XObject /Subtype /Image /Width ${page.pixelWidth} /Height ${page.pixelHeight} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${page.jpeg.length} >>\nstream\n`,
+    );
+    consume(page.jpeg);
+    literal("\nendstream\nendobj\n");
+    begin(id + 2);
+    const draw = encoder.encode(`q\n${w} 0 0 ${h} 0 0 cm\n/Im0 Do\nQ\n`);
+    literal(`<<  /Length ${draw.length} >>\nstream\n`);
+    consume(draw);
+    literal("\nendstream\nendobj\n");
+  }
+  const xref = cursor;
+  literal(`xref\n0 ${offsets.length + 1}\n0000000000 65535 f \n`);
+  for (const offset of offsets) literal(`${offset.toString().padStart(10, "0")} 00000 n \n`);
+  literal(`trailer\n<< /Size ${offsets.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  if (cursor !== bytes.length) refuse();
+}
+
 /** Render visible page pixels locally. Annotations/forms are omitted deliberately.
  * Each preview is the exact freshly encoded JPEG used in the new PDF. A failed
  * or over-budget page fails the entire export instead of dropping a page.
@@ -179,7 +253,7 @@ export async function preparePdfSharingCopy(
           annotationMode: 0,
           background: "rgb(255,255,255)",
         }).promise;
-        const preview = canvas.toDataURL("image/jpeg", 0.95);
+        const preview = canvas.toDataURL("image/jpeg", JPEG_QUALITY);
         const prefix = "data:image/jpeg;base64,";
         if (!preview.startsWith(prefix)) throw new Error(`Could not encode page ${n} as JPEG.`);
         const decoded = atob(preview.slice(prefix.length));
@@ -200,7 +274,9 @@ export async function preparePdfSharingCopy(
       }
       onPage?.(n, loaded.doc.numPages);
     }
-    return { pages, pdf: writeImageOnlyPdf(pages) };
+    const pdf = writeImageOnlyPdf(pages);
+    assertImageOnlySharingCopy(pdf, pages);
+    return { pages, pdf };
   } finally {
     loaded.destroy();
   }

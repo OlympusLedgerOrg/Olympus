@@ -332,6 +332,9 @@ describe("<RedactTab> (browser path)", () => {
         })}
       />,
     );
+    expect(screen.getByText(/Metadata can still identify/)).toHaveTextContent(
+      /original author, title, creator\/producer tools and creation\/modification dates/,
+    );
     expect(screen.getByText("REDACT_DOCUMENT")).not.toBeDisabled();
   });
 
