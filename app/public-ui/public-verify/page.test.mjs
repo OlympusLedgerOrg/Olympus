@@ -28,14 +28,12 @@ const ui = (dom) => {
   const get = (id) => dom.window.document.getElementById(id);
   const text = (id) => get(id).textContent;
   const click = (id) => get(id).click();
-  const load = async (raw, publicKey = demo.publicKeyHex, anchor = "") => {
+  const load = async (raw, publicKey = demo.publicKeyHex, anchor = "", name = "evidence.json") => {
     const event = new dom.window.Event("drop", { bubbles: true, cancelable: true });
     const bytes = new TextEncoder().encode(raw);
     Object.defineProperty(event, "dataTransfer", {
       value: {
-        files: [
-          { name: "evidence.json", size: bytes.length, arrayBuffer: async () => bytes.buffer },
-        ],
+        files: [{ name, size: bytes.length, arrayBuffer: async () => bytes.buffer }],
       },
     });
     get("drop").dispatchEvent(event);
@@ -256,6 +254,30 @@ test("strict wire encoding, key binding, statement context, and history presenta
     );
     assert.equal(text("verdict"), "INCLUDED_AS_OF");
     assert.match(text("history"), /No history consistency proof/);
+  } finally {
+    dom.window.close();
+  }
+});
+
+// A proof-bearing PDF is not a path-evidence JSON document. Do not mistake
+// refusal to inspect the PDF, or checking its separate path, for completeness.
+test("embedded redaction PDF is not a completeness or record-inclusion verdict", async () => {
+  const dom = makeDom();
+  try {
+    const { click, text, load } = ui(dom);
+    click("sample-path");
+    assert.equal(text("verdict"), "INCLUDED_AS_OF");
+    assert.match(text("details"), /document not checked/);
+    assert.match(text("history"), /No history consistency proof/);
+    await load(
+      "%PDF-1.7\n%OLYMPUS-REDACTION-PROOF-V1\n%%EOF\n",
+      demo.publicKeyHex,
+      "",
+      "redacted.pdf",
+    );
+    assert.equal(text("verdict"), "MALFORMED");
+    assert.equal(text("inclusion"), "Not established");
+    assert.doesNotMatch(text("details"), /INCLUDED_AS_OF|VALID/);
   } finally {
     dom.window.close();
   }
