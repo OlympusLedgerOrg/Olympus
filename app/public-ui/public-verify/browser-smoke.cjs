@@ -23,6 +23,7 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 // Upper bound for one DevTools request, so a browser that stops answering
 // fails the run (and reaches the cleanup below) instead of hanging it.
 const CDP_TIMEOUT_MS = 15_000;
+class DevToolsTransportError extends Error {}
 const proc = spawn(
   chrome,
   [
@@ -70,8 +71,16 @@ const server = http.createServer((req, res) => {
     throw new Error("Chromium did not report a loopback page debugger");
   const ws = new WebSocket(tab.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
-    ws.addEventListener("open", resolve, { once: true });
-    ws.addEventListener("error", reject, { once: true });
+    const timer = setTimeout(() => {
+      reject(new DevToolsTransportError("DevTools connection timed out"));
+      ws.close();
+    }, CDP_TIMEOUT_MS);
+    ws.addEventListener("open", () => (clearTimeout(timer), resolve()), { once: true });
+    ws.addEventListener(
+      "error",
+      () => (clearTimeout(timer), reject(new DevToolsTransportError("DevTools connection failed"))),
+      { once: true },
+    );
   });
   let id = 0;
   const pending = new Map();
@@ -92,14 +101,18 @@ const server = http.createServer((req, res) => {
       f.reject(error);
     }
   };
-  ws.addEventListener("close", () => failPending(new Error("DevTools connection closed")));
-  ws.addEventListener("error", () => failPending(new Error("DevTools connection failed")));
+  ws.addEventListener("close", () =>
+    failPending(new DevToolsTransportError("DevTools connection closed")),
+  );
+  ws.addEventListener("error", () =>
+    failPending(new DevToolsTransportError("DevTools connection failed")),
+  );
   const call = (method, params = {}) =>
     new Promise((resolve, reject) => {
       const n = ++id;
       const timer = setTimeout(() => {
         pending.delete(n);
-        reject(new Error("DevTools " + method + " timed out"));
+        reject(new DevToolsTransportError("DevTools " + method + " timed out"));
       }, CDP_TIMEOUT_MS);
       const settle = (fn) => (value) => {
         clearTimeout(timer);
@@ -110,7 +123,7 @@ const server = http.createServer((req, res) => {
         ws.send(JSON.stringify({ id: n, method, params }));
       } catch (e) {
         pending.delete(n);
-        settle(reject)(e);
+        settle(reject)(new DevToolsTransportError("DevTools send failed: " + e.message));
       }
     });
   const evaluate = async (expression) => {
@@ -126,7 +139,12 @@ const server = http.createServer((req, res) => {
     for (let i = 0; i < 100; i++) {
       try {
         if (await evaluate(expr)) return;
-      } catch {}
+      } catch (e) {
+        // A page that is still loading can fail one evaluation; retry that.
+        // A browser that stopped answering or dropped the connection cannot
+        // recover, so fail now instead of retrying it 100 times.
+        if (e instanceof DevToolsTransportError) throw e;
+      }
       await delay(100);
     }
     throw new Error("CSP or page load blocked " + expr);
