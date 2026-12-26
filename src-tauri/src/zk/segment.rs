@@ -993,25 +993,16 @@ pub trait Segmenter {
 
 // ── Redaction granularity (caller opt-in) ─────────────────────────────────────
 
-/// How finely a PDF is cut into redactable segments at ingest. **Caller-chosen,
-/// not auto-detected** (ADR-0029 B1, revised): the default is the conservative
-/// whole-object granularity every release has shipped; word-level is opt-in.
-///
-/// Non-PDF formats (text, OOXML) have a single natural granularity and ignore
-/// this — it only steers the `%PDF-` dispatch in [`segment_document`].
+/// Caller-chosen redaction granularity. The API's omitted-field default remains
+/// legacy object/natural-format segmentation. The desktop requests Word by
+/// default; Word is strict and never produces coarser redaction leaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RedactionGranularity {
-    /// One segment per PDF indirect object (traditional-xref → modern fallback).
-    /// The default: a whole image / content stream / font is the redactable unit,
-    /// exactly as before word-level segmentation existed.
+    /// Explicit legacy object/natural-format mode (also the API default).
     #[default]
     Object,
-    /// One segment per text **word** in a page content stream (`pdf-textrun`,
-    /// ADR-0029 Phase B). Only honoured when the `textrun-segmenter` feature is
-    /// built; a PDF with `< 2` extractable text runs (or an unparsable structure)
-    /// fails closed back to the object schemes, so requesting `Word` never
-    /// regresses a PDF the object path already handled. With the feature off,
-    /// `Word` is a no-op alias for `Object`.
+    /// Only a supported word-format manifest, or an error so ingest commits the
+    /// whole-file chunk root without a redaction manifest. No object/line fallback.
     Word,
 }
 
@@ -1135,37 +1126,35 @@ pub fn segment_document(
 /// Segment a document for the **ingest** commitment: detect the format and run
 /// the matching segmenter at the caller-chosen `granularity`.
 ///
-/// For a `%PDF-` file the granularity is **opt-in, not auto-detected**
-/// (ADR-0029 B1, revised):
-/// - [`RedactionGranularity::Object`] (default) runs the object schemes only —
-///   **traditional-xref** first, then **modern** cross-reference-stream / ObjStm
-///   (ADR-0028) — exactly as before word-level segmentation existed.
-/// - [`RedactionGranularity::Word`] prefers the word-run segmenter
-///   (`pdf-textrun`, ADR-0029 Phase B; only when the `textrun-segmenter` feature
-///   is built) so sub-page text can be redacted, then **fails closed** to the
-///   same object schemes for a PDF with no extractable text runs.
-///
-/// Non-PDF formats (text, OOXML, XML) have one natural granularity and ignore
-/// the parameter. The format tag recorded on the returned manifest reflects
-/// whichever scheme succeeded, so the producer dispatches the right redaction
-/// path.
-///
-/// **XML fallback (RFC-0002).** An `<?xml` document that `xml-word` cannot take
-/// (no words to hide, over the segment cap, or an unparsable token) is committed
-/// as `text-line` instead, exactly as it was before the XML format existed. That
-/// is deliberate: detection is a sniff, not a promise, and a word-granularity
-/// failure must not demote an upload below the format it used to get. Bytes that
-/// are not valid UTF-8 cannot be `text-line` either and fall through to the
-/// caller's chunk commitment. Any other error (unsupported, malformed,
-/// over-capacity) is returned to the caller, which falls back to the chunk
-/// commitment.
+/// Explicit Word mode requires an available word segmenter for the detected
+/// format. A refusal, absent feature or unsupported word format returns an error
+/// to ingest, which commits the chunk root without a redaction manifest.
+/// Existing manifests and the legacy Object/default API path are unchanged.
+/// In legacy mode PDF uses the object ladder; XML and Office retain their
+/// existing natural-format fallback paths.
 pub fn segment_document_with(
     bytes: &[u8],
     blind: BlindInput<'_>,
     granularity: RedactionGranularity,
 ) -> Result<SegmentManifest, SegmentError> {
-    match detect_format(bytes) {
-        Some(SegmentFormat::PdfObject) => pdf_segment(bytes, blind, granularity),
+    let detected = detect_format(bytes);
+    if granularity == RedactionGranularity::Word {
+        // Never construct a coarser redaction commitment after a Word request.
+        // The format's own safety checks still decide whether extraction works.
+        let word_format = match detected {
+            Some(SegmentFormat::PdfObject) => SegmentFormat::PdfTextRun,
+            Some(SegmentFormat::XmlWord) => SegmentFormat::XmlWord,
+            Some(SegmentFormat::OoxmlPart) => SegmentFormat::OoxmlWord,
+            _ => return Err(SegmentError::Unsupported("word-level redaction")),
+        };
+        return segmenter_for(word_format)
+            .ok_or(SegmentError::Unsupported(word_format.as_tag()))?
+            .extract(bytes, blind);
+    }
+    match detected {
+        Some(SegmentFormat::PdfObject) => crate::zk::pdf_objects::PdfSegmenter
+            .extract(bytes, blind)
+            .or_else(|_| pdf_xref::ModernPdfSegmenter.extract(bytes, blind)),
         #[cfg(feature = "xml-segmenter")]
         Some(SegmentFormat::XmlWord) => match xml_word::XmlWordSegmenter.extract(bytes, blind) {
             Ok(manifest) => Ok(manifest),
@@ -1197,61 +1186,6 @@ pub fn segment_document_with(
             .expect("detected format always has a segmenter")
             .extract(bytes, blind),
         None => Err(SegmentError::Unsupported("unknown")),
-    }
-}
-
-/// PDF segmentation dispatch. `Object` runs the object ladder only (traditional
-/// → modern); `Word` prefers the word-run segmenter (when built) and fails closed
-/// to that same object ladder. Word-level extraction fails closed for a PDF with
-/// no (or `< 2`) text runs or an unparsable structure, so the `or_else` chain
-/// transparently demotes such documents to the object schemes — opting into
-/// `Word` never regresses a PDF the object path already handled. With the feature
-/// off, `Word` is compiled down to the object ladder.
-///
-/// **The demotion is logged with its cause.** It used to be an `or_else` that
-/// discarded the word-path error, which left an operator whose `granularity=word`
-/// request came back at object granularity with no signal anywhere — not in the
-/// response, which carries no format, and not in the logs. The surrounding call
-/// site in `api::ingest::files::snapshot` says of its own fallback that it is
-/// "explicit, never silent"; this one was the exception. The reasons are
-/// routine and benign (a scanned PDF with no text, a document past
-/// [`MAX_REDACTION_SEGMENTS`]), which is exactly why they are `info!` rather than
-/// an error — but "benign" is not the same as "not worth recording", and the
-/// operator's expectation was not met either way.
-fn pdf_segment(
-    bytes: &[u8],
-    blind: BlindInput<'_>,
-    granularity: RedactionGranularity,
-) -> Result<SegmentManifest, SegmentError> {
-    let object = || {
-        crate::zk::pdf_objects::PdfSegmenter
-            .extract(bytes, blind)
-            .or_else(|_| pdf_xref::ModernPdfSegmenter.extract(bytes, blind))
-    };
-    match granularity {
-        RedactionGranularity::Object => object(),
-        RedactionGranularity::Word => {
-            #[cfg(feature = "textrun-segmenter")]
-            {
-                match pdf_textrun::PdfTextRunSegmenter.extract(bytes, blind) {
-                    Ok(manifest) => Ok(manifest),
-                    Err(word_error) => {
-                        tracing::info!(
-                            %word_error,
-                            "granularity=word requested but word segmentation declined; \
-                             demoting to the object scheme"
-                        );
-                        object()
-                    }
-                }
-            }
-            #[cfg(not(feature = "textrun-segmenter"))]
-            {
-                // Not a demotion to report: without the feature there is no word
-                // segmenter to decline, so `Word` *is* the object ladder.
-                object()
-            }
-        }
     }
 }
 
@@ -1565,6 +1499,7 @@ mod tests {
         let m = segment_document(doc, TEST_BLIND).unwrap();
         assert_eq!(m.format, SegmentFormat::TextLine);
         assert!(m.recompute_root().is_ok());
+        assert!(segment_document_with(doc, TEST_BLIND, RedactionGranularity::Word).is_err());
 
         // A document with a word still takes the XML word path.
         let word_doc = b"<?xml version=\"1.0\"?>\n<r>hidden</r>\n";
@@ -1572,6 +1507,34 @@ mod tests {
             segment_document(word_doc, TEST_BLIND).unwrap().format,
             SegmentFormat::XmlWord
         );
+        assert_eq!(
+            segment_document_with(word_doc, TEST_BLIND, RedactionGranularity::Word)
+                .unwrap()
+                .format,
+            SegmentFormat::XmlWord
+        );
+    }
+
+    #[test]
+    fn explicit_word_request_never_uses_line_blocks() {
+        let doc = b"alpha line\nbeta line\n";
+        assert_eq!(
+            segment_document(doc, TEST_BLIND).unwrap().format,
+            SegmentFormat::TextLine
+        );
+        assert!(matches!(
+            segment_document_with(doc, TEST_BLIND, RedactionGranularity::Word),
+            Err(SegmentError::Unsupported("word-level redaction"))
+        ));
+    }
+
+    #[cfg(not(feature = "textrun-segmenter"))]
+    #[test]
+    fn explicit_pdf_word_request_without_feature_is_not_aliased_to_object() {
+        assert!(matches!(
+            segment_document_with(b"%PDF-1.7\n", TEST_BLIND, RedactionGranularity::Word),
+            Err(SegmentError::Unsupported("pdf-textrun"))
+        ));
     }
 
     #[test]

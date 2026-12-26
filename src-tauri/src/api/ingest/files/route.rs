@@ -244,7 +244,7 @@ async fn ingest_file_with_slots(
     let mut version: i32 = 1;
     let mut original_hash_opt: Option<String> = None;
     // Caller-chosen redaction granularity (ADR-0029 B1, revised). Absent/empty →
-    // the conservative object-level default; word-level is strictly opt-in.
+    // the legacy object-level API default; an explicit Word request is strict.
     let mut granularity = crate::zk::segment::RedactionGranularity::default();
 
     while let Some(field) = multipart.next_field().await.map_err(|e| {

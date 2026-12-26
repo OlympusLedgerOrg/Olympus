@@ -221,8 +221,8 @@ describe("<IngestPage>", () => {
     const fd = init?.body as FormData;
     expect(fd.get("shard_id")).toBe("files");
     expect(fd.get("version")).toBe("1");
-    // Object is the conservative default — word must stay strictly opt-in.
-    expect(fd.get("granularity")).toBe("object");
+    // Prefer actual word redaction; never silently request whole objects.
+    expect(fd.get("granularity")).toBe("word");
     expect(fd.get("file")).toBeInstanceOf(File);
 
     expect(await screen.findByText(/COMMITTED TO LEDGER/i)).toBeInTheDocument();
@@ -252,8 +252,7 @@ describe("<IngestPage>", () => {
   });
 
   /** Drive the page to a committed result with the given granularity choice and
-   *  server response. Word granularity is opt-in, so the select must be changed
-   *  before committing. */
+   *  server response. Choose explicitly to exercise both UI modes. */
   async function commitWith(granularity: string, response: Record<string, unknown>) {
     mockedHashFile.mockResolvedValue("ab".repeat(32));
     mockedApiFetch.mockResolvedValue(response);
@@ -261,7 +260,7 @@ describe("<IngestPage>", () => {
     await userEvent.type(screen.getByPlaceholderText(/paste your API key/i), VALID_KEY);
     fireEvent.change(getFileInput(), { target: { files: [new File(["data"], "doc.pdf")] } });
     await screen.findByText(/COMMIT DETAILS/i);
-    if (granularity !== "object") {
+    if (granularity !== "word") {
       await userEvent.selectOptions(screen.getByLabelText(/redaction granularity/i), granularity);
     }
     await userEvent.click(screen.getByRole("button", { name: /COMMIT TO LEDGER/i }));
@@ -289,18 +288,16 @@ describe("<IngestPage>", () => {
   });
 
   it("warns when word granularity was requested but not applied", async () => {
-    // The server declines word for a scanned PDF, a document past the segment
-    // cap, or an unparsable structure, and commits at object granularity. That
-    // is correct, but the operator asked for something they did not get.
+    // Older nodes may still send a coarser format. Never imply it has word
+    // redaction just because the operator requested it.
     await commitWith("word", committed("pdf-xref-stream"));
     expect(await screen.findByText(/could not be applied to this document/i)).toBeInTheDocument();
     expect(screen.getByText("pdf-xref-stream")).toBeInTheDocument();
   });
 
   it("names the committed format without claiming object redaction", async () => {
-    // `granularity` steers only the PDF branch of segmentation, so a text
-    // upload commits as `text-line` regardless — and line-block redaction is
-    // not whole-object redaction. The warning must name the format rather than
+    // Older nodes may send `text-line` for a word request; line-block
+    // redaction is not whole-object redaction. The warning must name the format rather than
     // describe what it offers, or it misstates what the operator will get.
     await commitWith("word", committed("text-line"));
     expect(await screen.findByText(/could not be applied to this document/i)).toBeInTheDocument();
@@ -311,6 +308,7 @@ describe("<IngestPage>", () => {
   it("stays quiet when word granularity was honoured", async () => {
     await commitWith("word", committed("pdf-textrun"));
     await screen.findByText(/COMMITTED TO LEDGER/i);
+    expect(screen.getByText(/Word-level redaction available/i)).toBeInTheDocument();
     expect(screen.queryByText(/could not be applied/i)).not.toBeInTheDocument();
   });
 
@@ -360,6 +358,9 @@ describe("<IngestPage>", () => {
     // conditioned on the request — unlike the two notices above it.
     await commitWith("word", committed(null));
     await screen.findByText(/COMMITTED TO LEDGER/i);
+    expect(screen.getByText(/verify-only commitment/i)).toHaveTextContent(
+      "No automatic page, object or paragraph fallback.",
+    );
     expect(screen.getByText(/could not be segmented for redaction/i)).toHaveTextContent(
       "No redaction manifest was created.",
     );

@@ -14,7 +14,6 @@ export type CommitResult = {
   redaction_format: string | null;
 };
 
-/** Redaction granularity offered at ingest (ADR-0029 B1). Object is the
- *  conservative default; word is strictly opt-in and can be declined by the
- *  server — see the notice rendered from `redaction_format` below. */
+/** Word is the desktop default; if unsupported the record is verify-only.
+ * Legacy object/natural-format granularity remains an explicit choice. */
 export type Granularity = "object" | "word";

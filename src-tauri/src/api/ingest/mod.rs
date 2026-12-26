@@ -127,12 +127,9 @@ pub struct CommitResult {
     /// `pdf-object`, `pdf-xref-stream`, `pdf-textrun`, `text-line`,
     /// `ooxml-part`, `xml-word`, `ooxml-word`.
     ///
-    /// Exists so a caller who asked for `granularity=word` learns what they
-    /// actually got. The word path fails closed to the object ladder for a
-    /// scanned PDF, a document past the segment cap, or an unparsable
-    /// structure, and until now that demotion was invisible in the response:
-    /// the only way to discover it was a separate
-    /// `GET /redaction/manifest/{hash}`.
+    /// An explicit `granularity=word` request only commits a word manifest;
+    /// a segmentation refusal commits the chunk root instead. The omitted API
+    /// field preserves legacy granularity.
     ///
     /// `null` means **nothing was segmented on this request**, which is two
     /// distinct situations the caller separates with `deduplicated`:

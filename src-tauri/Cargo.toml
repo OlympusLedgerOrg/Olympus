@@ -56,19 +56,13 @@ zkvm-prover = [ "risc0-zkvm/client", "risc0-zkvm/prove" ]
 # round-trips through the DB, and both verifiers accept it against vectors
 # generated from the real producer.
 #
-# Turning it on changes no DEFAULT behaviour — the default granularity is still
-# object, and every existing document, manifest and bundle is untouched. It does
-# change one thing, which is the point: a `granularity=word` request on
-# `POST /ingest/files` now commits at word granularity instead of falling back to
-# the object scheme, which is all it could do in a shipped build while this was
-# off. Callers see the format they actually got in the manifest's `format` field
-# either way.
+# The omitted API granularity still uses the legacy scheme. The desktop requests
+# Word by default. Explicit Word requests only commit a word manifest; absent
+# support or a parse refusal commits a chunk root without a redaction manifest.
+# Existing manifests and bundles are untouched.
 #
-# Known limitations, all quality rather than soundness: redacting a word writes a
-# fixed-width token, so following text reflows (the width-preserving `TJ` move is
-# a later increment); PDF-string escaping at word boundaries and CID/Type0 fonts
-# are untested. A document whose text does not tokenize simply yields no words
-# and falls back to the object scheme.
+# Redacted words use the existing fixed-width token. The width-preserving
+# textflow format below remains separate and default-off.
 textrun-segmenter = [  ]
 # PDF word redaction that hides the word's width (`docs/rfcs/0000-pdf-text-flow.md`),
 # a draft. Default-off: it reads a page's lines and writes them back, and nothing uses
@@ -85,7 +79,7 @@ textflow-segmenter = [ "textrun-segmenter" ]
 # granularity instead of `text-line`, and only when the ingest call site can
 # supply the redaction blind secret. A document the word segmenter cannot take
 # (no words, over MAX_REDACTION_SEGMENTS, unparsable markup) falls back to
-# `text-line`, exactly as it was before this format existed.
+# `text-line` only in legacy mode. Strict Word commits the chunk root instead.
 #
 # Known limitations, quality not soundness: a redacted word becomes the 8-byte
 # `REDACTED` token, so following text shifts; attribute values are bound by the
@@ -96,7 +90,8 @@ xml-segmenter = [  ]
 # `docs/rfcs/0000-ooxml-word-partition.md`). Default-on: the three verifiers accept
 # `ooxml-word` against vectors from this producer
 # (`verifiers/test_vectors/ooxml_word_vectors.json`). An Office file the word
-# segmenter cannot take falls back to `ooxml-part`. Uses the `xml-word` tokenizer.
+# segmenter cannot take falls back to `ooxml-part` only in legacy mode. Strict
+# Word commits the chunk root instead. Uses the `xml-word` tokenizer.
 ooxml-word-segmenter = [ "xml-segmenter" ]
 federation = [
   "dep:arti-client",

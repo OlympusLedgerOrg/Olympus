@@ -233,6 +233,53 @@ fn staging_pdf_with_paint(paint: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn strict_word_request_commits_textless_pdf_without_redaction_manifest() {
+    let h = common::boot().await;
+    let pdf = staging_pdf_with_paint("q 31 0 0 53 27 37 cm /Im0 Do Q");
+    let expected_hash = blake3::hash(&pdf).to_hex().to_string();
+    let response = h
+        .client
+        .post(common::url(h, "/ingest/files"))
+        .header("x-api-key", &h.api_key)
+        .multipart(
+            Form::new()
+                .part(
+                    "file",
+                    Part::bytes(pdf).file_name("strict-word-textless.pdf"),
+                )
+                .text("granularity", "word"),
+        )
+        .send()
+        .await
+        .expect("commit verify-only PDF");
+    assert_eq!(response.status(), 201);
+    let body: Value = response.json().await.expect("ingest JSON");
+    assert_eq!(body["content_hash"], expected_hash);
+    assert!(body["redaction_format"].is_null());
+    assert_eq!(
+        common::get_with_key(
+            &h.client,
+            &common::url(h, &format!("/redaction/manifest/{expected_hash}")),
+            &h.api_key,
+        )
+        .await
+        .status(),
+        404
+    );
+    // The record itself exists regardless of whether a checkpoint is due yet.
+    assert_eq!(
+        common::get_with_key(
+            &h.client,
+            &common::url(h, &format!("/ingest/records/hash/{expected_hash}/verify")),
+            &h.api_key,
+        )
+        .await
+        .status(),
+        200
+    );
+}
+
+#[tokio::test]
 async fn stage_redaction_requires_listed_page_and_manifest_version() {
     let h = common::boot().await;
     let pdf = staging_pdf();

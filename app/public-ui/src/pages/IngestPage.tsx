@@ -37,7 +37,7 @@ export default function IngestPage() {
   const [shardId, setShardId] = useState("files");
   const [recordType, setRecordType] = useState("file");
   const [recordId, setRecordId] = useState("");
-  const [granularity, setGranularity] = useState<Granularity>("object");
+  const [granularity, setGranularity] = useState<Granularity>("word");
   const [result, setResult] = useState<CommitResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
