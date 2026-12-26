@@ -53,7 +53,13 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   // is restored from the OS keychain after a restart, which the in-memory
   // operator key is not. Hidden while unknown, after the key is cleared or
   // replaced, and when the server refuses it. Same L-UI-5 caveat as above.
-  const canOpenGodmode = isConfirmedAdmin(useWhoAmI("session"));
+  const session = useWhoAmI("session");
+  const canOpenGodmode = isConfirmedAdmin(session);
+  // An admin reaches KEYS, USERS and SBTs from GODMODE's Access panel, so the
+  // header leaves them out. Without GODMODE there is no Access panel, so they
+  // stay here: KEYS is where a non-admin reads their own key. Held back during
+  // the first whoami request so an admin's header does not flash them.
+  const showKeyLinks = !canOpenGodmode && !session.isLoading;
 
   // The operator console is a dashboard; every other page is a reading column.
   const contentWidth = location.pathname === "/admin/godmode" ? "110rem" : "1100px";
@@ -145,9 +151,13 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             >
               {[
                 { to: "/verify", label: "VERIFY" },
-                { to: "/keys", label: "KEYS" },
-                ...(canManageKeys ? [{ to: "/admin/users", label: "USERS" }] : []),
-                ...(canManageKeys ? [{ to: "/credentials", label: "SBTs" }] : []),
+                ...(showKeyLinks ? [{ to: "/keys", label: "KEYS" }] : []),
+                ...(showKeyLinks && canManageKeys
+                  ? [
+                      { to: "/admin/users", label: "USERS" },
+                      { to: "/credentials", label: "SBTs" },
+                    ]
+                  : []),
                 ...(canOpenGodmode ? [{ to: "/admin/godmode", label: "GODMODE" }] : []),
               ].map(({ to, label }) => {
                 const active = location.pathname === to;
