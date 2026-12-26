@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { apiFetch } from "../lib/api";
-import { getStoredApiKey, getStoredAdminKey, setStoredAdminKey } from "../lib/storage";
+import { getStoredApiKey } from "../lib/storage";
+import { isConfirmedAdmin, useWhoAmI } from "../hooks/useWhoAmI";
 
 const ALL_SCOPES = ["read", "verify", "ingest", "commit", "write", "admin"] as const;
 
@@ -96,11 +97,23 @@ function generatePassword(): string {
 }
 
 export default function AdminPage() {
-  const myKey = getStoredApiKey();
+  const session = useWhoAmI("session");
+  if (!isConfirmedAdmin(session)) {
+    return (
+      <p role="status">
+        {session.isLoading
+          ? "Checking admin session…"
+          : "Admin access required. Sign in as an administrator to open the key vault."}
+      </p>
+    );
+  }
+  return <AdminKeyVault />;
+}
 
-  // Pre-fill with the session admin key when setup/sign-in stored one;
-  // otherwise start empty and say so — never claim a pre-fill that is absent.
-  const [adminKey, setAdminKey] = useState(getStoredAdminKey);
+// Do not mount the vault until the server confirms the current session.
+// The API independently authorizes all issuance requests.
+function AdminKeyVault() {
+  const myKey = getStoredApiKey();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState(() => generatePassword());
   const [keyName, setKeyName] = useState("default");
@@ -135,8 +148,8 @@ export default function AdminPage() {
   }
 
   async function issueKey() {
-    if (!adminKey.trim()) {
-      setError("Admin key required.");
+    if (!myKey || getStoredApiKey() !== myKey) {
+      setError("Admin session required. Sign in again.");
       return;
     }
     if (!email.trim()) {
@@ -155,7 +168,7 @@ export default function AdminPage() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-API-Key": adminKey.trim(),
+          "X-API-Key": myKey,
         },
         body: JSON.stringify({
           email: email.trim(),
@@ -168,8 +181,6 @@ export default function AdminPage() {
       setIssued({ ...(data as unknown as IssuedUser), password });
       setEmail("");
       setPassword(generatePassword());
-      // Save admin key for next time
-      setStoredAdminKey(adminKey.trim());
     } catch (e) {
       setError(String(e));
     } finally {
@@ -252,16 +263,9 @@ export default function AdminPage() {
           ISSUE A KEY TO ANOTHER USER
         </div>
 
-        <div style={{ marginBottom: "1rem" }}>
-          <label style={lbl}>YOUR ADMIN API KEY</label>
-          <input
-            type="password"
-            value={adminKey}
-            onChange={(e) => setAdminKey(e.target.value)}
-            placeholder="admin key (pre-filled when this session holds one)"
-            style={inp}
-          />
-        </div>
+        <p style={{ ...lbl, marginBottom: "1rem" }}>
+          Using your signed-in admin session. No key pasting needed.
+        </p>
 
         <div style={{ marginBottom: "1rem" }}>
           <label style={lbl}>NEW USER EMAIL</label>

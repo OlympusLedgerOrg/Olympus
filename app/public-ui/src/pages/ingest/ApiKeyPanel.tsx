@@ -85,7 +85,8 @@ export function ApiKeyPanel({
       />
       {!apiKey.trim() && (
         <div style={{ fontSize: "0.6rem", color: "rgba(255,165,0,0.65)", marginTop: "0.4rem" }}>
-          No key found — paste your API key above. Get one on the KEYS tab.
+          No key found — paste your API key above. Ask your administrator for a key or sign in
+          again.
         </div>
       )}
       {currentKeyProblem && (
