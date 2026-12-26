@@ -600,7 +600,10 @@ pub async fn append_verified_evidence(
                     'bitcoin_header_manifest_digest', $6,
                     'bitcoin_header_pow_verified', true,
                     'bitcoin_header_merkle_root_verified', true,
-                    'verification', 'trusted-bitcoin-mainnet-header'
+                    'verification', 'trusted-bitcoin-mainnet-header',
+                    'bitcoin_header_source', $9,
+                    'bitcoin_provider_observation_digest', $10,
+                    'bitcoin_provider_observed_at_utc', $11
                 ), id, evidence_version + 1
            FROM claimed
          ON CONFLICT (supersedes_receipt_id) WHERE supersedes_receipt_id IS NOT NULL
@@ -614,6 +617,23 @@ pub async fn append_verified_evidence(
     .bind(&header_verification.manifest_digest_hex)
     .bind(height)
     .bind(&header_verification.merkle_root_hex)
+    .bind(if header_verification.provider_observation.is_some() {
+        "chainstack-and-blockstream"
+    } else {
+        "operator-pinned"
+    })
+    .bind(
+        header_verification
+            .provider_observation
+            .as_ref()
+            .map(|p| p.digest_hex.as_str()),
+    )
+    .bind(
+        header_verification
+            .provider_observation
+            .as_ref()
+            .map(|p| p.observed_at_utc.as_str()),
+    )
     .execute(pool)
     .await?;
     if result.rows_affected() != 1 {

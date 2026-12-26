@@ -294,6 +294,7 @@ async fn main() {
             app_state.anchor_http.clone(),
             !app_state.anchoring.ots_calendars.is_empty(),
             app_state.anchoring.ots_bitcoin_headers_path.clone(),
+            app_state.anchoring.ots_bitcoin_provider_pair,
         )
     });
 

@@ -16,6 +16,7 @@ import {
   type ConsoleSnapshot,
 } from "../../lib/nodeConsole";
 import { RECEIPT_LABEL, bestReceipt, oldestPending, strongest, type Tone } from "./evidence";
+import { receiptProvenanceLabel } from "./providerProvenance";
 import { age, bytes, count, elapsed, hostOf, plural, shortHash } from "./format";
 import { Facts, Panel, Reading } from "./Panel";
 
@@ -229,7 +230,8 @@ function CheckpointReceipts({ snapshot, now, receipts }: Props & { receipts: Anc
           <li key={r.id} data-tone={RECEIPT_LABEL[receiptStage(r)].tone}>
             <span>{hostOf(r.target)}</span>
             <small>
-              {age(parseUtc(r.submitted_at), now)} · {RECEIPT_LABEL[receiptStage(r)].label}
+              {age(parseUtc(r.submitted_at), now)} ·{" "}
+              {receiptProvenanceLabel(r) ?? RECEIPT_LABEL[receiptStage(r)].label}
             </small>
           </li>
         ))}
@@ -326,7 +328,7 @@ export function TimestampsPanel({ snapshot, now }: Props) {
                             </th>
                             <td>{age(parseUtc(r.submitted_at), now)}</td>
                             <td>
-                              <Pill tone={tone}>{label}</Pill>
+                              <Pill tone={tone}>{receiptProvenanceLabel(r) ?? label}</Pill>
                             </td>
                           </tr>
                         );

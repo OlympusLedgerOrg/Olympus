@@ -136,6 +136,9 @@ by height. [`scripts/export_bitcoin_headers.py`](../../scripts/export_bitcoin_he
 writes the file this way. Atomically replace the manifest when new OTS heights
 become available; Olympus reloads and revalidates it before each verification
 run. A manifest that is missing or invalid at startup is ignored until restart.
+The optional Chainstack + Blockstream mode is a hosted observation, not a
+substitute for independently validated Bitcoin Core evidence in this checklist.
+A non-NULL verified_at does not by itself establish the source of the header.
 
 **Operator checklist before relying on the bundle in court:**
 
