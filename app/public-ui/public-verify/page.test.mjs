@@ -28,7 +28,7 @@ const ui = (dom) => {
   const get = (id) => dom.window.document.getElementById(id);
   const text = (id) => get(id).textContent;
   const click = (id) => get(id).click();
-  const load = async (raw, publicKey = demo.publicKeyHex, anchor = "", name = "evidence.json") => {
+  const drop = async (raw, name = "evidence.json") => {
     const event = new dom.window.Event("drop", { bubbles: true, cancelable: true });
     const bytes = new TextEncoder().encode(raw);
     Object.defineProperty(event, "dataTransfer", {
@@ -38,11 +38,14 @@ const ui = (dom) => {
     });
     get("drop").dispatchEvent(event);
     await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  const load = async (raw, publicKey = demo.publicKeyHex, anchor = "", name = "evidence.json") => {
+    await drop(raw, name);
     get("public-key").value = publicKey;
     get("history-pin").value = anchor;
     click("check");
   };
-  return { get, text, click, load };
+  return { get, text, click, drop, load };
 };
 
 test("generated page matches the local build", () => {
@@ -359,6 +362,26 @@ test("embedded redaction PDF is not a completeness or record-inclusion verdict",
     assert.match(text("details"), /unexpected token "%" at position 0/);
     assert.equal(text("inclusion"), "Not established");
     assert.doesNotMatch(text("details"), /INCLUDED_AS_OF|VALID/);
+  } finally {
+    dom.window.close();
+  }
+});
+
+// The demo installs its own signer key and history pin. They must not stay in
+// place to vouch for a file the visitor drops next.
+test("dropping evidence after a demo clears the demo trust pins", async () => {
+  const dom = makeDom();
+  try {
+    const { click, text, get, drop } = ui(dom);
+    click("sample-bundle");
+    assert.equal(text("verdict"), "VALID", text("details"));
+    assert.equal(get("public-key").value, demo.publicKeyHex);
+    assert.notEqual(get("history-pin").value, "");
+    await drop(JSON.stringify(demo.bundle));
+    assert.equal(get("public-key").value, "");
+    assert.equal(get("history-pin").value, "");
+    click("check");
+    assert.equal(text("verdict"), "UNANCHORED", text("details"));
   } finally {
     dom.window.close();
   }
