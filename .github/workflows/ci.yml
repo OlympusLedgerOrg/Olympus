@@ -100,6 +100,7 @@ jobs:
               - '!scripts/check-gate-integrity.test.mjs'
               - '!scripts/check-merge-group-scope.test.mjs'
               - '!scripts/check-ci-path-filters.test.mjs'
+              - '!scripts/check-dco.test.mjs'
               # The desktop's producer/verifier round trip uses the offline
               # verifier as a dev path dependency (src-tauri/Cargo.toml).
               - 'verifiers/rust/Cargo.toml'

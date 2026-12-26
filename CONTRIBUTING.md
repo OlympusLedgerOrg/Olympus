@@ -83,11 +83,11 @@ The following pre-v1 commits have AI-assistance trailers with mistakenly
 constructed GitHub noreply addresses. Those addresses resolve to unrelated
 GitHub users, rather than the intended AI tools.
 
-| Commit | Erroneous address | Trailer |
-| --- | --- | --- |
-| [46af85c3](https://github.com/OlympusLedgerOrg/Olympus/commit/46af85c311506ed5b6aa1233bfbf445bc6a59ad6) | `dot@users.noreply.github.com` | Co-authored-by, Signed-off-by |
-| [49e64c1f](https://github.com/OlympusLedgerOrg/Olympus/commit/49e64c1fb06b9c8abb807f1b565348cbabd984fe) | `dot@users.noreply.github.com` | Co-authored-by |
-| [5821d06e](https://github.com/OlympusLedgerOrg/Olympus/commit/5821d06e2aee738e34ca5ac2eb28dbb3ec249a0e) | `juno@users.noreply.github.com` | Co-authored-by |
+| Commit                                                                                                  | Erroneous address               | Trailer                       |
+| ------------------------------------------------------------------------------------------------------- | ------------------------------- | ----------------------------- |
+| [46af85c3](https://github.com/OlympusLedgerOrg/Olympus/commit/46af85c311506ed5b6aa1233bfbf445bc6a59ad6) | `dot@users.noreply.github.com`  | Co-authored-by, Signed-off-by |
+| [49e64c1f](https://github.com/OlympusLedgerOrg/Olympus/commit/49e64c1fb06b9c8abb807f1b565348cbabd984fe) | `dot@users.noreply.github.com`  | Co-authored-by                |
+| [5821d06e](https://github.com/OlympusLedgerOrg/Olympus/commit/5821d06e2aee738e34ca5ac2eb28dbb3ec249a0e) | `juno@users.noreply.github.com` | Co-authored-by                |
 
 These credits were intended to describe AI-assisted development, not human
 contributions from the unrelated accounts. The maintainer's history review
@@ -132,8 +132,18 @@ To sign off every commit on an existing branch you forgot to sign:
 git rebase --signoff main
 ```
 
-CI verifies the trailer is present on every commit in a pull request and
-fails the merge if any commit is missing it.
+The `DCO sign-off on every commit` check (`.github/workflows/dco.yml`) fails a
+pull request if any commit it adds has no `Signed-off-by` trailer naming that
+commit's author: the email must match, ignoring case, and so must the name,
+ignoring case and extra spaces. A sign-off in the message body does not count;
+it has to be in the trailer block `git commit -s` writes. Merge commits, such as
+the ones GitHub's "Update branch" button makes, are not checked. In a pull
+request opened by Dependabot, the bot's own commits and the lockfile refresh
+from `dependabot-pnpm-lockfile.yml` are not checked either, because a bot
+cannot make the certification; anything else pushed to that branch is.
+
+Only you can add your sign-off. Neither the check nor any project tooling adds
+one for you, and an AI assistant's name is not a sign-off.
 
 #### Developer Certificate of Origin 1.1
 

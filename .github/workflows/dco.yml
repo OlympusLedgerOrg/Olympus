@@ -1,0 +1,59 @@
+# DCO gate.
+#
+# CONTRIBUTING.md asks every commit to carry a Developer Certificate of Origin
+# sign-off: a `Signed-off-by: Name <email>` trailer naming the commit's author.
+# This job checks every commit a pull request adds and fails if any one lacks
+# it. The rules, and what is not checked (merge commits, Dependabot's own
+# commits in a Dependabot PR), live in `scripts/check-dco.mjs`.
+#
+# The sign-off is the contributor's own certification, so this workflow only
+# reads it. Nothing here adds one.
+#
+# Trigger safety: plain `pull_request`, so the job runs the PR's own copy of
+# this file and of the checker, with a read-only token and no secrets. A PR
+# that weakens either still needs an owner's approval: both paths are in
+# GATE_PATHS (`scripts/check-gate-integrity.mjs`), which the required
+# `declared scope vs changed files` check enforces from the base branch.
+#
+# Commit names, emails and subjects are attacker-influenced; only SHAs and the
+# PR author's login reach the checker, through `env:`, never interpolated into
+# `run:`.
+name: DCO
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dco-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  dco:
+    name: DCO sign-off on every commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history and every branch, so both the event's base SHA and the
+          # base branch's current tip resolve for the commit range.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.19.0"
+
+      # The checker imports only `node:` builtins, so there is no install step.
+      - name: Check each commit for its author's Signed-off-by trailer
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: node scripts/check-dco.mjs

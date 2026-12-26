@@ -31,6 +31,7 @@
     "ci-path-filters:test": "node --test scripts/check-ci-path-filters.test.mjs",
     "merge-group-scope:test": "node --test scripts/check-merge-group-scope.test.mjs",
     "dependabot-workflows:test": "node --test scripts/dependabot-workflows.test.mjs",
+    "dco:test": "node --test scripts/check-dco.test.mjs",
     "qwen-local:test": "node --test tools/qwen-local/ask.test.mjs",
     "verify-gate:test": "node --test tools/verify-gate/verify.test.mjs",
     "route-log:test": "node --test tools/agent-policy/log.test.mjs",
@@ -38,7 +39,7 @@
     "agent-policy:test": "node --test tools/agent-policy/policy.test.mjs",
     "prework:test": "node --test tools/prework/prework.test.mjs",
     "route-report:test": "python tools/agent-policy/test_route_report.py",
-    "tooling:check": "pnpm lockfile:check && pnpm lockfile:test && pnpm format:check && pnpm taplo:test && pnpm license:headers && pnpm license:headers:test && pnpm qwen-local:test && pnpm verify-gate:test && pnpm route-log:test && pnpm model-router:test && pnpm agent-policy:test && pnpm prework:test && pnpm route-report:test && pnpm release-actions:check && pnpm release-actions:test && pnpm release-assets:test && pnpm macos-signing:test && pnpm preview-channel:check && pnpm preview-channel:test && pnpm cargo-audit-scope:check && pnpm cargo-audit-scope:test && pnpm hooks:test && pnpm pr-scope:test && pnpm buddy-tunnel:check && pnpm buddy-tunnel:test && pnpm gate-integrity:test && pnpm merge-group-scope:test && pnpm ci-path-filters:test && pnpm dependabot-workflows:test"
+    "tooling:check": "pnpm lockfile:check && pnpm lockfile:test && pnpm format:check && pnpm taplo:test && pnpm license:headers && pnpm license:headers:test && pnpm qwen-local:test && pnpm verify-gate:test && pnpm route-log:test && pnpm model-router:test && pnpm agent-policy:test && pnpm prework:test && pnpm route-report:test && pnpm release-actions:check && pnpm release-actions:test && pnpm release-assets:test && pnpm macos-signing:test && pnpm preview-channel:check && pnpm preview-channel:test && pnpm cargo-audit-scope:check && pnpm cargo-audit-scope:test && pnpm hooks:test && pnpm pr-scope:test && pnpm buddy-tunnel:check && pnpm buddy-tunnel:test && pnpm gate-integrity:test && pnpm merge-group-scope:test && pnpm ci-path-filters:test && pnpm dependabot-workflows:test && pnpm dco:test"
   },
   "devDependencies": {
     "prettier": "^3.10.3",

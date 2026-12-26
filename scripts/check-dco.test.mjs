@@ -1,0 +1,140 @@
+// SPDX-FileCopyrightText: 2026 Olympus Contributors
+// SPDX-License-Identifier: Apache-2.0
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  DEPENDABOT_AUTHOR_EMAILS,
+  collectCommits,
+  escapeAnnotation,
+  evaluateCommit,
+  parseSignOff,
+} from "./check-dco.mjs";
+
+const commit = (overrides = {}) => ({
+  parents: ["a".repeat(40)],
+  authorName: "Jane Doe",
+  authorEmail: "jane@example.com",
+  signOffs: ["Jane Doe <jane@example.com>"],
+  ...overrides,
+});
+
+test("parses a well-formed sign-off and rejects malformed ones", () => {
+  assert.deepEqual(parseSignOff("Jane Doe <jane@example.com>"), {
+    name: "Jane Doe",
+    email: "jane@example.com",
+  });
+  assert.equal(parseSignOff("<jane@example.com>"), null);
+  assert.equal(parseSignOff("Jane Doe"), null);
+  assert.equal(parseSignOff("Jane Doe <not-an-email>"), null);
+  assert.equal(parseSignOff("Jane Doe <jane@example.com> trailing"), null);
+});
+
+test("accepts a sign-off that names the author", () => {
+  assert.equal(evaluateCommit(commit()).ok, true);
+  // Email case and name case or spacing do not matter.
+  assert.equal(evaluateCommit(commit({ signOffs: ["jane   DOE <Jane@Example.COM>"] })).ok, true);
+  // One matching trailer among several is enough.
+  assert.equal(
+    evaluateCommit(
+      commit({ signOffs: ["Someone Else <else@example.com>", "Jane Doe <jane@example.com>"] }),
+    ).ok,
+    true,
+  );
+});
+
+test("rejects a commit with no sign-off, and says why", () => {
+  const result = evaluateCommit(commit({ signOffs: [] }));
+  assert.equal(result.ok, false);
+  assert.match(result.reason, /no Signed-off-by trailer \(author Jane Doe <jane@example.com>\)/);
+});
+
+test("rejects a sign-off by someone other than the author", () => {
+  for (const signOffs of [
+    ["Someone Else <else@example.com>"],
+    ["Jane Doe <other@example.com>"],
+    ["Other Name <jane@example.com>"],
+    ["Jane Doe"],
+  ]) {
+    const result = evaluateCommit(commit({ signOffs }));
+    assert.equal(result.ok, false, JSON.stringify(signOffs));
+    assert.match(result.reason, /no Signed-off-by trailer names the author/);
+  }
+});
+
+test("skips merge commits", () => {
+  const result = evaluateCommit(
+    commit({ parents: ["a".repeat(40), "b".repeat(40)], signOffs: [] }),
+  );
+  assert.deepEqual(result, { ok: true, checked: false, reason: "merge commit, not checked" });
+});
+
+test("exempts Dependabot's own commits only inside a Dependabot pull request", () => {
+  for (const authorEmail of DEPENDABOT_AUTHOR_EMAILS) {
+    const bot = commit({ authorName: "dependabot[bot]", authorEmail, signOffs: [] });
+    assert.equal(evaluateCommit(bot, { prAuthor: "dependabot[bot]" }).ok, true);
+    // A human PR cannot claim the exemption by spoofing a bot author.
+    assert.equal(evaluateCommit(bot, { prAuthor: "someone" }).ok, false);
+    assert.equal(evaluateCommit(bot).ok, false);
+  }
+  // A human commit pushed to a Dependabot branch is still checked.
+  assert.equal(evaluateCommit(commit({ signOffs: [] }), { prAuthor: "dependabot[bot]" }).ok, false);
+});
+
+test("escapes annotation text so it cannot end the workflow command", () => {
+  assert.equal(escapeAnnotation("100%\r\n::warning::x"), "100%25%0D%0A::warning::x");
+});
+
+test("reads commits, parents and trailers from git", (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "check-dco-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const run = (...args) =>
+    execFileSync("git", args, {
+      cwd: dir,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "Jane Doe",
+        GIT_AUTHOR_EMAIL: "jane@example.com",
+        GIT_COMMITTER_NAME: "Jane Doe",
+        GIT_COMMITTER_EMAIL: "jane@example.com",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_CONFIG_NOSYSTEM: "1",
+      },
+    }).trim();
+  const commitFile = (name, message) => {
+    writeFileSync(path.join(dir, name), name);
+    run("add", name);
+    run("commit", "-q", "-m", message);
+    return run("rev-parse", "HEAD");
+  };
+
+  run("init", "-q", "-b", "main");
+  const base = commitFile("base", "base\n\nSigned-off-by: Jane Doe <jane@example.com>");
+  const signed = commitFile(
+    "signed",
+    "signed\n\nBody text.\n\nCo-authored-by: Pat <pat@example.com>\nSigned-off-by: Jane Doe <jane@example.com>",
+  );
+  // A sign-off in the body, not the trailer block, is not a trailer.
+  const unsigned = commitFile(
+    "unsigned",
+    "unsigned\n\nSigned-off-by: Jane Doe <jane@example.com>\n\nmore prose after it",
+  );
+
+  const commits = collectCommits({ cwd: dir, head: unsigned, exclude: [base] });
+  assert.deepEqual(
+    commits.map((c) => c.sha),
+    [signed, unsigned],
+  );
+  assert.deepEqual(commits[0].signOffs, ["Jane Doe <jane@example.com>"]);
+  assert.deepEqual(commits[0].parents, [base]);
+  assert.equal(commits[0].authorName, "Jane Doe");
+  assert.equal(commits[0].authorEmail, "jane@example.com");
+  assert.equal(commits[0].subject, "signed");
+  assert.equal(evaluateCommit(commits[0]).ok, true);
+  assert.deepEqual(commits[1].signOffs, []);
+  assert.equal(evaluateCommit(commits[1]).ok, false);
+});
