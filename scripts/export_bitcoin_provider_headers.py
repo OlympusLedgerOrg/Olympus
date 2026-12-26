@@ -92,8 +92,16 @@ def chainstack(endpoint, fetch=transport):
         except Exception:
             raise ValueError("Chainstack RPC request failed") from None
         if (not isinstance(result, dict) or type(result.get("id")) is not int
-                or result["id"] != 1 or "result" not in result
-                or "error" not in result or result["error"] is not None):
+                or result["id"] != 1 or "result" not in result):
+            raise ValueError("Chainstack RPC response rejected")
+        # Chainstack's gateway can normalize a legacy request into an explicit
+        # JSON-RPC 2.0 response. A 2.0 success has no error member, whereas a
+        # legacy success must carry an explicitly null error. Never accept an
+        # unversioned response with no error member or a mixed success/error.
+        version = result.get("jsonrpc", "1.0")
+        legacy_success = version == "1.0" and "error" in result and result["error"] is None
+        v2_success = version == "2.0" and "error" not in result
+        if not (legacy_success or v2_success):
             raise ValueError("Chainstack RPC response rejected")
         return result["result"]
     return call
