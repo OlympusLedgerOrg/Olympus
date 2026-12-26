@@ -24,7 +24,7 @@ describe("<VerdictCard>", () => {
     render(<VerdictCard copy={say("verified")} />);
     expect(screen.getByRole("heading")).toHaveTextContent(/matches a record in the ledger/);
     expect(screen.getByText("VALID").parentElement).toHaveTextContent(
-      "VALID anchored to checkpoint abababab",
+      "VALID Included in signed checkpoint abababab",
     );
   });
 

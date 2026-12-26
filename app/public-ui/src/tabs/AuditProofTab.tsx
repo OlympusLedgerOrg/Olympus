@@ -13,6 +13,7 @@
 import { useCallback, useRef, useState } from "react";
 import type { AuditStage } from "../hooks/useAuditProof";
 import type { MonitorProofResponse, RecordExistenceResult } from "../lib/api";
+import { historyProofCopy } from "../lib/verdictCopy";
 
 interface AuditProofTabProps {
   stage: AuditStage;
@@ -232,16 +233,18 @@ export default function AuditProofTab({
             }}
             title={
               existence.valid
-                ? "This browser recomputed the record's leaf, folded its BLAKE3 path to the checkpoint's signed root and checked the checkpoint's SLH-DSA signature under a trusted checkpoint key. No Groth16 proof and no server verdict was used. A self-reported anchor is only as trustworthy as the node that served it: pin the key out-of-band for evidence about an untrusted node."
+                ? "This browser recomputed the record's leaf, folded its BLAKE3 path to the checkpoint's signed root and checked the checkpoint's SLH-DSA signature under a trusted checkpoint key. No Groth16 proof and no server verdict was used. A self-reported signing key is only as trustworthy as the node that served it: pin the key out-of-band for evidence about an untrusted node."
                 : `Path verification failed: ${existence.detail}`
             }
           >
             {existence.valid
               ? existence.anchorWasSelfReported
-                ? "✓ PATH_VERIFIED_OFFLINE  —  anchor self-reported by this node"
-                : "✓ PATH_VERIFIED_OFFLINE  —  anchor pinned out-of-band"
+                ? "✓ Included in signed checkpoint — key self-reported by this node"
+                : "✓ Included in signed checkpoint — key pinned out-of-band"
               : `✗ PATH_UNVERIFIED  —  ${existence.reason ?? "see details"}`}
           </div>
+          <p>{historyProofCopy(null)}</p>
+          <p>External timestamp not checked by this export.</p>
           {witness && (
             <div style={{ color: "rgba(0,255,128,0.7)", wordBreak: "break-all" }}>
               CONTENT_HASH:{" "}

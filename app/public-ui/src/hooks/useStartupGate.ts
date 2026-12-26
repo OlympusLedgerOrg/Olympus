@@ -349,8 +349,8 @@ export function useStartupGate() {
         setShowKey(true);
       } else {
         // Server unreachable or registration failed — enter the console anyway.
-        // The local PBKDF2 profile is already saved; the KEYS tab can issue an
-        // API key once the server is reachable.
+        // The local PBKDF2 profile is already saved; sign in again or ask an
+        // administrator for an API key once the server is reachable.
         enterConsole();
       }
     } catch {

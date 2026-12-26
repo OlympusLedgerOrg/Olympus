@@ -15,6 +15,17 @@ type InitialSecrets = {
   system_api_key: string | null;
 };
 
+/** `kept`: a key was already held, so the bootstrap key was not loaded. */
+type SessionUse = "loaded" | "kept" | "rejected";
+
+const SESSION_NOTE: Record<SessionUse, string> = {
+  loaded:
+    "Loaded into this session, so the ingest page picks it up automatically. It is held in memory only — never written to disk or browser storage — so reloading or restarting the app clears it. Save an external copy now.",
+  kept: "Not loaded into this session: you are already using another API key, and that one stays in use. Save an external copy of this key now.",
+  rejected:
+    "This key was rejected as malformed and is NOT loaded into the session. Pasting it into an API key field will not help — those fields apply the same check. Generate a replacement key (the expected form is 64 hexadecimal characters, optionally prefixed oly_) before relying on this account.",
+};
+
 const SEEN_KEY = "olympus_initial_secrets_seen";
 
 const InitialSecretsModal: React.FC = () => {
@@ -26,9 +37,9 @@ const InitialSecretsModal: React.FC = () => {
   // The manual-ack checkbox lets them confirm explicitly so the
   // dismiss button unblocks.
   const [manualAck, setManualAck] = useState(false);
-  // True when the bootstrap key failed to load into the in-memory store, so
-  // the "pre-filled for this session" note must not be shown.
-  const [prefillFailed, setPrefillFailed] = useState(false);
+  // What happened to the bootstrap key in this session, so the note under it
+  // says "loaded" only when that is true.
+  const [sessionUse, setSessionUse] = useState<SessionUse>("loaded");
 
   useEffect(() => {
     // Skip if the operator already acknowledged on a prior launch — the
@@ -45,6 +56,13 @@ const InitialSecretsModal: React.FC = () => {
         if (cancelled) return;
         if (result?.system_api_key) {
           setSecrets(result);
+          // Desktop first-operator setup signs the operator in before this
+          // mounts. Replacing that key with this non-admin one would drop
+          // their admin session and hide GODMODE until a restart.
+          if (getStoredApiKey()) {
+            setSessionUse("kept");
+            return;
+          }
           // This key is only for ordinary API requests. Never place it in
           // the independent operator-admin slot.
           setStoredApiKey(result.system_api_key);
@@ -53,7 +71,7 @@ const InitialSecretsModal: React.FC = () => {
           // malformed bootstrap key would leave the session unwired while
           // the note below still claimed it was pre-filled. Read back
           // instead of assuming, and downgrade the copy if it didn't take.
-          if (!getStoredApiKey()) setPrefillFailed(true);
+          if (!getStoredApiKey()) setSessionUse("rejected");
         }
       } catch (e) {
         // Never blow up the boot path on a UI surfacing failure.
@@ -178,14 +196,12 @@ const InitialSecretsModal: React.FC = () => {
             <p
               style={{
                 fontSize: "0.62rem",
-                color: prefillFailed ? "rgba(255,190,90,0.9)" : "rgba(0,255,65,0.45)",
+                color: sessionUse === "rejected" ? "rgba(255,190,90,0.9)" : "rgba(0,255,65,0.45)",
                 marginTop: "0.5rem",
                 lineHeight: 1.4,
               }}
             >
-              {prefillFailed
-                ? "This key was rejected as malformed and is NOT loaded into the session. Pasting it into an API key field will not help — those fields apply the same check. Generate a replacement key (the expected form is 64 hexadecimal characters, optionally prefixed oly_) before relying on this account."
-                : "Loaded into this session, so the IngestPage / KEYS pages pick it up automatically. It is held in memory only — never written to disk or browser storage — so reloading or restarting the app clears it. Save an external copy now."}
+              {SESSION_NOTE[sessionUse]}
             </p>
           </section>
         )}

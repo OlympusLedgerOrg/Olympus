@@ -93,8 +93,9 @@ export function CommitResultPanel({ result, granularity, onReset }: CommitResult
           is unavailable. */}
       {!result.redaction_format && !result.deduplicated && (
         <div style={notice}>
-          This document could not be segmented for redaction. It is on the ledger and provable, but
-          the redaction tab will not offer words or objects for it.
+          This document could not be segmented for redaction. Its format may be unsupported or its
+          structure may be malformed. No redaction manifest was created. It is on the ledger and
+          provable, but the redaction tab will not offer words or objects for it.
         </div>
       )}
 

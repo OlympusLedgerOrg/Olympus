@@ -45,6 +45,7 @@ import {
   setStoredApiKey,
 } from "../lib/storage";
 import Layout from "./Layout";
+import AdminPage from "../pages/AdminPage";
 
 const mockedApiFetch = vi.mocked(apiFetch);
 
@@ -64,15 +65,13 @@ function serveWhoami(byKey: Record<string, () => Promise<unknown>>) {
   });
 }
 
-function renderLayout() {
+function renderLayout(children = <div>page</div>, path = "/verify") {
   const client = new QueryClient();
   render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={["/verify"]}>
+      <MemoryRouter initialEntries={[path]}>
         <SkinProvider>
-          <Layout>
-            <div>page</div>
-          </Layout>
+          <Layout>{children}</Layout>
         </SkinProvider>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -81,6 +80,8 @@ function renderLayout() {
 }
 
 const godmode = () => screen.queryByRole("link", { name: /^GODMODE$/ });
+const keyLinks = () =>
+  screen.queryAllByRole("link", { name: /^(KEYS|USERS|SBTs)$/ }).map((a) => a.textContent);
 
 beforeEach(() => {
   mockedApiFetch.mockReset();
@@ -101,8 +102,6 @@ describe("<Layout> GODMODE entry", () => {
 
     const link = await screen.findByRole("link", { name: /^GODMODE$/ });
     expect(link).toHaveAttribute("href", "/admin/godmode");
-    // The operator-key nav entries stay keyed to the operator key.
-    expect(screen.queryByRole("link", { name: /^USERS$/ })).not.toBeInTheDocument();
     // One /auth/whoami request serves both the chip and the nav entry.
     expect(screen.getByText(/admin · read/)).toBeInTheDocument();
     expect(mockedApiFetch).toHaveBeenCalledTimes(1);
@@ -112,12 +111,85 @@ describe("<Layout> GODMODE entry", () => {
     );
   });
 
+  it("leaves KEYS, USERS and SBTs to GODMODE for an admin, including while whoami loads", async () => {
+    let answer!: (v: unknown) => void;
+    serveWhoami({ [SESSION_KEY]: () => new Promise((r) => (answer = r)) });
+    // First-operator setup and sign-up put the same key in both slots.
+    setStoredApiKey(SESSION_KEY);
+    setStoredAdminKey(SESSION_KEY);
+    renderLayout();
+
+    expect(keyLinks()).toEqual([]);
+    act(() => answer(ADMIN));
+    expect(await screen.findByRole("link", { name: /^GODMODE$/ })).toBeInTheDocument();
+    expect(keyLinks()).toEqual([]);
+  });
+
+  it("hides key links when the server refuses the session key", async () => {
+    serveWhoami({});
+    setStoredApiKey(SESSION_KEY);
+    renderLayout();
+    await waitFor(() => expect(mockedApiFetch).toHaveBeenCalled());
+    expect(keyLinks()).toEqual([]);
+    expect(godmode()).not.toBeInTheDocument();
+  });
+
   it("stays hidden for a non-admin session", async () => {
     serveWhoami({ [SESSION_KEY]: () => Promise.resolve(READER) });
     setStoredApiKey(SESSION_KEY);
     renderLayout();
     expect(await screen.findByText(/user · read verify/)).toBeInTheDocument();
     expect(godmode()).not.toBeInTheDocument();
+    expect(keyLinks()).toEqual([]);
+  });
+
+  it("never opens the key vault for a regular session, even with a stale stored admin key", async () => {
+    setStoredApiKey(SESSION_KEY);
+    setStoredAdminKey(REPLACEMENT_KEY);
+    serveWhoami({ [SESSION_KEY]: () => Promise.resolve(READER) });
+    renderLayout(<AdminPage />, "/keys");
+    expect(screen.queryByText("ACTIVE KEY")).not.toBeInTheDocument();
+    expect(await screen.findByText(/Admin access required/)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /^KEYS$/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/ISSUE A KEY TO ANOTHER USER/i)).not.toBeInTheDocument();
+    expect(keyLinks()).toEqual([]);
+  });
+
+  it("opens the vault only after confirming admin and closes it when the session changes", async () => {
+    let answer!: (v: unknown) => void;
+    serveWhoami({
+      [SESSION_KEY]: () => new Promise((r) => (answer = r)),
+      [REPLACEMENT_KEY]: () => Promise.resolve(READER),
+    });
+    setStoredApiKey(SESSION_KEY);
+    renderLayout(<AdminPage />, "/keys");
+    expect(screen.queryByText(/ISSUE A KEY TO ANOTHER USER/i)).not.toBeInTheDocument();
+    act(() => answer(ADMIN));
+    expect(await screen.findByText(/ISSUE A KEY TO ANOTHER USER/i)).toBeInTheDocument();
+    expect(screen.getByText(SESSION_KEY)).toBeInTheDocument();
+    act(() => setStoredApiKey(REPLACEMENT_KEY));
+    expect(screen.queryByText(/ISSUE A KEY TO ANOTHER USER/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(SESSION_KEY)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Admin access required/)).toBeInTheDocument();
+  });
+
+  it.each([
+    { ...ADMIN, role: "user" },
+    { ...ADMIN, scopes: ["read", "verify"] },
+  ])("refuses direct vault entry without both role and scope", async (answer) => {
+    serveWhoami({ [SESSION_KEY]: () => Promise.resolve(answer) });
+    setStoredApiKey(SESSION_KEY);
+    renderLayout(<AdminPage />, "/keys");
+    expect(await screen.findByText(/Admin access required/)).toBeInTheDocument();
+    expect(screen.queryByText(/ISSUE A KEY TO ANOTHER USER/i)).not.toBeInTheDocument();
+  });
+
+  it("refuses direct vault entry when whoami fails", async () => {
+    serveWhoami({});
+    setStoredApiKey(SESSION_KEY);
+    renderLayout(<AdminPage />, "/keys");
+    expect(await screen.findByText(/Admin access required/)).toBeInTheDocument();
+    expect(screen.queryByText("ACTIVE KEY")).not.toBeInTheDocument();
   });
 
   it("stays hidden when the admin scope is held without the admin role", async () => {

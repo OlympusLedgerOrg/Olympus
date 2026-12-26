@@ -86,7 +86,7 @@ describe("<ProofResultPanel>", () => {
     ).toBeInTheDocument();
     // VALID is never shown without the checkpoint it rests on.
     expect(screen.getByText("VALID").parentElement).toHaveTextContent(
-      "VALID anchored to checkpoint root-bb",
+      "VALID Included in signed checkpoint root-bb",
     );
     expect(screen.getByText("SERVER_STATUS")).toBeInTheDocument();
     expect(screen.getByText("VERIFIED")).toBeInTheDocument();
@@ -264,6 +264,11 @@ describe("<ProofResultPanel>", () => {
     expect(saved).toEqual(witness);
     expect(saved).not.toHaveProperty("proof_json");
     expect(saved).not.toHaveProperty("circuit");
+    expect(
+      await screen.findByText("No history consistency proof in this export."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/History consistency.*satisfied/)).not.toBeInTheDocument();
+    expect(screen.getByText("External timestamp not checked by this export.")).toBeInTheDocument();
   });
 
   it("DOWNLOAD_PATH_EVIDENCE surfaces the ApiError detail on failure", async () => {
@@ -358,6 +363,7 @@ describe("<ProofResultPanel>", () => {
     mockedGetCheckpointBundle.mockResolvedValue({
       schema: "olympus-checkpoint-bundle/v9",
       anchoring: "anchored",
+      consistency: { anchor_size: "0", anchor_root: "genesis", nodes: [] },
       checkpoint: { id: "cp-1", shard_id: "shard-7", size: "7" },
     });
     Object.defineProperty(URL, "createObjectURL", {
@@ -376,6 +382,14 @@ describe("<ProofResultPanel>", () => {
     expect(filename).toBe("olympus-checkpoint-bundle-shard-7-7.json");
     const saved = JSON.parse(await (blob as Blob).text()) as Record<string, unknown>;
     expect(saved.schema).toBe("olympus-checkpoint-bundle/v9");
+    expect(saved.anchoring).toBe("anchored");
+    expect(saved.consistency).toEqual({ anchor_size: "0", anchor_root: "genesis", nodes: [] });
+    expect(
+      screen.getByText(
+        "History consistency proof included. Verify against your trusted checkpoint pin.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("External timestamp not checked by this export.")).toBeInTheDocument();
     expect(saved).not.toHaveProperty("ed25519");
   });
 

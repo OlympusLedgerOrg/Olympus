@@ -171,6 +171,7 @@ export default function RecordDetailPage() {
         >
           Download path evidence
         </button>
+        <p>No history consistency proof in this export. External timestamp is a separate check.</p>
       </div>
       {evidenceError && (
         <p className="ods-error" style={{ marginTop: "0.5rem" }}>

@@ -1054,7 +1054,7 @@ pub(crate) struct TextState<'a> {
     pub(crate) tm: Matrix,
     tlm: Matrix,
     pub(crate) ctm: Matrix,
-    ctm_stack: Vec<Matrix>,
+    pub(crate) ctm_stack: Vec<Matrix>,
     /// Set when a glyph width is unknown: the pen is no longer trustworthy, so
     /// no box is emitted until an absolute positioning operator resets it.
     drift: bool,

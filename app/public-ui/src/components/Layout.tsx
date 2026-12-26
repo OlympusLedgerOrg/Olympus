@@ -7,7 +7,7 @@ import GlitchMentorPopups from "./GlitchMentorPopups";
 import SkinSelector from "./SkinSelector";
 import WhoAmIChip from "./WhoAmIChip";
 import { useSkin } from "../skins/SkinContext";
-import { hasStoredAdminKey } from "../lib/storage";
+import { getStoredApiKey, hasStoredAdminKey } from "../lib/storage";
 import { useReleaseChannel } from "../hooks/useReleaseChannel";
 import { isConfirmedAdmin, useWhoAmI } from "../hooks/useWhoAmI";
 
@@ -39,21 +39,13 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   // `isPreview` is false until /health positively reports the preview channel,
   // so a slow probe under-claims rather than mislabelling a preview build.
   const { info: releaseInfo, isPreview } = useReleaseChannel();
-  // ⚠ Audit L-UI-5: client-side route gating is UX-only, not a security
-  // boundary. Hiding the USERS/SBTs/GODMODE nav entries before key entry
-  // is a convenience; a user who pastes an admin-scoped path directly into
-  // the address bar will reach the page, and protection comes entirely from
-  // the backend's per-route scope check (Axum middleware/auth.rs). Never
-  // treat `canManageKeys` as authoritative — if you need to gate behaviour,
-  // use the backend's response, not this flag.
-  const canManageKeys = hasStoredAdminKey();
-  // GODMODE opens with the session key alone (GodmodePage never sends the
-  // operator recovery key), so it shows once the server has confirmed that
-  // key as admin — the same /auth/whoami answer behind WhoAmIChip. That key
-  // is restored from the OS keychain after a restart, which the in-memory
-  // operator key is not. Hidden while unknown, after the key is cleared or
-  // replaced, and when the server refuses it. Same L-UI-5 caveat as above.
-  const canOpenGodmode = isConfirmedAdmin(useWhoAmI("session"));
+  // UX only: the backend authorizes every privileged request. Admin sessions
+  // reach Keys, Users and SBTs through GODMODE's Access panel. A regular
+  // session (including a refused/stale key) never gets those navigation links.
+  const session = useWhoAmI("session");
+  const canOpenGodmode = isConfirmedAdmin(session);
+  // Preserve the separate operator-recovery path with no signed-in session.
+  const showRecoveryLinks = !getStoredApiKey() && hasStoredAdminKey();
 
   // The operator console is a dashboard; every other page is a reading column.
   const contentWidth = location.pathname === "/admin/godmode" ? "110rem" : "1100px";
@@ -145,9 +137,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             >
               {[
                 { to: "/verify", label: "VERIFY" },
-                { to: "/keys", label: "KEYS" },
-                ...(canManageKeys ? [{ to: "/admin/users", label: "USERS" }] : []),
-                ...(canManageKeys ? [{ to: "/credentials", label: "SBTs" }] : []),
+                ...(showRecoveryLinks
+                  ? [
+                      { to: "/admin/users", label: "USERS" },
+                      { to: "/credentials", label: "SBTs" },
+                    ]
+                  : []),
                 ...(canOpenGodmode ? [{ to: "/admin/godmode", label: "GODMODE" }] : []),
               ].map(({ to, label }) => {
                 const active = location.pathname === to;

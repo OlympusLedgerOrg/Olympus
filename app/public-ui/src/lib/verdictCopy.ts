@@ -22,6 +22,13 @@ export interface VerdictCopy {
 const field = (raw: unknown, name: string): unknown =>
   raw && typeof raw === "object" ? (raw as Record<string, unknown>)[name] : undefined;
 
+/** Export presence, not a verification verdict; the caller must check a trusted pin. */
+export function historyProofCopy(consistency: unknown): string {
+  return consistency !== null && typeof consistency === "object" && !Array.isArray(consistency)
+    ? "History consistency proof included. Verify against your trusted checkpoint pin."
+    : "No history consistency proof in this export.";
+}
+
 export const shortRoot = (hex: string) =>
   hex.length > 16 ? `${hex.slice(0, 8)}…${hex.slice(-6)}` : hex;
 
@@ -58,12 +65,12 @@ export function describeVerdict(
     }
     return {
       word: "VALID",
-      basis: `anchored to checkpoint ${shortRoot(anchor)}`,
+      basis: `Included in signed checkpoint ${shortRoot(anchor)}`,
       headline: date
         ? `This ${subject} matches the record committed ${date}`
         : `This ${subject} matches a record in the ledger`,
       meaning:
-        "This node checked the record's path to its signed checkpoint, and the checkpoint's signature. The date is this node's own; an outside timestamp is not checked here. Download the path evidence to check it yourself.",
+        "This node checked the record's path to its signed checkpoint, and the checkpoint's signature. History consistency is a separate check. The date is this node's own; an outside timestamp is not checked here. Download the path evidence to check inclusion yourself.",
     };
   }
   if (state.verdict === "failed") {
