@@ -4,6 +4,7 @@ import { useState } from "react";
 import { hashBytes } from "../../lib/blake3";
 import { downloadBlob } from "../../lib/download";
 import {
+  assertImageOnlySharingCopy,
   MAX_PDF_SHARING_INPUT,
   PDF_SHARING_NAME,
   preparePdfSharingCopy,
@@ -56,10 +57,12 @@ export function PdfSharingExport() {
   function save() {
     if (!candidate || !reviewed || busy) return;
     try {
+      assertImageOnlySharingCopy(candidate.pdf, candidate.pages);
       downloadBlob(new Blob([candidate.pdf], { type: "application/pdf" }), PDF_SHARING_NAME);
       setSaved(true);
-    } catch {
-      setError("Could not start PDF download.");
+    } catch (e) {
+      setSaved(false);
+      setError(e instanceof Error ? e.message : "Could not start PDF download.");
     }
   }
 
@@ -70,7 +73,8 @@ export function PdfSharingExport() {
         Create a separate image-only PDF from the visible pages of an already redacted PDF. The new
         document contains fresh page images rather than source objects, text layers, original
         metadata, attachments, forms or annotations. Forms and annotation appearances are omitted.
-        Text search and accessibility are lost.
+        The export refuses unexpected PDF objects, metadata dictionaries, forms or revisions. Text
+        search and accessibility are lost.
       </p>
       <p className="mt-1">
         Visible sensitive information, duplicates in page pixels and OCR of visible text can remain.
