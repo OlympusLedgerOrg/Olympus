@@ -10,7 +10,7 @@ Version 1.0 (proposed)
 ## 1. Parties and scope
 
 This agreement is between the undersigned contributor ("Contributor") and
-Anthony Smith, the maintainer of the Olympus project at
+Anthony Nay Smith Jr, the maintainer of the Olympus project at
 `OlympusLedgerOrg/Olympus` ("Project Recipient"). The Contributor is either
 an individual acting for themself or a legal entity acting through a person
 authorized to bind it.

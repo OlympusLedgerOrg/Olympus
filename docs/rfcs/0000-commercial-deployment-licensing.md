@@ -8,9 +8,10 @@
 
 ## Summary
 
-Propose a prospective commercial license for Olympus production node and
-desktop deployments while keeping the protocol, shared cryptographic libraries,
-dataset tooling and independent verifiers under Apache 2.0. Revenue from
+Propose a prospective Business Source License 1.1 (`BUSL-1.1`) for the
+first-party Olympus production node and desktop runtime while keeping the
+protocol, shared cryptographic libraries, dataset tooling and independent
+verifiers under Apache 2.0. Revenue from
 supported deployments and integration would fund independent audits,
 maintenance and development.
 
@@ -26,21 +27,69 @@ the governance review window and approval before any licensing cutover.
 | `crates/olympus-crypto/`, `crates/olympus-manifest/`, `crates/olympus-canonical-wasm/` | Apache-2.0 |
 | `verifiers/`, `clients/`, `proofs/zkvm/` | Apache-2.0 |
 | `docs/compliance/` | Apache-2.0 |
-| First-party application code in `src-tauri/`, `migrations/` and `app/public-ui/` | Commercial source-available, with explicitly identified open verifier modules |
+| First-party application code in `src-tauri/`, `migrations/` and `app/public-ui/` | BUSL-1.1, with explicitly identified Apache-2.0 verifier and shared redaction primitives |
 | Vendored code, fonts and other third-party components | Existing applicable licenses |
-| Future enterprise functionality | Commercial, once implemented |
+| Future enterprise functionality | BUSL-1.1 for node-side enterprise functionality, once implemented |
 
 The desktop application and headless node currently share the
 `olympus-desktop` Cargo package. No independent sequencer or enterprise package
 is assumed. This boundary can be implemented without introducing new services
 or changing proof formats.
 
-The proposed commercial terms would permit evaluation, development,
-independent auditing and security research, as well as independent witness-only
-operation without a fee. Production ledger operation and commercial hosting
-would require a commercial license. Counsel must draft the specific grants,
-definitions and exceptions, including permissions required by third-party
-licenses.
+### Proposed license parameters (not effective terms)
+
+Use the unmodified [Business Source License 1.1 text](https://mariadb.com/bsl11/)
+with the following proposed parameters. The maintainer has supplied the
+proposed licensor name; that does not establish ownership or legal authority
+over any particular file.
+
+| Parameter | Proposed value |
+|-----------|----------------|
+| Licensor | Anthony Nay Smith Jr |
+| Licensed Work | Identified first-party production node and desktop runtime files of the designated version, excluding the Apache components and third-party material |
+| Additional Use Grant | Candidate below, subject to final legal and governance approval |
+| Change Date | Set a calendar date for each released version, no later than four years after its first public distribution under BUSL-1.1 |
+| Change License | Apache-2.0 |
+
+The Change Date is not set in this draft: the first BUSL version and its
+distribution date have not been established. Existing Apache releases and
+grants remain unchanged. BUSL-1.1 is source-available, not an open-source
+license before conversion. The separate Apache components remain open source.
+
+### Candidate Additional Use Grant for review
+
+The intended free production uses of the Licensed Work are:
+
+- Personal, nonbusiness use by individuals.
+- Public-interest reporting, investigative journalism, publication and
+  preservation of public records, including those activities performed by
+  paid journalists and commercial newsrooms.
+- Noncommercial research, education and public-interest nonprofit work,
+  excluding operation as a commercial service for other entities.
+- Government public-records preservation, disclosure and verification.
+- Independent witness-only operation, including participation in federation,
+  without providing commercial ledger hosting or production ingestion to
+  others.
+
+Evaluation, development, testing and independent security review remain
+permitted under the applicable license. This proposal does not make free
+production permission contingent on a document count, a specific client,
+an account with Olympus, or an online license check.
+
+Other production operation of the BUSL Licensed Work, including commercial
+internal compliance, commercial AI dataset processing, commercial data
+products, and managed ledger hosting, would require a separate commercial
+license. The relevant use is the deployed runtime, whether driven by the
+desktop UI, CLI, SDK or direct HTTP. Charging for the use of the Licensed
+Work must not restrict the independently Apache-licensed protocol, components
+or independent implementations.
+
+This is a proposed description of the Additional Use Grant, not the final
+legal clause. Counsel should resolve the scope of mixed-purpose organizations,
+hosting on behalf of exempt users, public-interest journalism, research,
+government contractors and witness-only operation before license publication.
+No license-enforcement code, telemetry, verification paywall or network
+restriction is proposed by this RFC.
 
 ## Independent verification
 
@@ -56,21 +105,58 @@ need their own technical rationale, versioning and migration process.
 
 ## Transition
 
-1. Complete ownership and contributor-rights review, including rights associated
-   with AI-assisted development. Obtain approved license text and contributor
-   agreements.
-2. Resolve distribution-specific third-party attribution, source availability
-   and license coverage gaps. Validate release SBOMs against actual artifacts.
-3. Complete the governance review and record approval.
-4. Tag the final reviewed Apache-licensed first-party revision as
-   `apache-final`, publish its full commit hash, and preserve the historical
-   source and release records with their applicable licenses.
-5. In the first post-transition revision, establish an explicit component
-   licensing index, license texts, package metadata, file-level SPDX
-   declarations, contribution policy and matching CI/release checks. Preserve
-   applicable third-party rights and attribution.
-6. Require fresh artifact-level licensing evidence and independent offline
-   verification before releasing a commercial distribution.
+The target is a **pre-v1 cutover**, as soon as the legal, component-boundary,
+governance and distribution gates pass. Do not wait for a customer or a
+production server to start the licensing work. Prepare the following in
+parallel, with the applicable review window preserved:
+
+1. Pin the reviewed Apache baseline and inventory first-party paths, copyright
+   and contributor provenance, including AI-assisted development, copied
+   third-party code, notices and tool terms. Unknown rights block the affected
+   material; resolve by documented permission, verified replacement or exclusion.
+   Review the [proposed CLA](../../CLA.md) independently; it cannot retroactively
+   establish rights in historical contributions.
+2. Map the Apache dependency graph and separate shared proof and verification
+   logic from the node. In particular inspect browser verifier modules under
+   `app/public-ui/`, file-only `olympus-trust` verification commands under
+   `src-tauri/`, and the deterministic redaction segmenters in the node. Prefer
+   extraction to an Apache crate or library; if extraction is not yet practical,
+   identify exact Apache paths with explicit notices and a standalone build
+   that does not require BUSL-only code. Do not assume the entire UI or node
+   directory can safely be relicensed by a single wildcard.
+3. Prepare the actual licensing diff on a separate draft PR: exact path-level
+   coverage, authoritative license texts with final parameters, package and
+   per-file SPDX metadata, preserved third-party notices, and README, governance,
+   contribution and release documentation that agree. Check all Cargo
+   workspaces, Python packages, JavaScript packages, generated/browser assets,
+   installers and source distributions. Keep the existing Apache license text
+   for Apache material. Fail closed on unclassified first-party files or
+   inconsistent license declarations; require Apache verifier artifacts to build
+   independently and verify known good and tampered fixtures offline.
+4. Obtain approval for the final legal wording and ownership/rights evidence.
+   Complete the governance process, including the seven-day open review and
+   recorded maintainer decision, before changing the current governance or
+   license. No license adoption by silence, draft PR, or AI-generated signature.
+5. Identify and preserve the **actual final Apache revision** at cutover. Record
+   its full SHA and existing applicable license; the maintainer may publish an
+   appropriate signed historical tag. Do not rewrite history, remove old
+   downloads or claim retroactive restrictions. Record the first version
+   released under BUSL-1.1 and its explicit Change Date.
+6. Before distribution, validate build/package metadata and license notices
+   against the actual artifacts, SBOMs and dependency obligations. Prove
+   independent verification remains possible without a node, payment or
+   network access. No proof, crypto, wire-format or database change belongs
+   in this licensing slice.
+7. After the cutover, finish production server mode, separate local operator,
+   authenticated business, optional public verification and federation surfaces,
+   and plan HTTPS transport by default only when federation is explicitly
+   enabled, with Tor optional. These are separate technical changes and have
+   independent security, interoperability and release gates. Do not represent
+   the existing evaluation-only headless node as deployable production software.
+
+The two review tracks are independent: the CLA has its own adoption requirements
+and records, and the licensing PR must not be merged before the licensing
+prerequisites are met.
 
 Past recipients retain rights granted under Apache 2.0. Existing forks may
 continue operating under those terms. The cutover does not alter historical
@@ -96,11 +182,14 @@ independent security review and dependable support.
 
 ## Unresolved questions
 
-- The identity of the commercial licensor and evidence of sufficient rights.
-- Counsel-approved production, evaluation, witness and audit permissions and
+- Evidence that the proposed licensor, Anthony Nay Smith Jr, has sufficient
+  rights to the exact relicensed material.
+- Counsel-approved Additional Use Grant, production-use boundaries and
   contributor terms.
 - Distribution-specific license compliance evidence.
-- Customer feedback on the proposed commercial model.
+- Version-specific Change Date and final distribution scope. Customer feedback
+  is valuable for commercialization but is not a prerequisite to preparing the
+  license cutover.
 
 These issues must be resolved before the cutover. A draft RFC does not grant
 or withdraw licensing permissions.
