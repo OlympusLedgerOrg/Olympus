@@ -42,9 +42,9 @@
 //!
 //! **Live since PR #1547.** Both offline verifiers accept `pdf-textrun` against
 //! vectors generated from this producer, and `textrun-segmenter` is a default
-//! feature — so `granularity=word` on `POST /ingest/files` now commits at word
-//! granularity instead of silently falling back to the object scheme. The
-//! default granularity is still object; word is opt-in per request.
+//! feature. An explicit `granularity=word` on `POST /ingest/files` requests
+//! word-only segmentation; refusal leaves a verify-only chunk commitment.
+//! The desktop requests Word by default; the omitted API field stays legacy.
 //!
 //! **Known limitations are quality issues, not soundness issues** — none of them
 //! affects what the commitment covers, and a bundle that verifies still
@@ -74,10 +74,10 @@
 //!   * PDF-string escaping at word boundaries is untested, and words are cut
 //!     from raw operand bytes: a font's `/ToUnicode` map is used to look for
 //!     copies, never to split words. A document whose text does not tokenize yields no words, and `extract`
-//!     refuses so the caller falls back to the object scheme.
+//!     refuses so the caller commits only the chunk root.
 //!   * **Run-block grouping for the segment cap** (ADR-0029 B-4) is still open:
 //!     a document whose words plus containers exceed [`MAX_REDACTION_SEGMENTS`]
-//!     is refused here and falls back to the object scheme, rather than
+//!     is refused here and commits only the chunk root, rather than
 //!     committing coarser word *blocks* that would keep sub-page granularity.
 //!     Multi-page selection — B-4's other half — needs no per-page id space: ids
 //!     stay global and `describe_segments` reports each word's 1-based `page`,
@@ -853,13 +853,8 @@ impl Segmenter for PdfTextRunSegmenter {
         // validation rejects it. The count is now words plus one container leaf
         // per object, since the leaf set is a partition of the artifact.
         let total_words: usize = objs.iter().map(|co| co.words.len()).sum();
-        // A document with no words has nothing this format can hide, so refuse and
-        // let the caller fall back to the object scheme — which at least offers
-        // whole-object redaction. This guard used to be implicit: no words meant
-        // no leaves, and the fold rejected `N < 2`. Container leaves now clear that
-        // bar on their own, so a textless PDF would otherwise commit as
-        // `pdf-textrun` with zero redactable segments — strictly worse than the
-        // object scheme it displaced.
+        // No words means this format cannot hide anything. Refuse so a strict
+        // Word request commits the chunk root, not a misleading empty manifest.
         if total_words == 0 {
             return Err(SegmentError::Unsupported("pdf-textrun"));
         }
@@ -2194,22 +2189,18 @@ mod tests {
     }
 
     #[test]
-    fn segment_document_word_granularity_falls_back_to_object_for_textless_pdf() {
-        // Requesting `Word` on a PDF with no extractable text runs (< 2) fails
-        // closed to the object scheme — opting into word-level never regresses a
-        // PDF the object path already handled.
+    fn segment_document_word_granularity_refuses_textless_pdf_without_object_fallback() {
         use crate::zk::segment::RedactionGranularity;
         let pdf = build_text_pdf(b"BT /F1 12 Tf 72 720 Td ET");
-        let m = crate::zk::segment::segment_document_with(&pdf, SECRET, RedactionGranularity::Word)
-            .unwrap();
-        assert_ne!(
-            m.format,
-            SegmentFormat::PdfTextRun,
-            "no text runs → fall back to an object scheme"
+        // Still a valid object-format PDF. An explicit Word request must not
+        // silently issue that coarser manifest.
+        assert_eq!(
+            crate::zk::segment::segment_document(&pdf, SECRET).unwrap().format,
+            SegmentFormat::PdfXrefStream
         );
-        // build_text_pdf is a modern (xref-stream) PDF, so the fallback is the
-        // modern object segmenter.
-        assert_eq!(m.format, SegmentFormat::PdfXrefStream);
+        let strict =
+            crate::zk::segment::segment_document_with(&pdf, SECRET, RedactionGranularity::Word);
+        assert!(strict.is_err());
     }
 
     /// Deep audit A3-P1-1, through the shipping segmenters and the producer's

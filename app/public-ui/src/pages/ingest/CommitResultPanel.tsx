@@ -32,20 +32,23 @@ export function CommitResultPanel({ result, granularity, onReset }: CommitResult
         {result.deduplicated ? "ALREADY ON LEDGER" : "COMMITTED TO LEDGER ✓"}
       </div>
 
-      {/* The server may decline word granularity and commit at object
-          granularity instead — a scanned PDF with no extractable text, a
-          document past the segment cap, an unparsable structure. The
-          document may also never have been a candidate: `granularity`
-          steers only the PDF branch of segmentation, so a text or OOXML
-          upload commits at its own format regardless. Either way the
-          operator asked for something they did not get, so say so rather
-          than let them find out in the redaction tab — and NAME the
-          committed format rather than describing what it offers, because
-          `text-line` and `ooxml-part` are not object redaction.
-          A null `redaction_format` means nothing was segmented on this
-          request; the two situations it covers get their own notices
-          below, because neither is a demotion and claiming one would be
-          wrong. */}
+      {granularity === "word" &&
+        (result.redaction_format === "pdf-textrun" ||
+          result.redaction_format === "xml-word" ||
+          result.redaction_format === "ooxml-word") && (
+          <div style={notice}>
+            Word-level redaction available: <code>{result.redaction_format}</code>.
+          </div>
+        )}
+      {granularity === "word" && !result.redaction_format && !result.deduplicated && (
+        <div style={notice}>
+          Word-level redaction unavailable; this is a verify-only commitment. No automatic page,
+          object or paragraph fallback.
+        </div>
+      )}
+
+      {/* A response from an older node can still name a coarser format.
+          Do not claim it offers individual words. */}
       {granularity === "word" &&
         !!result.redaction_format &&
         result.redaction_format !== "pdf-textrun" &&

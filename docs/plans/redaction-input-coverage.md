@@ -14,8 +14,7 @@ Checked against `6f122ba8`, with PR #2174 open (not merged).
 
 - Seven commitment formats exist: `pdf-object`, `pdf-xref-stream`, `pdf-textrun`,
   `text-line`, `ooxml-part`, `xml-word`, `ooxml-word` (added 2026-12-24).
-- Word granularity is opt-in. The default is whole-object redaction for PDFs;
-  non-PDF formats use their natural unit. The choice is fixed at first ingest.
+- The desktop requests strict Word by default (ADR-0029 amendment). Word yields a supported word manifest or verify-only chunk commitment; omitted API or explicit legacy Object mode retains earlier natural units. The choice is fixed at first ingest.
 - A rendered-page drag-box exists for whole PDF objects, one page at a time
   (ADR-0029 A.5). Word boxes are on `main` since PR #2140 (merged 2026-12-13):
   one rectangle per word in normalized page space, and selection spans pages.
@@ -39,9 +38,7 @@ Checked against `6f122ba8`, with PR #2174 open (not merged).
   string is one word, literal strings split on ASCII whitespace, and non-Latin
   word text can be missing from the list.
 - `MAX_REDACTION_SEGMENTS` is `2^16` in the producer, both offline verifiers and
-  the frontend. A PDF past it falls back to the PDF object scheme. XML falls
-  back to `text-line`; text groups lines into blocks. Office files fall back
-  from `ooxml-word` to `ooxml-part`, which has its own `u16::MAX` part cap.
+  the frontend. Strict Word mode refuses oversized or unsupported word inputs; legacy mode retains its existing natural-format fallback paths.
 - A `(shard_id, content_hash)` record is first-write-wins. The ledger is
   insert-only, so an existing record cannot be re-cut at a finer granularity.
 
@@ -55,8 +52,7 @@ Checked against `6f122ba8`, with PR #2174 open (not merged).
    an existing tag.
 3. **The ledger is insert-only.** Finer granularity needs a new record, not a
    re-cut of an old one.
-4. **Fail closed.** An unsupported structure falls back to a whole-object or
-   whole-file commitment. It never produces a partial or guessed document.
+4. **Fail closed.** An unsupported structure in Word mode falls back only to a whole-file commitment without redactable segments; explicit legacy mode keeps its prior behavior. It never produces a partial or guessed document.
 5. **No new dependency without owner approval.** This applies to OCR engines,
    PDF decryption libraries and font/CMap parsers.
 6. **One concern per PR.** New formats and hash-adjacent changes get their own
@@ -69,14 +65,14 @@ Checked against `6f122ba8`, with PR #2174 open (not merged).
 | OCR for scanned PDFs | No OCR. A scanned PDF is redactable only as whole objects. | **Do not add as word redaction.** OCR text is not in the PDF bytes, so it cannot be a hiding leaf of that document's commitment. | If needed, OCR outside Olympus and ingest the searchable PDF. A future OCR *derivative* needs its own record, format tag and parser/model provenance, plus an ADR. |
 | Encrypted PDFs | `/Encrypt` is rejected by both PDF readers. | **Do not add without an ADR.** The commitment is over the ciphertext; hiding plaintext words means decrypting, changing the artifact and changing record identity. Password handling is a new secret surface. | Keep the fail-closed path. Offer "decrypt outside Olympus, then ingest" as the workflow. |
 | Hybrid PDFs | The classic reader rejects `/XRefStm`; the modern reader requires `startxref` to point at an `/XRef` stream. Both fail, then chunk fallback. | **Add.** This is a parser gap, not a crypto change. The object set must match the modern reader. | One PR: read the classic trailer, follow `/XRefStm`, merge the two entry views without letting a stale entry shadow a newer one, and keep ObjStm/XRef containers excluded. Test against a real hybrid fixture. Size M. |
-| DOCX/XLSX/PPTX text | Words can be hidden through `ooxml-word`. A file the word format cannot take falls back to whole parts. | **Added** ([RFC](../rfcs/0000-ooxml-word-partition.md)). | Check redacted files in Microsoft Office: they have been opened in LibreOffice only. |
+| DOCX/XLSX/PPTX text | Words can be hidden through `ooxml-word`. Strict Word refuses a file the word format cannot take; legacy mode can fall back to whole parts. | **Added** ([RFC](../rfcs/0000-ooxml-word-partition.md)). | Check redacted files in Microsoft Office: they have been opened in LibreOffice only. |
 | Non-ASCII text and CMaps | Font `ToUnicode` tables are read only by the copy check, not for the word list or word cutting. Hex operands are coarse. | **Split into two stages.** (a) Display-only `ToUnicode` decoding for the word list: no leaf change. (b) CMap-aware word splitting: a new format version, because it changes the leaf set. | Stage (a): decode only for `text` in `describe`; roots stay byte-identical. Stage (b) needs an RFC and verifier parity. Size M then L. |
 | Multi-filter streams | Only no filter or a single Flate filter is decoded for words. | **Add.** Producer-only: decode the supported filters, then re-emit the content uncompressed. The verifier already sees the canonical uncompressed artifact, so no verifier change. | One PR: `ASCIIHexDecode`, `ASCII85Decode`, `RunLengthDecode`, and Flate, including chains, under the existing cumulative inflate budget. Reject unknown filters. Size M. |
 | Word drag-box UI | Engine is on `main` (PR #2140), with `TJ` grouping (PR #2171). PR #2174, still open, narrows each box to one segment id. | **Addressed. Do not build a second engine.** | Review rotation coverage in the merged engine and finish PR #2174. |
 | Width-preserving redaction | A hidden word becomes a fixed token; the line reflows. RFC-0000 is still Draft. | **Blocked on RFC-0000.** A `TJ` adjustment inserted at redaction time lands inside a committed skeleton run and breaks the leaf. | New `pdf-textrun2` format with a committed width slot per word, plus a threat-model amendment. Not a small fix. Size L. |
 | Rotated text boxes | Word geometry is on `main` (PR #2140): one rectangle per word. Its handling of text matrices has not had a dedicated review. | **Review, then add tests inside the merged engine.** Do not build a parallel engine. | Add matrix tests for 0/90/180/270 and arbitrary `Tm`; fail soft when geometry cannot be resolved. Size S/M. |
 | Annotation scrubbing | Missing `/AP` stream is a **blocking** warning; staging refuses the selection. | **Add a convenience, not a silent auto-cut.** Keep the blocking guard. | UI: "also select the appearance stream" action, or server-side expansion returned explicitly in the staging response. Size S. |
-| 65,536-segment cap | A hard bound in the producer and both verifiers. It limits unauthenticated Poseidon work. A PDF past it falls back to object granularity; XML falls back to `text-line`; text groups lines; OOXML has a separate part cap. | **Do not raise casually.** Raising it needs an ADR and coordinated verifier/vector changes. Run-block grouping is a new granularity, not a no-op. | Keep the cap. Improve the fallback message and document the limit. A cap change is a separate ADR. Size ADR. |
+| 65,536-segment cap | A hard bound in the producer and both verifiers. It limits unauthenticated Poseidon work. Strict Word mode commits without a redaction manifest past the cap. Legacy mode retains coarse segmentation where supported. | **Do not raise casually.** Raising it needs an ADR and coordinated verifier/vector changes. Run-block grouping is a new granularity, not a no-op. | Keep the cap. Improve the fallback message and document the limit. A cap change is a separate ADR. Size ADR. |
 | Retroactive re-cutting | Impossible on the same record: `(shard_id, content_hash)` is first-write-wins and the ledger is insert-only. | **Do not re-cut.** If the workflow needs it, add a parent-linked derivative record with its own content hash and `original_hash` pointing to the parent. | ADR + API/UI design. Size L. |
 
 ## Recommended order

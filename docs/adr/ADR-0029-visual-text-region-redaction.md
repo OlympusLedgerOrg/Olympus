@@ -43,6 +43,20 @@ real PDF). Two problems surfaced in use:
 
 ## Decision
 
+### Amendment: strict Word requests (2026-12-25)
+
+The desktop defaults to Word. Explicit `granularity=word` requests select only
+the detected format's supported word segmenter (PDF, XML, or Office). If it
+cannot create a word manifest, including unsupported TXT/Markdown word
+segmentation, ingest commits a whole-file chunk root for verification only;
+the manifest lookup returns 404. There is no fallback to object, part, line,
+or paragraph redaction in Word mode.
+
+An omitted API granularity or explicit legacy Object selection keeps the
+previous behavior. Existing records, manifest tags, commitments, proof
+formats, and verifiers are unchanged; an old commitment cannot be re-segmented.
+
+
 Two phases, both keeping the unchanged circuit + hiding-leaf primitive.
 
 ### Phase A — usable object selection (no crypto change)

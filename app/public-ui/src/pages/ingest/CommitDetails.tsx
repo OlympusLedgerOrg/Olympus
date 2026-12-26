@@ -92,8 +92,8 @@ export function CommitDetails({
             style={inp}
             aria-label="Redaction granularity"
           >
-            <option value="object">object — whole PDF objects</option>
-            <option value="word">word — individual words in PDFs</option>
+            <option value="word">word — individual words or verify only</option>
+            <option value="object">legacy — whole objects or lines</option>
           </select>
         </div>
       </div>

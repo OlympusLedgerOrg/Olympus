@@ -796,9 +796,22 @@ mod tests {
             }
             let manifest = super::super::segment_document(&doc, BLIND).unwrap();
             assert_eq!(manifest.format, SegmentFormat::OoxmlPart);
+            let strict = super::super::segment_document_with(
+                &doc,
+                BLIND,
+                super::super::RedactionGranularity::Word,
+            );
+            assert!(strict.is_err());
         }
         let manifest = super::super::segment_document(&docx(&run("x"), &[]), BLIND).unwrap();
         assert_eq!(manifest.format, SegmentFormat::OoxmlWord);
+        let strict = super::super::segment_document_with(
+            &docx(&run("x"), &[]),
+            BLIND,
+            super::super::RedactionGranularity::Word,
+        )
+        .unwrap();
+        assert_eq!(strict.format, SegmentFormat::OoxmlWord);
     }
 
     #[test]
