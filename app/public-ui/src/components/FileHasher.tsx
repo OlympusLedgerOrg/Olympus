@@ -43,20 +43,33 @@ export default function FileHasher({ onHash, onProgress, onFile }: FileHasherPro
   // drop zone, so its synthetic click bubbles back into the zone's
   // onClick, and a second zone click while the native chooser is open
   // queues another one behind it (QA7: stray chooser swallowed typing).
-  // The guard is set synchronously on open and cleared when the chooser
-  // closes — change on selection, window focus returning on cancel.
+  // The guard is set synchronously on open and cleared on every exit
+  // path: change on selection, the input's cancel event on cancel
+  // (QA9: GTK cancel never returned window focus, leaving the guard
+  // stuck until reload), and window focus returning as a fallback.
   const chooserOpenRef = useRef(false);
   const openChooser = useCallback(() => {
     if (chooserOpenRef.current) return;
     chooserOpenRef.current = true;
-    inputRef.current?.click();
+    try {
+      inputRef.current?.click();
+    } catch {
+      chooserOpenRef.current = false;
+    }
+    if (!inputRef.current) chooserOpenRef.current = false;
   }, []);
   useEffect(() => {
-    const onFocus = () => {
+    const clear = () => {
       chooserOpenRef.current = false;
     };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    window.addEventListener("focus", clear);
+    // React's onCancel does not fire for file inputs; listen natively.
+    const input = inputRef.current;
+    input?.addEventListener("cancel", clear);
+    return () => {
+      window.removeEventListener("focus", clear);
+      input?.removeEventListener("cancel", clear);
+    };
   }, []);
 
   const processFile = useCallback(

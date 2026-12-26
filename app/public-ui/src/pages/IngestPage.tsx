@@ -47,20 +47,32 @@ export default function IngestPage() {
   // One picker at a time across both entry points (drop-zone HTML input
   // and the native OPEN FILE dialog): a second click while a chooser is
   // open queues another behind it (QA7 stray-chooser friction). Set
-  // synchronously on open; cleared on selection, on native-dialog
-  // completion, and when window focus returns after a cancel.
+  // synchronously on open; cleared on every exit path: selection,
+  // native-dialog completion, the input's cancel event (QA9: GTK
+  // cancel never returned window focus), and focus return fallback.
   const pickerOpenRef = useRef(false);
   useEffect(() => {
-    const onFocus = () => {
+    const clear = () => {
       pickerOpenRef.current = false;
     };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    window.addEventListener("focus", clear);
+    // React's onCancel does not fire for file inputs; listen natively.
+    const input = inputRef.current;
+    input?.addEventListener("cancel", clear);
+    return () => {
+      window.removeEventListener("focus", clear);
+      input?.removeEventListener("cancel", clear);
+    };
   }, []);
   const browseFiles = useCallback(() => {
     if (pickerOpenRef.current) return;
     pickerOpenRef.current = true;
-    inputRef.current?.click();
+    try {
+      inputRef.current?.click();
+    } catch {
+      pickerOpenRef.current = false;
+    }
+    if (!inputRef.current) pickerOpenRef.current = false;
   }, []);
   const keySavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Validate the *normalized* key so a pasted key with leading/trailing
