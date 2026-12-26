@@ -103,4 +103,27 @@ describe("hashFileForLedger", () => {
     });
     expect(mockCanonicalize).not.toHaveBeenCalled();
   });
+
+  it("refuses a phantom file by name before hashing (QA9)", async () => {
+    // GTK chooser handed back a nonexistent typed path: a File whose
+    // bytes cannot be read. It must fail named, never hash as empty.
+    const file = new File([], "qa9-sample.txtle.txt");
+    vi.spyOn(file, "slice").mockReturnValue({
+      arrayBuffer: async () => {
+        throw new DOMException("The object can not be found here.", "NotFoundError");
+      },
+    } as unknown as Blob);
+    await expect(hashFileForLedger(file)).rejects.toThrow(
+      /cannot read "qa9-sample\.txtle\.txt".*not found or unreadable/i,
+    );
+    expect(mockHashFile).not.toHaveBeenCalled();
+  });
+
+  it("still hashes a genuinely empty 0-byte file", async () => {
+    const file = new File([], "empty.txt");
+    await expect(hashFileForLedger(file)).resolves.toEqual({
+      hash: "raw-file-hash",
+      canonicalized: false,
+    });
+  });
 });

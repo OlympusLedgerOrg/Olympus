@@ -40,10 +40,31 @@ export interface LedgerFileHash {
   refusal?: string;
 }
 
+/**
+ * Refuse a phantom file by name before hashing. A chooser can hand back
+ * a File for a nonexistent typed path (QA9, GTK): its size reads as
+ * empty, so it hashed as empty content and only failed at commit with
+ * "The object can not be found here." Probing one byte distinguishes
+ * "no file" (read throws) from a genuinely empty 0-byte file (read
+ * succeeds with zero bytes), which stays ingestible.
+ */
+async function assertReadable(file: File): Promise<void> {
+  try {
+    await file.slice(0, 1).arrayBuffer();
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `cannot read "${file.name}": file not found or unreadable (${detail}). ` +
+        "Pick an existing file and try again.",
+    );
+  }
+}
+
 export async function hashFileForLedger(
   file: File,
   onProgress?: (pct: number) => void,
 ): Promise<LedgerFileHash> {
+  await assertReadable(file);
   if (!declaresJson(file)) {
     return { hash: await hashFile(file, onProgress), canonicalized: false };
   }
