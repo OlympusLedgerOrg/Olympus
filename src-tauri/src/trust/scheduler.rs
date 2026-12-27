@@ -14,7 +14,7 @@
 //!    different activation rules;
 //! 2. re-reads and re-verifies the accepted chain, and if its Active snapshot
 //!    is newer than the one this process serves, publishes it to every
-//!    verification site through [`super::runtime::install`].
+//!    verification site through [`super::runtime::publish`].
 //!
 //! Step 2 also picks up a successor that something other than this task
 //! activated in the same database.
@@ -148,7 +148,7 @@ async fn run_pass(
                 hex::encode(resolver.snapshot_digest()),
                 activated_now,
             );
-            super::runtime::install(std::sync::Arc::new(resolver));
+            super::runtime::publish(std::sync::Arc::new(resolver)).await;
         }
         Ok(TickOutcome::Unchanged) => {
             let Some(served) = served else { return };

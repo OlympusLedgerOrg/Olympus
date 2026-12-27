@@ -108,7 +108,7 @@ pub async fn startup_trust_resolver(
                 pending_successors,
             );
             let resolver = std::sync::Arc::new(resolver);
-            super::runtime::install(std::sync::Arc::clone(&resolver));
+            super::runtime::publish(std::sync::Arc::clone(&resolver)).await;
             Ok(Some(resolver))
         }
     }

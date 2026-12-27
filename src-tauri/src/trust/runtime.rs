@@ -39,6 +39,15 @@ enum State {
 
 static STATE: RwLock<State> = RwLock::new(State::PreGenesis);
 
+/// Serialises publishing a successor against work that must commit under
+/// the snapshot it checked (#2512). [`publish`] takes it exclusively;
+/// [`pin_served_snapshot`] holds it shared across a re-check and the
+/// commit it guards, so the served snapshot cannot change in between.
+/// Readers of [`active`] do not take it: verification decides under
+/// whichever snapshot it read, which is already consistent.
+static PUBLISH_GATE: std::sync::LazyLock<Arc<tokio::sync::RwLock<()>>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::RwLock::new(())));
+
 fn set(state: State) {
     *STATE.write().unwrap_or_else(PoisonError::into_inner) = state;
 }
@@ -47,9 +56,19 @@ fn get() -> State {
     STATE.read().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
-/// Publish `resolver` as the Active snapshot for every verification site.
-pub fn install(resolver: Arc<SnapshotTrustResolver>) {
+/// Publish `resolver` as the Active snapshot for every verification site,
+/// waiting for any [`pin_served_snapshot`] holder to finish committing
+/// under the snapshot it checked.
+pub async fn publish(resolver: Arc<SnapshotTrustResolver>) {
+    let _gate = PUBLISH_GATE.write().await;
     set(State::Active(resolver));
+}
+
+/// Hold the served snapshot still across an await: while the returned
+/// guard lives, [`publish`] cannot replace it. Credential issuance pins
+/// it across its commit-time re-check and the commit itself (#2512).
+pub async fn pin_served_snapshot() -> tokio::sync::OwnedRwLockReadGuard<()> {
+    Arc::clone(&PUBLISH_GATE).read_owned().await
 }
 
 /// Record that startup reconciliation failed, for a node that keeps running
