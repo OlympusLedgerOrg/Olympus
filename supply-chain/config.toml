@@ -2457,6 +2457,10 @@ criteria = "safe-to-deploy"
 version = "0.2.191"
 criteria = "safe-to-deploy"
 
+[[exemptions.libc]]
+version = "0.2.192"
+criteria = "safe-to-deploy"
+
 [[exemptions.libdbus-sys]]
 version = "0.2.7"
 criteria = "safe-to-deploy"
@@ -2640,6 +2644,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.mio]]
 version = "1.2.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.mio]]
+version = "1.2.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.more-asserts]]
@@ -4324,12 +4332,20 @@ criteria = "safe-to-deploy"
 version = "2.0.21"
 criteria = "safe-to-deploy"
 
+[[exemptions.thiserror]]
+version = "2.0.24"
+criteria = "safe-to-deploy"
+
 [[exemptions.thiserror-impl]]
 version = "1.0.69"
 criteria = "safe-to-deploy"
 
 [[exemptions.thiserror-impl]]
 version = "2.0.21"
+criteria = "safe-to-deploy"
+
+[[exemptions.thiserror-impl]]
+version = "2.0.24"
 criteria = "safe-to-deploy"
 
 [[exemptions.thread_local]]
@@ -4382,6 +4398,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.tokio]]
 version = "1.54.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.tokio]]
+version = "1.55.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.tokio-macros]]
@@ -5082,6 +5102,10 @@ criteria = "safe-to-deploy"
 version = "1.29.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.uuid]]
+version = "1.30.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.valuable]]
 version = "0.1.1"
 criteria = "safe-to-deploy"
@@ -5771,6 +5795,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.zip]]
 version = "9.10.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.zip]]
+version = "9.10.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.zlib-rs]]
