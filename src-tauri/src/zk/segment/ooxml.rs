@@ -165,17 +165,17 @@ pub(super) fn structural_part_names(
     let mut package_namespace = false;
     loop {
         match reader.read_event() {
-            Ok(Event::Start(e)) if e.name().as_ref() == b"Relationships" => {
+            Ok(Event::Start(e)) if e.name().as_ref() == "Relationships" => {
                 for attr in e.attributes().with_checks(true) {
                     let attr =
                         attr.map_err(|e| malformed(format!("bad root relationship: {e}")))?;
-                    if attr.key.as_ref() == b"xmlns" {
+                    if attr.key.as_ref() == "xmlns" {
                         let value = attr
-                            .decoded_and_normalized_value(XmlVersion::Implicit1_0, reader.decoder())
+                            .normalized_value(XmlVersion::Implicit1_0)
                             .map_err(|e| malformed(format!("bad relationship namespace: {e}")))?;
                         package_namespace = value.as_ref()
                             == "http://schemas.openxmlformats.org/package/2006/relationships";
-                    } else if attr.key.as_ref().contains(&b':') {
+                    } else if attr.key.as_ref().contains(':') {
                         return Err(malformed(
                             "root relationship uses a non-package namespace attribute".to_string(),
                         ));
@@ -188,7 +188,7 @@ pub(super) fn structural_part_names(
                     ));
                 }
             }
-            Ok(Event::Empty(e)) | Ok(Event::Start(e)) if e.name().as_ref() == b"Relationship" => {
+            Ok(Event::Empty(e)) | Ok(Event::Start(e)) if e.name().as_ref() == "Relationship" => {
                 if !package_namespace {
                     return Err(malformed(
                         "Relationship is outside the package relationship namespace".to_string(),
@@ -201,23 +201,23 @@ pub(super) fn structural_part_names(
                 for attr in e.attributes().with_checks(true) {
                     let attr =
                         attr.map_err(|e| malformed(format!("bad root relationship: {e}")))?;
-                    if attr.key.as_ref().contains(&b':') || attr.key.as_ref() == b"xmlns" {
+                    if attr.key.as_ref().contains(':') || attr.key.as_ref() == "xmlns" {
                         return Err(malformed(
                             "Relationship uses a non-package namespace attribute".to_string(),
                         ));
                     }
                     let value = attr
-                        .decoded_and_normalized_value(XmlVersion::Implicit1_0, reader.decoder())
+                        .normalized_value(XmlVersion::Implicit1_0)
                         .map_err(|e| malformed(format!("bad root relationship value: {e}")))?
                         .into_owned();
                     match attr.key.as_ref() {
-                        b"Type" if rel_type.is_none() => rel_type = Some(value),
-                        b"Target" if target.is_none() => target = Some(value),
-                        b"TargetMode" if !target_mode_seen => {
+                        "Type" if rel_type.is_none() => rel_type = Some(value),
+                        "Target" if target.is_none() => target = Some(value),
+                        "TargetMode" if !target_mode_seen => {
                             target_mode_seen = true;
                             external = value.eq_ignore_ascii_case("external");
                         }
-                        b"Type" | b"Target" | b"TargetMode" => {
+                        "Type" | "Target" | "TargetMode" => {
                             return Err(malformed(
                                 "Relationship contains a duplicate security-relevant attribute"
                                     .to_string(),
@@ -754,6 +754,34 @@ mod tests {
         assert!(matches!(
             OoxmlSegmenter.apply_redaction(&with_auxiliary_xml, &m, &[id]),
             Err(SegmentError::StructuralPart { id: got, .. }) if got == id
+        ));
+    }
+
+    #[test]
+    fn root_relationships_must_be_utf8_throughout() {
+        let parts = |rels: &[u8]| {
+            vec![
+                ("[Content_Types].xml".to_string(), b"<Types/>".to_vec()),
+                ("_rels/.rels".to_string(), rels.to_vec()),
+                ("word/document.xml".to_string(), b"<w:document/>".to_vec()),
+            ]
+        };
+        let protected = structural_part_names(&parts(ROOT_RELS)).unwrap();
+        assert!(protected.contains("word/document.xml"));
+
+        // A byte that is not UTF-8, in a comment no rule reads. quick-xml 0.41
+        // only decoded the attribute values it was asked for, so it accepted
+        // this; 0.43 decodes the whole part, and the package is refused rather
+        // than guarded from a relationship part only partly read.
+        let mut rels = ROOT_RELS.to_vec();
+        let at = rels.iter().position(|&b| b == b'\n').unwrap() + 1;
+        rels.splice(at..at, b"<!-- \xff -->".iter().copied());
+        assert!(matches!(
+            structural_part_names(&parts(&rels)),
+            Err(SegmentError::Malformed {
+                format: "ooxml-part",
+                ..
+            })
         ));
     }
 

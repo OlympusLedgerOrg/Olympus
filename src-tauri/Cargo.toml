@@ -298,8 +298,9 @@ thiserror = "2"
 zip = { version = "9", default-features = false, features = [ "deflate" ] }
 # Parse the package-level relationship part so the OOXML redactor can identify
 # (and refuse to empty) the actual officeDocument target, even when it uses a
-# non-default part name. Already locked transitively through plist.
-quick-xml = "0.41"
+# non-default part name. plist (through tauri) still locks 0.41, so the
+# lockfile carries both versions until plist moves to 0.43.
+quick-xml = "0.43"
 
 # Modern-PDF (PDF 1.5+) redaction segmenter (ADR-0028): FlateDecode for cross-
 # reference streams + compressed object streams. Pure-Rust miniz_oxide backend
