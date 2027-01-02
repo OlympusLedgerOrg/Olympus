@@ -337,7 +337,12 @@ class Explainer:
             return found[0]
         if refused and r[side] in NUMBER_REFUSALS[side]:
             return next(c for c in found if c in ("js-double", "python-int-digits", "python-decimal-range"))
-        if f"{side}-unicode-tables" in found and same_code_points(r[side], r["rust"]):
+        # Compare with Rust's answer on the side's reading as well as on the
+        # input itself, so a table difference in a string is still explained
+        # when a number in the same document was also read differently.
+        if f"{side}-unicode-tables" in found and (
+            same_code_points(r[side], r["rust"]) or same_code_points(r[side], expected)
+        ):
             return f"{side}-unicode-tables"
         return None
 
@@ -564,6 +569,21 @@ def self_test(cmds: dict[str, "Oracle"], path: Path) -> int:
     if explainer.explain(data, "python", {**r, "python": "ok " + decomposed.encode().hex()}):
         bad += 1
         print("composition: an answer that is not NFC was explained")
+    # A table difference in a string beside a number Python rounds: each is
+    # explained alone, so together they must be too, and a changed letter in
+    # the string still must not be.
+    data = '["a\u0897\u0301\ua9b3",123456789012345678901234567890]'.encode()
+    r = evaluate(cmds, [data])[0]
+    if explainer.explain(data, "python", r) != "python-unicode-tables":
+        bad += 1
+        print("tables and precision: the real Python answer is not explained")
+    swapped = r["python"]
+    if accepted(swapped):
+        body = bytes.fromhex(swapped[3:]).decode()
+        swapped = "ok " + body.replace('"a', '"b', 1).encode().hex()
+    if explainer.explain(data, "python", {**r, "python": swapped}):
+        bad += 1
+        print("tables and precision: a changed letter was explained")
     # Python's `-0` for a negative that underflowed, put on the wrong element.
     data = b"[-1e-1000030,1e-1000030]"
     r = evaluate(cmds, [data])[0]
