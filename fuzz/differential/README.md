@@ -14,9 +14,10 @@ from it. It counts as a known class below only when Rust, fed the input
 rewritten the way that side reads it (BOM dropped, numbers as doubles or
 28-digit decimals, earlier duplicate keys dropped), gives that side's exact
 answer, or that side refuses a number it cannot hold, or (Unicode classes only)
-the side's output is NFC under its own tables and differs from Rust's only
-where tables can: inside a run of marks that holds a code point the older
-tables leave unassigned, with same-class marks in order. Anything else is
+the side's output is NFC under its own tables and differs from Rust's answer
+(on the input, or on the side's reading when a number in the same document was
+also read differently) only where tables can: inside a run of marks that holds
+a code point the older tables leave unassigned, with same-class marks in order. Anything else is
 `UNEXPLAINED-<side>`, shrunk only while the smaller input stays unexplained;
 Python and JS agreeing against Rust with either of them unexplained is also
 `RUST-OUTVOTED`, the shape a Rust bug would take. Either exits 1.
@@ -33,7 +34,8 @@ python3 -I fuzz/differential/run.py --self-test fuzz/differential/known_divergen
 `--self-test` checks the classifier itself: every pinned row must stay
 explained, and must stop being explained when its answer is swapped for an
 unrelated error or unrelated bytes, or (Unicode) for letters reordered around
-a mark, same-class marks swapped, or an accent left decomposed.
+a mark, same-class marks swapped, an accent left decomposed, or a letter
+changed in a string that sits beside a number Python rounds.
 
 Inputs: the conformance TSVs, corpus directories, and a seeded generator for
 malformed UTF-8, number edges and escapes (surrogates, bad `\u`, raw controls,
